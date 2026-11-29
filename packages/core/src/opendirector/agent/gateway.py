@@ -18,6 +18,7 @@ from opendirector.domain.creation.commands import COMMAND_MODELS
 class ToolResult:
     value: JsonValue
     error: str | None = None
+    release_id: bool = False
 
     def event(self, name: str) -> AgentEvent:
         code = self.value.get('code') if isinstance(self.value, dict) else None
@@ -81,10 +82,16 @@ class ToolGateway:
                 task = asyncio.create_task(self.execute(call_id, name, deepcopy(arguments)))
                 self.calls[call_id] = (identity, task)
         # Transport cancellation must not discard an accepted write or its receipt.
-        return await asyncio.shield(task)
+        outcome = await asyncio.shield(task)
+        if outcome.release_id:
+            async with self.lock:
+                if self.calls.get(call_id) == (identity, task):
+                    self.calls.pop(call_id, None)
+        return outcome
 
     async def execute(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         async with (nullcontext() if _read_only(name, arguments) else self.execution_lock):
+            dispatched = False
             try:
                 if self.closed:
                     raise ProjectError('本轮工具入口已关闭。', 409)
@@ -93,7 +100,10 @@ class ToolGateway:
                 arguments = TypeAdapter(dict[str, JsonValue]).validate_python(arguments, strict=True)
                 schema = next(item['function']['parameters'] for item in tools() if item['function']['name'] == name)
                 if 'properties' in schema and (set(arguments) - set(schema['properties']) or set(schema.get('required', [])) - set(arguments)):
-                    raise ProjectError('工具参数缺失或包含未定义字段。')
+                    err = ProjectError('工具参数缺失或包含未定义字段。')
+                    err._invalid_tool_input = True
+                    raise err
+                dispatched = True
                 value = await self.business.execute(self.run.project_id, self.run.turn_id, self.run.session,
                     call_id, name, arguments, self.roots, self.run.config,
                     self.run.runtime if self.run.config is None else None,
@@ -117,12 +127,15 @@ class ToolGateway:
                     path = '.'.join(str(part) for part in location)
                     messages.append(f"{path or 'command'}: {issue['msg']}")
                 error = '; '.join(messages)
-                return ToolResult(value={'error': error}, error=error)
+                # Business failures can also be ValidationErrors after a write.
+                return ToolResult(value={'error': error}, error=error,
+                    release_id=not dispatched or bool(getattr(failure, '_invalid_tool_input', False)))
             except (ProjectError, ValueError, KeyError, OSError, UnicodeError) as failure:
                 details = {'error': str(failure)}
                 if isinstance(failure, ProjectError):
                     details['code'] = failure.code
-                return ToolResult(value=details, error=str(failure))
+                return ToolResult(value=details, error=str(failure),
+                    release_id=bool(getattr(failure, '_invalid_tool_input', False)))
 
     async def close(self) -> None:
         self.closed = True

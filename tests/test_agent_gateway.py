@@ -460,3 +460,117 @@ async def test_read_only_query_answers_while_a_write_holds_the_execution_slot(ga
     release.set()
     await asyncio.gather(write, queued)
     await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_schema_validation_failure_releases_call_id_until_valid_command_commits(gateway):
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(
+        type='project.create', projectId=run.project_id, commandId=uuid4(), payload={'name': 'Schema retry'},
+    )))
+    projects.open(run.project_id, run.session)
+
+    op_id = 'cli:' + str(uuid4())
+    malformed = await gateway.call(op_id, 'execute_command', {'type': 'canvas.createGeneration', 'payload': {}})
+    assert malformed.error is not None and malformed.release_id is True
+    assert not projects.snapshot(run.project_id).generationSpecs
+    assert op_id not in gateway.calls
+
+    spec_id, item_id = str(uuid4()), str(uuid4())
+    valid_args = {
+        'type': 'canvas.createGeneration',
+        'payload': {
+            'spec': {'id': spec_id, 'projectId': str(run.project_id), 'kind': 'image', 'purpose': 'generation'},
+            'item': {
+                'id': item_id, 'projectId': str(run.project_id), 'kind': 'image',
+                'position': {'x': 100, 'y': 100},
+                'binding': {'role': 'generation', 'objectRef': {'id': spec_id}},
+            },
+        },
+    }
+    created = await gateway.call(op_id, 'execute_command', valid_args)
+    assert created.error is None and created.value['status'] == 'applied'
+    assert created.release_id is False
+    assert (await gateway.call(op_id, 'execute_command', valid_args)).value == created.value
+    assert [str(spec.id) for spec in projects.snapshot(run.project_id).generationSpecs] == [spec_id]
+
+    tampered = await gateway.call(op_id, 'execute_command', {
+        **valid_args,
+        'payload': {**valid_args['payload'], 'spec': {**valid_args['payload']['spec'], 'prompt': 'different'}},
+    })
+    assert tampered.error == '工具调用标识被用于不同输入。'
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('arguments', [None, [], {}, {'path': 7}, {'path': 'unused', 'unknown': True}])
+async def test_invalid_tool_arguments_allow_corrected_input_with_same_call_id(gateway, tmp_path, arguments):
+    resource = tmp_path / 'resource.md'
+    resource.write_text('tool input retry')
+    gateway.roots = [tmp_path]
+
+    invalid = await gateway.call('read', 'read', arguments)
+    assert invalid.error and invalid.release_id
+    assert 'read' not in gateway.calls
+    corrected = await gateway.call('read', 'read', {'path': str(resource)})
+    assert corrected.error is None and corrected.value == 'tool input retry'
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('arguments', [
+    {'type': 'canvas_items'}, {'type': 'canvas.status'},
+    {'type': 'project.get', 'unknown': True}, {'type': 'project.get', 'projectId': str(uuid4())},
+])
+async def test_invalid_query_allows_corrected_input_with_same_call_id(gateway, arguments):
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Query retry'})))
+    invalid = await gateway.call('query', 'query', arguments)
+    assert invalid.error and invalid.release_id
+    corrected = await gateway.call('query', 'query', {'type': 'project.get'})
+    assert corrected.error is None
+    assert corrected.value['project']['id'] == str(run.project_id)
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('validation_error', [False, True])
+async def test_post_dispatch_failure_keeps_call_id_bound(gateway, monkeypatch, validation_error):
+    from pydantic import TypeAdapter
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Bound failure'})))
+    projects.open(run.project_id, run.session)
+    execute = projects.execute
+    attempts = []
+
+    def fail_after_write(*args, **kwargs):
+        attempts.append(args[0].commandId)
+        execute(*args, **kwargs)
+        if validation_error:
+            TypeAdapter(int).validate_python('invalid receipt', strict=True)
+        raise ProjectError('Failure after write')
+
+    monkeypatch.setattr(projects, 'execute', fail_after_write)
+    spec_id = str(uuid4())
+    arguments = {'type': 'generationSpec.create', 'payload': {'spec': {
+        'id': spec_id, 'projectId': str(run.project_id), 'kind': 'image', 'purpose': 'generation',
+    }}}
+    failed = await gateway.call('bound', 'execute_command', arguments)
+    assert failed.error and not failed.release_id
+    assert [str(spec.id) for spec in projects.snapshot(run.project_id).generationSpecs] == [spec_id]
+    assert (await gateway.call('bound', 'execute_command', arguments)).value == failed.value
+    changed = {'type': 'generationSpec.create', 'payload': {'spec': {
+        **arguments['payload']['spec'], 'prompt': 'different',
+    }}}
+    conflict = await gateway.call('bound', 'execute_command', changed)
+    assert conflict.error == '工具调用标识被用于不同输入。'
+    assert len(attempts) == 1
+    await gateway.close()

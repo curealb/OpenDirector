@@ -345,7 +345,11 @@ class AgentTools:
                       execution_directory: Path | None = None, *, runtime_model=None, thinking='auto') -> JsonValue:
         if name == 'prompt_optimize':
             item_id = UUID(arguments['itemId'])
-            value = PromptOptimizationInput.model_validate({k: v for k, v in arguments.items() if k != 'itemId'})
+            try:
+                value = PromptOptimizationInput.model_validate({k: v for k, v in arguments.items() if k != 'itemId'})
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
             selection = AssistantModel(runtime=native_runtime or 'default', modelId=(config or {}).get('id'),
                 runtimeModel=runtime_model, thinking=thinking) if native_runtime or config else None
             return await self.prompt_optimization.rewrite(project_id, item_id, value.prompt,
@@ -356,9 +360,17 @@ class AgentTools:
             work = execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work'
             packages = CreationTimelinePackages(self.projects)
             if name == 'timeline_package_export':
-                request = TimelinePackageExportFile.model_validate(arguments)
+                try:
+                    request = TimelinePackageExportFile.model_validate(arguments)
+                except ValidationError as err:
+                    err._invalid_tool_input = True
+                    raise
                 return await asyncio.to_thread(packages.export_execution_file, project_id, request, execution_directory=work)
-            request = TimelinePackageImportFile.model_validate(arguments)
+            try:
+                request = TimelinePackageImportFile.model_validate(arguments)
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
             receipt = await asyncio.to_thread(packages.import_execution_file, project_id, request, execution_directory=work, session=session)
             return receipt.model_dump(mode='json')
 
@@ -386,23 +398,31 @@ class AgentTools:
             return {'project': snapshot.model_dump(mode='json'), 'models': self.availability.catalog(), 'commands': list(COMMANDS),
                 'commandMetadata': {kind: {'description': model.__doc__} for kind, model in COMMANDS.items()}}
         if name == 'model_availability':
-            refresh = TypeAdapter(bool).validate_python(arguments.get('refresh', False), strict=True)
-            manual = TypeAdapter(bool).validate_python(arguments.get('manual', False), strict=True)
-            config_ids = TypeAdapter(list[UUID]).validate_python(arguments['configIds']) if 'configIds' in arguments else None
+            try:
+                refresh = TypeAdapter(bool).validate_python(arguments.get('refresh', False), strict=True)
+                manual = TypeAdapter(bool).validate_python(arguments.get('manual', False), strict=True)
+                config_ids = TypeAdapter(list[UUID]).validate_python(arguments['configIds']) if 'configIds' in arguments else None
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
             if refresh:
                 return await asyncio.to_thread(self.availability.refresh,
                     [str(item) for item in config_ids] if config_ids is not None else None, manual=manual)
             return self.availability.list()
         if name == 'query':
             if {'projectId', 'queryId'} & arguments.keys():
-                raise ProjectError('查询身份与工程范围由宿主提供。')
+                err = ProjectError('查询身份与工程范围由宿主提供。')
+                err._invalid_tool_input = True
+                raise err
             try:
                 query = TypeAdapter(Query).validate_python({**arguments, 'projectId': project_id,
                     'queryId': uuid5(turn_id, call_id)})
             except ValidationError as failure:
                 # A rejected query must name the accepted types rather than echo a
                 # tag list the model has to reinterpret.
-                raise ProjectError(query_guidance(failure)) from None
+                err = ProjectError(query_guidance(failure))
+                err._invalid_tool_input = True
+                raise err from None
             if query.type in {'pipeline.plan', 'pipeline.execution.get', 'pipeline.executions.list'}:
                 executor = getattr(self.generation, 'pipelines', None)
                 if executor is None:
@@ -429,7 +449,11 @@ class AgentTools:
                 result['preview']['path'] = str(destination.resolve())
             return result
         if name == 'read':
-            path = TypeAdapter(str).validate_python(arguments['path'], strict=True)
+            try:
+                path = TypeAdapter(str).validate_python(arguments['path'], strict=True)
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
             if path.startswith('asset:'):
                 stream, asset = await asyncio.to_thread(self.assets.open_media, project_id, UUID(path[6:]))
                 with stream:
@@ -442,8 +466,12 @@ class AgentTools:
             if not resolved.is_file() or resolved.stat().st_size > 65536:
                 raise ProjectError('技能资源必须是不超过 64 KB 的文本文件。')
             return await asyncio.to_thread(resolved.read_text, encoding='utf-8')
-        command_type = TypeAdapter(str).validate_python(arguments['type'], strict=True)
-        model = COMMANDS[command_type]
+        try:
+            command_type = TypeAdapter(str).validate_python(arguments['type'], strict=True)
+            model = COMMANDS[command_type]
+        except (ValidationError, KeyError) as err:
+            err._invalid_tool_input = True
+            raise
         if name == 'command_schema':
             schema = model.model_json_schema()
             if command_type == 'creation.batch':
@@ -489,8 +517,12 @@ class AgentTools:
             return command_help(schema, arguments.get('path', ''), project_id)
         if name != 'execute_command':
             raise ProjectError('未知业务工具。')
-        command = parse_command({**arguments, 'projectId': str(project_id),
-            'commandId': str(agent_command_id(turn_id, call_id))})
+        try:
+            command = parse_command({**arguments, 'projectId': str(project_id),
+                'commandId': str(agent_command_id(turn_id, call_id))})
+        except ValidationError as err:
+            err._invalid_tool_input = True
+            raise
         if command.type == 'creation.batch' and any(operation.type not in COMMANDS for operation in command.payload.operations):
             raise ProjectError('批量命令包含未开放的 Agent 操作。', 403)
         if command.type == 'generation.submit':
