@@ -1,30 +1,10 @@
-import { saveChatDraft, type ChatDraft, type Conversation } from "./chat.ts";
+import { draftOf, saveChatDraft, type Conversation } from "./chat.ts";
+
+export { draftOf } from "./chat.ts";
 
 // Only unsaved UI drafts live here; the backend owns persisted conversation state.
 const latest = new Map<string, Conversation>();
 const pending = new Map<string, Promise<void>>();
-
-/**
- * The draft endpoint validates strictly and rejects unknown members, so send
- * the fields it owns instead of forwarding whatever the view happens to hold.
- * `activeTurnId` in particular is only present on a conversation read while a
- * reply is running; echoing it back made every autosave fail with a 422.
- */
-export function draftOf(value: ChatDraft): ChatDraft {
-  return {
-    conversationId: value.conversationId,
-    draft: value.draft,
-    draftContent: value.draftContent,
-    assets: value.assets,
-    thinking: value.thinking,
-    builtinModelThinking: value.builtinModelThinking,
-    modelSelections: value.modelSelections,
-    runtime: value.runtime,
-    runtimeModel: value.runtimeModel,
-    harnessModels: value.harnessModels,
-    skills: value.skills,
-  };
-}
 
 export function rememberChat(projectId: string, value: Conversation) {
   latest.set(projectId, value);

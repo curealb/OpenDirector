@@ -155,3 +155,9 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Trigger:** Adding a nested input model to an Agent query.
 - **Lesson:** [PR #565](https://github.com/ThinkFlowLab/OpenDirector/pull/565) added Pipeline scopes to the query schema. Removing host-provided IDs from every definition raised `KeyError: 'queryId'` on a scope definition and prevented Agent turns from starting.
 - **Check:** Project host-owned fields out of the root query branches. Verify that the exposed tool schema preserves nested discriminators and required fields, and that an Agent turn can initialize its tool gateway.
+
+## Decision continuations must preserve the next-turn composer
+
+- **Trigger:** Integrating Ask/Plan decision and task updates into a running assistant stream.
+- **Evidence:** [PR #575](https://github.com/ThinkFlowLab/OpenDirector/pull/575) preserves editable model/skill selections and next-turn drafts during replies; replaying an entire conversation at a continuation start or completion can undo those choices. The S5 integration exercises answer receipts after a conversation switch and plan confirmation with a separate chat draft in `tests/browser/assistant_sessions.mjs`.
+- **Check:** Merge messages, decisions and tasks independently of the composer. Reset only the input accepted for a new turn; preserve current drafts and picker selections during continuations, execution and reconnects. Verify delayed receipts cannot start a continuation in another conversation, read-only previews cannot answer or confirm, and both interface languages render question and plan states.

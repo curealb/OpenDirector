@@ -56,6 +56,7 @@ try {
           available: true,
           status: "ready",
           modelOverride: false,
+          supportsAsk: true,
         },
         {
           id: "jiuwenswarm",
@@ -66,6 +67,7 @@ try {
           status,
           modelOverride: true,
           supportsSkills: true,
+        supportsAsk: false,
         },
       ],
     }),
@@ -81,6 +83,7 @@ try {
         status,
         modelOverride: true,
         supportsSkills: true,
+        supportsAsk: false,
       },
     }),
   );
@@ -176,6 +179,11 @@ try {
   await page
     .getByLabel("技能：character-replacement", { exact: true })
     .waitFor();
+  await page.locator("[data-assistant-mode-toggle]").click();
+  assert.equal(
+    await page.locator('[data-assistant-mode-option="ask"]').isDisabled(),
+    true,
+  );
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({

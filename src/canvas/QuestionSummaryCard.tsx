@@ -1,4 +1,4 @@
-import type { DecisionRecord, DecisionStatus } from "./decisionTypes.ts";
+import type { DecisionRecord, DecisionStatus, DecisionTask } from "./decisionTypes.ts";
 import type { Translate } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/types.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
@@ -174,6 +174,103 @@ export function QuestionSummaryCard({
             </button>
           </div>
         )}
+    </section>
+  );
+}
+
+const PLAN_STAGE_KEY: Partial<Record<DecisionTask["stage"], MessageKey>> = {
+  waiting_confirmation: "assistant.plan.waitingConfirmation",
+  executing: "assistant.plan.executing",
+  status_unknown: "assistant.plan.statusUnknown",
+  waiting_jobs: "assistant.plan.waitingJobs",
+  execution_failed: "assistant.plan.executionFailed",
+};
+
+export function PlanConfirmationCard({
+  task,
+  busy = false,
+  confirming = false,
+  onConfirm,
+  onAdjust,
+  t = defaultTranslate,
+}: {
+  task: DecisionTask;
+  busy?: boolean;
+  confirming?: boolean;
+  onConfirm?: (taskId: string, planRevision: number) => void;
+  onAdjust?: (taskId: string, planRevision: number) => void;
+  t?: Translate;
+}) {
+  const plan = task.plan;
+  if (!plan || plan.revision < 1) return null;
+  const isWaitingConfirm = task.stage === "waiting_confirmation";
+  const canAdjust =
+    task.stage === "executing" ||
+    task.stage === "execution_failed" ||
+    (task.stage === "status_unknown" &&
+      plan.steps.some((step) => step.status === "completed"));
+  const stageKey = PLAN_STAGE_KEY[task.stage];
+  const statusLabel = stageKey
+    ? t(stageKey)
+    : task.stage === "completed" && task.confirmedPlanRevision === plan.revision
+      ? t("assistant.plan.completed")
+      : task.confirmedPlanRevision === plan.revision
+        ? t("assistant.plan.confirmed", { revision: plan.revision })
+        : t("assistant.plan.draft");
+
+  return (
+    <section
+      className={`cw-plan-confirmation-card is-${task.stage}`}
+      data-plan-confirmation-card={task.taskId}
+      data-plan-revision={plan.revision}
+    >
+      <header className="cw-plan-confirmation-header">
+        <span className="cw-plan-version-badge">
+          <CanvasIcon name="sparkle" size={14} />
+          <span>
+            {t("assistant.plan.versionTitle", { revision: plan.revision })}
+          </span>
+        </span>
+        <small className="cw-plan-stage-label">{statusLabel}</small>
+      </header>
+
+      <p className="cw-plan-confirmation-summary">{plan.summary}</p>
+      {plan.steps.length > 0 && (
+        <ol className="cw-plan-confirmation-steps">
+          {plan.steps.map((step) => (
+            <li key={step.id} data-status={step.status}>
+              <small>{t(`assistant.plan.stepKind.${step.kind ?? "write"}`)}</small>
+              {" "}{step.content}
+            </li>
+          ))}
+        </ol>
+      )}
+
+      <div className="cw-plan-confirmation-actions">
+        {isWaitingConfirm && !task.planOnly && onConfirm && (
+          <button
+            type="button"
+            className="cw-plan-confirm-button"
+            data-confirm-plan-button
+            disabled={busy || confirming}
+            onClick={() => onConfirm(task.taskId, plan.revision)}
+          >
+            {confirming
+              ? t("assistant.plan.confirming")
+              : t("assistant.plan.confirmAndExecute")}
+          </button>
+        )}
+        {canAdjust && onAdjust && (
+          <button
+            type="button"
+            className="cw-plan-adjust-button"
+            data-adjust-plan-button
+            onClick={() => onAdjust(task.taskId, plan.revision)}
+          >
+            {t("assistant.plan.adjustPlan")}
+          </button>
+        )}
+      </div>
     </section>
   );
 }
