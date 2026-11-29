@@ -52,7 +52,7 @@ def test_cli_preserves_the_font_error_code_and_english_diagnostic(tmp_path, monk
 ])
 def test_voice_list_forwards_pagination(live, options, expected, monkeypatch):
     model = str(uuid4())
-    client = Mock(live=live, opened=False)
+    client = Mock(live=live, opened=False, operation_id=None)
     page = {'voices': [], 'connectionId': 'scope', 'nextCursor': 'next'}
     client.call.return_value = client.request.return_value = page
     monkeypatch.setattr(cli, 'Client', lambda *args: client)
@@ -61,7 +61,7 @@ def test_voice_list_forwards_pagination(live, options, expected, monkeypatch):
     assert json.loads(result.output) == page
     arguments = {'modelConfigId': model, **expected}
     if live:
-        client.call.assert_called_once_with('voice_list', arguments)
+        client.call.assert_called_once_with('voice_list', arguments, identity=None)
     else:
         client.request.assert_called_once_with('GET', '/api/voices', params=arguments)
 
@@ -109,14 +109,14 @@ def test_agent_voice_create_forwards_recording_path(tmp_path, monkeypatch):
     model = str(uuid4())
     recording = tmp_path / 'take.wav'
     recording.touch()
-    client = Mock(live=True, opened=False)
+    client = Mock(live=True, opened=False, operation_id=None)
     client.call.return_value = {'voiceId': 'confirmed-voice'}
     monkeypatch.setattr(cli, 'Client', lambda *args: client)
     result = CliRunner().invoke(cli.app, ['voice', 'create', str(recording), '--model', model,
         '--connection', 'scope', '--name', 'Voice'])
     assert result.exit_code == 0, result.exception
     client.call.assert_called_once_with('voice_create', {'modelConfigId': model, 'connectionId': 'scope',
-                                                       'name': 'Voice', 'path': str(recording.resolve())})
+                                                       'name': 'Voice', 'path': str(recording.resolve())}, identity=None)
     client.request.assert_not_called()
 
 
@@ -658,3 +658,123 @@ def test_capabilities_names_commands_that_have_no_command_model(help_color):
     detailed = json.loads(CliRunner().invoke(cli.app, ["capabilities"]).output)["commands"]
     assert "--asset-id" not in [option.split()[-1] for entry in detailed for option in entry.get("options", ())]
     assert "--object-id" in [option for entry in detailed for option in entry.get("options", ())]
+
+
+def _mock_live_client(monkeypatch, **attrs):
+    client = Mock(live=True, opened=False, operation_id=None, **attrs)
+
+    def build(_project, _url, _session, operation_id):
+        client.operation_id = operation_id
+        return client
+
+    monkeypatch.setattr(cli, 'Client', build)
+    return client
+
+
+def test_agent_voice_commands_forward_operation_id(tmp_path, monkeypatch):
+    model = str(uuid4())
+    op_id = uuid4()
+    recording = tmp_path / 'take.wav'
+    recording.write_bytes(b'audio')
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'voiceId': 'v-1', 'connectionId': 'scope'}
+    runner = CliRunner()
+    res_create = runner.invoke(cli.app, ['--operation-id', str(op_id), 'voice', 'create', str(recording),
+                                         '--model', model, '--connection', 'scope', '--name', 'Voice'])
+    assert res_create.exit_code == 0, res_create.output
+    client.call.assert_called_once_with(
+        'voice_create',
+        {'modelConfigId': model, 'connectionId': 'scope', 'name': 'Voice', 'path': str(recording.resolve())},
+        identity=op_id,
+    )
+    client.call.reset_mock()
+    res_delete = runner.invoke(cli.app, ['--operation-id', str(op_id), 'voice', 'delete', 'v-1',
+                                         '--model', model, '--connection', 'scope'])
+    assert res_delete.exit_code == 0, res_delete.output
+    client.call.assert_called_once_with(
+        'voice_delete',
+        {'modelConfigId': model, 'connectionId': 'scope', 'voiceId': 'v-1'},
+        identity=op_id,
+    )
+
+
+def test_agent_reads_forward_operation_id(monkeypatch):
+    op_id = uuid4()
+    item_id = uuid4()
+    job_id = uuid4()
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = []
+    client.models.return_value = [{'id': str(uuid4()), 'modelId': 'm1', 'kind': 'video', 'url': 'http://x'}]
+    client.query.side_effect = lambda kind, **kw: (
+        {'id': str(item_id), 'kind': 'text', 'revision': 1, 'width': 320, 'height': 180, 'binding': {'role': 'empty'}}
+        if kind == 'object.get' else {'job': {'id': str(job_id), 'status': 'running'}}
+    )
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'model', 'availability']).exit_code == 0
+    client.call.assert_called_once_with('model_availability', {'manual': False, 'refresh': False}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'model', 'list']).exit_code == 0
+    client.models.assert_called_with(identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'canvas', 'text', 'show', '--id', str(item_id)]).exit_code == 0
+    client.query.assert_called_with('object.get', identity=op_id, objectId=str(item_id))
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'job', 'show', str(job_id)]).exit_code == 0
+    client.query.assert_called_with('job.get', identity=op_id, objectId=str(job_id))
+
+
+@pytest.mark.parametrize(('terminal', 'exit_code'), [('succeeded', 0), ('failed', 1)])
+def test_agent_job_wait_uses_step_identity_only_for_successful_terminal_read(monkeypatch, terminal, exit_code):
+    op_id, job_id = uuid4(), str(uuid4())
+    client = _mock_live_client(monkeypatch)
+    finished = {'jobs': [{'id': job_id, 'status': terminal}]}
+    client.query.side_effect = [{'jobs': [{'id': job_id, 'status': 'running'}]}, finished]
+
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(op_id), 'job', 'wait', job_id])
+
+    assert result.exit_code == exit_code, result.exception
+    emitted = json.loads(result.output)
+    assert emitted['jobs'] == finished['jobs']
+    assert len(client.query.call_args_list) == 2
+    assert all(item.args == ('job.status',) and item.kwargs['objectIds'] == [job_id] and item.kwargs['until'] == 'all'
+               for item in client.query.call_args_list)
+    if terminal == 'succeeded':
+        client.call.assert_called_once_with(
+            'query', {'type': 'job.status', 'objectIds': [job_id], 'waitSeconds': 0, 'until': 'all'}, identity=op_id,
+        )
+    else:
+        client.call.assert_not_called()
+
+
+@pytest.mark.parametrize(('arguments', 'body', 'tool'), [
+    (['ask-user', '--file', '-'], {'questions': [{
+        'id': 'duration', 'question': 'Duration?',
+        'options': [{'id': '8s', 'label': '8 seconds (Recommended)', 'impact': 'Compact story'}],
+    }]}, 'ask_user'),
+    (['plan', 'save', '--file', '-'], {'summary': 'Inspect and write', 'steps': [
+        {'content': 'Inspect media', 'kind': 'inspection'}, 'Write storyboard',
+    ]}, 'update_plan'),
+    (['plan', 'save', '--summary', '12 seconds', '--step', 'Write storyboard'], None, 'update_plan'),
+    (['plan', 'complete-step', '--step', 'step-1', '--summary', 'Verified media'], None, 'complete_step'),
+])
+def test_ask_plan_commands_validate_and_forward_step_identity(monkeypatch, arguments, body, tool):
+    from opendirector.agent.decisions import AskUserInput, CompleteStepInput, UpdatePlanInput
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'status': 'saved'}
+    operation = uuid4()
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), *arguments],
+                                input=json.dumps(body) if body else None)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.output) == {'status': 'saved'}
+    model = {'ask_user': AskUserInput, 'update_plan': UpdatePlanInput, 'complete_step': CompleteStepInput}[tool]
+    expected = body if body is not None else (
+        {'summary': '12 seconds', 'steps': ['Write storyboard']} if tool == 'update_plan'
+        else {'stepId': 'step-1', 'summary': 'Verified media'}
+    )
+    client.call.assert_called_once_with(tool, model.model_validate(expected).model_dump(mode='json'), identity=operation)
+    client.request.assert_not_called()
+
+
+@pytest.mark.parametrize('command', [['ask-user', '--file', '-'], ['plan', 'save', '--file', '-']])
+def test_invalid_ask_plan_input_never_reaches_gateway(monkeypatch, command):
+    client = _mock_live_client(monkeypatch)
+    result = CliRunner().invoke(cli.app, command, input='{}')
+    assert result.exit_code != 0
+    client.call.assert_not_called()

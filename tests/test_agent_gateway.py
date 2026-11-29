@@ -540,7 +540,7 @@ async def test_invalid_query_allows_corrected_input_with_same_call_id(gateway, a
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('validation_error', [False, True])
-async def test_post_dispatch_failure_keeps_call_id_bound(gateway, monkeypatch, validation_error):
+async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(gateway, monkeypatch, validation_error):
     from pydantic import TypeAdapter
     from opendirector.domain.creation.commands import parse_command
 
@@ -564,7 +564,8 @@ async def test_post_dispatch_failure_keeps_call_id_bound(gateway, monkeypatch, v
         'id': spec_id, 'projectId': str(run.project_id), 'kind': 'image', 'purpose': 'generation',
     }}}
     failed = await gateway.call('bound', 'execute_command', arguments)
-    assert failed.error and not failed.release_id
+    assert failed.error is None and failed.value['status'] == 'applied'
+    assert not failed.release_id
     assert [str(spec.id) for spec in projects.snapshot(run.project_id).generationSpecs] == [spec_id]
     assert (await gateway.call('bound', 'execute_command', arguments)).value == failed.value
     changed = {'type': 'generationSpec.create', 'payload': {'spec': {

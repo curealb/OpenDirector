@@ -11,11 +11,12 @@ from uuid import UUID, uuid4, uuid5
 from fastapi.testclient import TestClient
 import pytest
 
+from opendirector.agent.decisions import DecisionStore, PlanConfirmInput, step_operation_id
 from opendirector.agent.tools import AgentTools
 from opendirector.application.creation_generation import CreationGeneration
 from opendirector.domain.creation.base import agent_command_id
-from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.generation import Job
+from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
@@ -36,6 +37,7 @@ def anyio_backend():
 class Provider:
     def __init__(self, mode='ok'):
         self.mode, self.calls, self.started = mode, [], asyncio.Event()
+        self.release = asyncio.Event()
 
     def validate(self, kind, config):
         pass
@@ -44,7 +46,7 @@ class Provider:
         self.calls.append(task['id'])
         self.started.set()
         if self.mode == 'hang':
-            await asyncio.Event().wait()
+            await self.release.wait()
         if self.mode == 'fail':
             raise ProjectError('provider exploded', 400)
         return 'md', b'generated'
@@ -96,6 +98,35 @@ def commit_files(store):
 
 async def settled(runner):
     await asyncio.gather(*(job.future for job in list(runner.jobs.values())))
+
+
+@pytest.mark.anyio
+async def test_plan_recovery_follows_accepted_job_until_it_succeeds(project, agent_plan):
+    store, pid, session = project
+    provider = Provider('hang')
+    runner, tools, config = stack(project, provider)
+    decisions = tools.decisions
+    plan = agent_plan(decisions, 'Generate a result')
+    task_id = UUID(plan['taskId'])
+    turn = UUID(decisions.claim_plan_execution(pid, session, task_id, PlanConfirmInput(planRevision=1))['continuationId'])
+    decisions.mark_model_dispatched(pid, task_id, turn)
+    call = f"cli:{step_operation_id(plan, plan['plan']['steps'][0])}"
+    try:
+        receipt = await submit(tools, project, config, turn, call)
+        assert receipt['status'] == 'accepted'
+        await asyncio.wait_for(provider.started.wait(), 5)
+        waiting = decisions.finalize_segment(pid, turn, reply_text='Submitted.', segment_status='complete')
+        assert waiting['stage'] == 'waiting_jobs'
+        assert waiting['plan']['steps'][0]['status'] == 'in_progress'
+        provider.release.set()
+        await settled(runner)
+        restored = CreationProjects(LocalProjects(store.local.repository))
+        done = DecisionStore(restored).public_state(pid, plan['conversationId'])['tasks'][0]
+        assert done['stage'] == 'completed' and done['plan']['steps'][0]['status'] == 'completed'
+        assert len(provider.calls) == 1 and restored.snapshot(pid).jobs[0].asset is not None
+    finally:
+        provider.release.set()
+        await runner.close()
 
 
 @pytest.mark.anyio

@@ -308,11 +308,13 @@ def test_plan_saving_revisions_adjustment_and_stale_adjustment(project, task):
     assert [step['kind'] for step in first['plan']['steps']] == ['read', 'write']
     assert store.save_plan(pid, tid, draft) == first
     execution_turn = str(uuid4())
+    accepted = {'commandId': str(uuid4()), 'callId': 'accepted-write', 'turnId': execution_turn,
+                'type': 'asset.writeText', 'status': 'applied'}
     with store._open_store(pid) as (_, directory, _, data):
         current = data['tasks'][str(tid)]
         current.update(stage='executing', confirmedPlanRevision=1, executionContinuationId=execution_turn)
         current['pendingWrites'] = [{'commandId': 'pending-1'}]
-        current['acceptedReceipts'] = [{'commandId': 'receipt-1'}]
+        current['acceptedReceipts'] = [accepted]
         store._write_raw(directory, data)
     adjusted = store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1, prompt='New requirements\n- Write'))
     assert adjusted['planRevision'] == adjusted['plan']['revision'] == 2
@@ -320,7 +322,7 @@ def test_plan_saving_revisions_adjustment_and_stale_adjustment(project, task):
     assert adjusted['confirmedPlanRevision'] is None
     assert adjusted['executionContinuationId'] == execution_turn
     assert adjusted['pendingWrites'] == [{'commandId': 'pending-1'}]
-    assert adjusted['acceptedReceipts'] == [{'commandId': 'receipt-1'}]
+    assert adjusted['acceptedReceipts'] == [accepted]
     with store._open_store(pid) as (_, directory, _, data):
         data['tasks'][str(tid)].update(stage='executing', confirmedPlanRevision=2)
         store._write_raw(directory, data)
@@ -353,17 +355,19 @@ def test_plan_revision_preserves_only_unchanged_step_evidence(project, task):
     _, pid, session = project
     store, tid = task
     store.save_plan(pid, tid, UpdatePlanInput(summary='Plan', steps=['Completed', 'Failed']))
+    completed_op, failed_op = str(uuid4()), str(uuid4())
     with store._open_store(pid) as (_, directory, _, data):
         steps = data['tasks'][str(tid)]['plan']['steps']
-        steps[0].update(status='completed', operationId='completed-operation')
-        steps[1].update(status='failed', operationId='failed-operation')
+        steps[0].update(status='completed', operationId=completed_op)
+        steps[1].update(status='failed', operationId=failed_op)
         store._write_raw(directory, data)
     unchanged = store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1))
     first, second = unchanged['plan']['steps']
-    assert first['status'] == 'completed' and first['operationId'] == 'completed-operation'
-    assert second['status'] == 'pending' and 'operationId' not in second
+    assert first['status'] == 'completed' and first['operationId'] == completed_op
+    assert second['status'] == 'pending' and second['operationId'] != failed_op
     changed = store.save_plan(pid, tid, UpdatePlanInput(summary='Changed requirements', steps=['Completed', 'Failed']))
-    assert all(step['status'] == 'pending' and 'operationId' not in step for step in changed['plan']['steps'])
+    assert all(step['status'] == 'pending' and step['operationId'] not in {completed_op, second['operationId']}
+               for step in changed['plan']['steps'])
 
 
 @pytest.mark.parametrize('newer_stage', ['completed', 'abandoned', 'waiting_input'])

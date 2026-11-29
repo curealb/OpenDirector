@@ -578,3 +578,77 @@ def test_package_recovers_final_batch_commit_before_terminal_journal_write(proje
     assert tuple(item.id for item in after.canvasItems) == canvas_ids
     assert after == committed
     assert service(reloaded).receipt(pid, request['operationId']) == recovered
+
+
+@pytest.fixture
+def document(project, tmp_path):
+    store, pid, session = project
+    timeline, _, _ = timeline_document(project, tmp_path)
+    assert send(store, pid, 'editor.create', session=session, document=timeline).status == 'applied'
+    return timeline
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('fault', ['assistant_receipt', 'terminal_journal', 'unreadable_journal'])
+async def test_agent_plan_recovers_timeline_import_receipt_after_restart(project, agent_plan, document, monkeypatch, fault):
+    from unittest.mock import Mock
+    from uuid import UUID, uuid5
+    from opendirector.agent.decisions import DecisionStore, PlanConfirmInput, step_operation_id
+    from opendirector.agent.tools import AgentTools
+    from opendirector.domain.creation.timeline_packages import TimelinePackageExportFile
+    from opendirector.infrastructure.creation_files import file_identity
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+    from opendirector.infrastructure.timeline_package_imports import TimelinePackageImports
+
+    store, pid, session = project
+    tools = AgentTools(store, None, ModelConfigs(store.local.repository))
+    decisions = tools.decisions
+    plan = agent_plan(decisions, 'Import the timeline')
+    task_id = UUID(plan['taskId'])
+    turn = UUID(decisions.claim_plan_execution(pid, session, task_id, PlanConfirmInput(planRevision=1))['continuationId'])
+    decisions.mark_model_dispatched(pid, task_id, turn)
+    operation_id = step_operation_id(plan, plan['plan']['steps'][0])
+    work = store.root / 'Unified' / 'agent-runs' / str(turn) / 'work'
+    work.mkdir(parents=True)
+    service(store).export_execution_file(pid, TimelinePackageExportFile(
+        editorId=document['id'], revision=1, path='saved.timeline.zip',
+    ), execution_directory=work)
+    fingerprint, _ = file_identity(work / 'saved.timeline.zip')
+
+    with monkeypatch.context() as fault_injection:
+        if fault == 'assistant_receipt':
+            fault_injection.setattr(decisions, 'record_accepted_receipt', Mock(side_effect=RuntimeError('After import commit')))
+        else:
+            write_journal = TimelinePackageImports.write
+
+            def interrupt_terminal(self, project_id, request, receipt):
+                if receipt.status != 'applied':
+                    return write_journal(self, project_id, request, receipt)
+                if fault == 'unreadable_journal':
+                    fault_injection.setattr(TimelinePackageImports, 'read', Mock(side_effect=ProjectError('Journal unavailable', 409)))
+                    raise OSError('Terminal journal unavailable')
+                raise RuntimeError('Stopped after import committed')
+
+            fault_injection.setattr(TimelinePackageImports, 'write', interrupt_terminal)
+        with pytest.raises((RuntimeError, ProjectError)):
+            await tools.execute(pid, turn, session, f'cli:{operation_id}', 'timeline_package_import', {
+                'path': 'saved.timeline.zip', 'operationId': str(operation_id), 'archiveFingerprint': fingerprint,
+            }, [], None, 'codex', work)
+        assert len(decisions.get_task(pid, task_id)['pendingWrites']) == 1
+        if fault == 'unreadable_journal':
+            state = decisions.public_state(pid, plan['conversationId'])['tasks'][0]
+            assert state['stage'] == 'status_unknown' and not state['acceptedReceipts']
+            assert state['pendingWrites'][0]['dispatchState'] == 'dispatched'
+
+    imported = service(store).receipt(pid, operation_id)
+    assert imported.status == ('applied' if fault == 'assistant_receipt' else 'registered')
+    final = store.receipt(pid, uuid5(operation_id, 'apply'))
+    before = store.snapshot(pid)
+    restored = CreationProjects(LocalProjects(store.local.repository))
+    state = DecisionStore(restored).public_state(pid, plan['conversationId'])['tasks'][0]
+    assert state['stage'] == 'completed' and not state['pendingWrites']
+    assert state['acceptedReceipts'][0]['receipt']['result']['editorId'] == str(imported.editorId)
+    assert state['acceptedReceipts'][0]['receipt']['result']['receipt'] == final.model_dump(mode='json')
+    assert restored.snapshot(pid) == before and len(before.editorDocuments) == 2
