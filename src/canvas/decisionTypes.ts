@@ -93,7 +93,8 @@ export interface DecisionTask {
     | "claude"
     | "jiuwenswarm"
     | "deepseek"
-    | "pi";
+    | "pi"
+    | "antigravity";
   planOnly?: boolean;
   stage: TaskStage;
   planRevision: number;
