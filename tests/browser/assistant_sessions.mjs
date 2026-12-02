@@ -78,7 +78,9 @@ try {
     exact: true,
   });
   const show = async () => {
-    if (!(await panel.isVisible()))
+    const workspace = page.locator('.cw-workspace[aria-busy="false"]');
+    await workspace.waitFor();
+    if (await workspace.getAttribute("data-workspace-mode") === "canvas" && !(await panel.isVisible()))
       await page
         .getByRole("button", { name: "与 AI 对话", exact: true })
         .click();
@@ -496,6 +498,11 @@ try {
   const waitForConversation = (matches, label) => until(() => api(path), matches, label);
   const savedDraft = (text) => waitForConversation((state) => state.draft === text, `Persist draft "${text}"`);
   const expectComposer = (text) => until(editorText, (value) => value === text, `Restore composer "${text}"`);
+  const selectWorkspaceMode = async (layoutMode) => {
+    await page.getByTestId(`workspace-mode-${layoutMode}`).click();
+    await page.locator(`.cw-workspace[data-workspace-mode="${layoutMode}"]`).waitFor();
+    await show();
+  };
   const mode = panel.locator("[data-assistant-mode-toggle]");
   await mode.click();
   await panel.locator('[data-assistant-mode-option="ask"]').click();
@@ -524,12 +531,16 @@ try {
         if (!(await previewPanel.isVisible())) await preview.getByRole("button", {
           name: locale === "zh-CN" ? "与 AI 对话" : "Chat with AI", exact: true,
         }).click();
-        await previewPanel.locator(stateSelector).waitFor();
-        assert.equal(await previewPanel.locator("[data-question-answer-panel], [data-confirm-plan-button], [data-adjust-plan-button], .cw-question-continue-button, .is-reopenable").count(), 0);
-        assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate((element) => element.inert), true);
-        assert.equal(await previewPanel.locator("[data-assistant-mode-toggle]").isDisabled(), true);
-        assert.equal(await previewPanel.locator(".cw-agent-picker > .chat-picker-trigger").isDisabled(), true);
-        assert.equal(await previewPanel.locator(".cw-skill-trigger").isDisabled(), true);
+        for (const layoutMode of ["canvas", "agent"]) {
+          await preview.getByTestId(`workspace-mode-${layoutMode}`).click();
+          await preview.locator(`.cw-workspace[data-workspace-mode="${layoutMode}"]`).waitFor();
+          await previewPanel.locator(stateSelector).waitFor();
+          assert.equal(await previewPanel.locator("[data-question-answer-panel], [data-confirm-plan-button], [data-adjust-plan-button], .cw-question-continue-button, .is-reopenable").count(), 0);
+          assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate((element) => element.inert), true);
+          assert.equal(await previewPanel.locator("[data-assistant-mode-toggle]").isDisabled(), true);
+          assert.equal(await previewPanel.locator(".cw-agent-picker > .chat-picker-trigger").isDisabled(), true);
+          assert.equal(await previewPanel.locator(".cw-skill-trigger").isDisabled(), true);
+        }
         assert.deepEqual(mutations, [], "Preview must not save drafts or mutate decision state");
       } finally {
         await preview.close();
@@ -541,16 +552,24 @@ try {
     (item) => item.id === deciding.conversationId,
   ).title;
   const answeringSession = picker.getByTitle(decidingTitle, { exact: true });
-  const switchLanguage = async (label, locale) => {
-    await page.locator(".cw-language-toggle").getByRole("button", { name: label, exact: true }).click();
+  const switchLanguage = async (locale) => {
+    const current = await page.locator("html").getAttribute("lang");
+    await page.getByRole("button", { name: current === "zh-CN" ? "设置" : "Settings", exact: true }).click();
+    await page.locator("#settings-language").selectOption(locale);
+    await page.locator(".cw-settings-close").click();
     await page.locator(`html[lang="${locale}"]`).waitFor({ state: "attached" });
   };
   const card = panel.locator(`[data-question-summary-card="${question.requestId}"]`);
   const answerPanel = page.locator(`#canvas-assistant [data-question-answer-panel="${question.requestId}"]`);
-  await answerPanel.getByText("8 秒（推荐）", { exact: true }).waitFor();
-  await switchLanguage("EN", "en-US");
+  for (const layoutMode of ["agent", "canvas"]) {
+    await selectWorkspaceMode(layoutMode);
+    await answerPanel.getByText("8 秒（推荐）", { exact: true }).waitFor();
+    assert.equal(await mode.getAttribute("data-mode"), "ask");
+    assert.equal(await card.isVisible(), true);
+  }
+  await switchLanguage("en-US");
   await answerPanel.getByText("8 秒 (Recommended)", { exact: true }).waitFor();
-  await switchLanguage("中文", "zh-CN");
+  await switchLanguage("zh-CN");
   await answerPanel.locator('[data-question-option="8"]').press("ArrowDown");
   assert.equal(await answerPanel.locator(":focus").getAttribute("data-question-option"), "15");
   const defer = answerPanel.locator("[data-question-defer-button]");
@@ -564,6 +583,8 @@ try {
   assert.equal(await send.isEnabled(), false);
   const customAnswer = "12 秒，自定义结尾";
   await editor.fill(customAnswer);
+  await selectWorkspaceMode("agent");
+  await expectComposer(customAnswer);
   await defer.click();
   assert.equal(await editorText(), normalDraft);
   await card.click();
@@ -606,6 +627,11 @@ try {
   await answeringSession.click();
   await expectComposer(normalDraft);
   await verifyPreview(`[data-question-summary-card="${question.requestId}"][data-decision-status="answer_saved"]`);
+  for (const layoutMode of ["canvas", "agent"]) {
+    await selectWorkspaceMode(layoutMode);
+    assert.equal(await card.locator(".cw-question-continue-button").isEnabled(), true);
+    await expectComposer(normalDraft);
+  }
   await card.locator(".cw-question-continue-button").click();
   const confirmPlan = panel.locator("[data-confirm-plan-button]");
   await confirmPlan.waitFor();
@@ -623,14 +649,21 @@ try {
   await confirmPlan.waitFor();
   assert.equal(await mode.getAttribute("data-mode"), "ask");
   await panel.locator(".cw-plan-confirmation-steps").getByText("工程变更", { exact: true }).waitFor();
-  await switchLanguage("EN", "en-US");
+  await switchLanguage("en-US");
   await page.locator("#canvas-assistant").getByRole("button", { name: "Confirm and execute", exact: true }).waitFor();
   await page.locator("#canvas-assistant .cw-plan-confirmation-steps")
     .getByText("Project change", { exact: true }).waitFor();
-  await switchLanguage("中文", "zh-CN");
+  await switchLanguage("zh-CN");
   assert.equal(await mode.getAttribute("data-mode"), "ask");
 
   await verifyPreview(`[data-plan-confirmation-card="${question.taskId}"]`);
+  for (const layoutMode of ["canvas", "agent"]) {
+    await selectWorkspaceMode(layoutMode);
+    assert.equal(await confirmPlan.isEnabled(), true);
+    await expectComposer(normalDraft);
+    const bounds = await confirmPlan.boundingBox();
+    assert.ok(bounds.width > 0 && bounds.height > 0);
+  }
 
   const taskState = (state) => state.tasks?.find((task) => task.taskId === question.taskId);
   await confirmPlan.click();
@@ -651,6 +684,7 @@ try {
     !state.activeTurnId && taskState(state)?.plan?.summary === "已保留自定义结尾并改版计划。", "Save the next plan in the original task");
   assert.equal(taskState(refinedPlan).planRevision, taskState(failed).planRevision + 2);
 
+  await selectWorkspaceMode("canvas");
   await api("/creation-test-assistant-gate", { open: false });
   await panel.locator(`[data-plan-revision="${taskState(refinedPlan).planRevision}"] [data-confirm-plan-button]`).click();
   const executing = await waitForConversation((state) =>
@@ -687,7 +721,7 @@ try {
   assert.equal(await picker.count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "Assistant sessions: create, switch, references, editable next-turn drafts/pickers, Ask answers/continuation, plan confirmation/revision/cancellation, bilingual read-only guards, reload and narrow layout passed.",
+    "Assistant sessions: create, switch, references, editable next-turn drafts/pickers, Ask answers/continuation in Chat and Canvas, plan confirmation/revision/cancellation in both layouts, bilingual read-only guards, reload and narrow layout passed.",
   );
 } finally {
   await api("/creation-test-assistant-gate", { open: true });
