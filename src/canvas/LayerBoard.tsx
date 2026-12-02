@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -8,6 +9,7 @@ import {
 import { useT } from "../i18n/I18nProvider.tsx";
 import type { Translate } from "../i18n/I18nProvider.tsx";
 import { CanvasIcon } from "./CanvasIcon";
+import { EditorModeSwitchContext } from "./workspace/WorkspaceModeSwitch";
 import { classifyImportFile } from "./editorMedia";
 import { defaultTranslate } from "./assistantTranslate.ts";
 import {
@@ -100,6 +102,7 @@ export function LayerBoard({
   onBack,
 }: LayerBoardProps) {
   const t = useT();
+  const modeSwitch = useContext(EditorModeSwitchContext);
   const [history, setHistory] = useState<LayerHistory | null>(null);
   const document = history?.present;
   const state = useRef(history);
@@ -781,6 +784,7 @@ export function LayerBoard({
               {t("editors.layers.title")} <small>{title}</small>
             </h2>
           </div>
+          {modeSwitch}
           <div className="lb-header-actions">
             {onBack && (
               <button onClick={onBack} disabled={busy}>

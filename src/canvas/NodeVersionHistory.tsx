@@ -9,6 +9,7 @@ import type {
 import {
   assetReference,
   creationClient,
+  CreationCommandError,
   creationPath,
 } from "../backend/creationClient.ts";
 import { errorMessage, request } from "../backend/api.ts";
@@ -32,8 +33,18 @@ interface VersionListing {
   item: CanvasItem;
   versions: NodeVersion[];
   currentAssetId: string | null;
+  blockingJobIds: string[];
   expectedVersions: ObjectVersion[];
   eventCursor: number;
+}
+
+async function readVersions(projectId: string, itemId: string, signal?: AbortSignal) {
+  const value = await request<VersionListing>(
+    `${creationPath(projectId)}/items/${itemId}/versions`,
+    { signal },
+  );
+  // The service lists newest first. Keep the display in creation order.
+  return { ...value, versions: [...value.versions].reverse() };
 }
 
 /** One inventory request per content change, never per node or pointer movement. */
@@ -224,7 +235,9 @@ export function NodeVersionHistory({
   const [preparing, setPreparing] = useState(true);
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<"apply" | "stop" | null>(null);
+  const busy = operation !== null;
+  const blockingJobIds = listing?.blockingJobIds ?? [];
   const [stale, setStale] = useState(false);
   const pending = useRef(false);
   const alive = useRef(true);
@@ -249,21 +262,15 @@ export function NodeVersionHistory({
       .then(() => {
         abort.signal.throwIfAborted();
         setPreparing(false);
-        return request<VersionListing>(
-          `${creationPath(projectId)}/items/${itemId}/versions`,
-          { signal: abort.signal },
-        );
+        return readVersions(projectId, itemId, abort.signal);
       })
       .then((value) => {
         if (abort.signal.aborted) return;
-        // The service lists newest assets first; display creation order,
-        // independent of which result is currently adopted.
-        const versions = [...value.versions].reverse();
-        setListing({ ...value, versions });
+        setListing(value);
         setSelected((id) =>
-          versions.some((version) => version.asset.id === id)
+          value.versions.some((version) => version.asset.id === id)
             ? id
-            : (versions[0]?.asset.id ?? ""),
+            : (value.versions[0]?.asset.id ?? ""),
         );
       })
       .catch((reason) => {
@@ -273,9 +280,9 @@ export function NodeVersionHistory({
   }, [projectId, itemId, preparation]);
   const apply = async () => {
     const version = listing?.versions.find((row) => row.asset.id === selected);
-    if (!listing || !version || pending.current || stale) return;
+    if (!listing || !version || pending.current || stale || blockingJobIds.length) return;
     pending.current = true;
-    setBusy(true);
+    setOperation("apply");
     setError("");
     try {
       await creationClient(projectId).command(
@@ -290,14 +297,54 @@ export function NodeVersionHistory({
       if (alive.current) onApplied(version.currentReferencesDiffer);
     } catch (reason) {
       if (alive.current) {
-        setError(
-          t("canvasNodes.version.reopen", { message: errorMessage(reason) }),
-        );
-        setStale(true);
+        // A task may have started after the version list was read.
+        const latest = reason instanceof CreationCommandError &&
+          reason.receipt.issues.some((issue) => issue.code === "revision_conflict")
+          ? await readVersions(projectId, itemId).catch(() => undefined)
+          : undefined;
+        if (!alive.current) return;
+        if (latest?.blockingJobIds?.length) setListing(latest);
+        else {
+          setError(t("canvasNodes.version.reopen", { message: errorMessage(reason) }));
+          setStale(true);
+        }
       }
     } finally {
       pending.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current) setOperation(null);
+    }
+  };
+  const stopBlockingJobs = async () => {
+    if (pending.current || !blockingJobIds.length || readOnly || listing?.item.locked) return;
+    pending.current = true;
+    setOperation("stop");
+    setError("");
+    try {
+      const client = creationClient(projectId);
+      for (const jobId of blockingJobIds) {
+        if (!alive.current) return;
+        await client.control(jobId, "cancel");
+      }
+    } catch (reason) {
+      if (alive.current) setError(errorMessage(reason));
+    } finally {
+      if (alive.current) {
+        try {
+          const latest = await readVersions(projectId, itemId);
+          if (alive.current) {
+            setListing(latest);
+            setStale(false);
+          }
+        } catch (reason) {
+          if (alive.current) {
+            setError(t("canvasNodes.version.reopen", { message: errorMessage(reason) }));
+            setStale(true);
+          }
+        } finally {
+          if (alive.current) setOperation(null);
+        }
+      }
+      pending.current = false;
     }
   };
   const close = () => {
@@ -407,22 +454,33 @@ export function NodeVersionHistory({
           );
         })}
       </div>
-      {error && (
+      {(error || blockingJobIds.length > 0) && (
         <p className="cw-version-error" role="alert">
-          {error}
+          {error || t("canvasNodes.version.blockingJobs")}
         </p>
       )}
       <footer>
         <small>{t("canvasNodes.version.hint")}</small>
         <div>
+          {blockingJobIds.length > 0 && !readOnly && (
+            <button
+              disabled={busy || stale || listing?.item.locked}
+              onClick={() => void stopBlockingJobs()}
+            >
+              {operation === "stop"
+                ? t("canvasNodes.version.stoppingJobs")
+                : t("canvasNodes.version.stopJobs")}
+            </button>
+          )}
           <button
             className="cw-version-apply"
             disabled={
-              readOnly || busy || stale || !current?.available || listing?.item.locked
+              readOnly || busy || stale || blockingJobIds.length > 0 ||
+              !current?.available || listing?.item.locked
             }
             onClick={() => void apply()}
           >
-            {busy
+            {operation === "apply"
               ? t("canvasNodes.version.applying")
               : t("canvasNodes.version.apply")}
           </button>

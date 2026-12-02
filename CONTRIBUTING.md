@@ -29,7 +29,7 @@ Labels are short, English and prefixed by dimension, so issues and PRs can be fi
 | --- | --- |
 | `area:canvas` | Canvas, nodes, direct manipulation |
 | `area:agent` | Agent runtime, assistant chat, tools |
-| `area:harness` | Harness and skill integration (Default, OpenCode, Codex, Claude Code, JiuwenSwarm, DSH, Pi) |
+| `area:harness` | Harness and skill integration (Default, OpenCode, Codex, Claude Code, JiuwenSwarm, DSH, Pi, Antigravity) |
 | `area:provider` | Model providers and generation protocols |
 | `area:assets` | Assets, library, reference inputs |
 | `area:timeline` | Timeline, subtitles, export |
@@ -89,7 +89,7 @@ The privileged workflow only checks out the PR base commit, never the contributo
 4. Never claim real-provider verification you did not run. State what was validated with a model double, what needs credentials, and what remains unverified.
 5. Credentials, private assets and raw provider responses never enter commits, fixtures, logs or receipts.
 6. Run the checks from [docs/development/validation.md](docs/development/validation.md) locally, or make it explicit which ones you could not run.
-7. For a user-visible change, attach screenshots or a short demo in the pull request, or mark N/A with a reason, as asked in the evidence section of the [pull request template](.github/pull_request_template.md).
+7. Include the evidence required by the [pull request template](.github/pull_request_template.md#evidence-that-it-works). Attach a screenshot for a user-visible bug fix and a playable video for a user-visible feature.
 
 ## Model-assisted issue labels / Issue 自动领域与优先级
 

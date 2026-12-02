@@ -7,6 +7,7 @@ import {
   conversation,
   streamDecisionContinuation,
   streamPlanConfirmation,
+  streamedText,
   type ChatEvent,
 } from "../src/backend/chat.ts";
 
@@ -144,4 +145,21 @@ test("streaming lease recovery is bounded and leaves unrelated conflicts intact"
   await assert.rejects(continueTurn(), { code, status: 409, message: "Rejected" });
   assert.equal(fetch.mock.calls.length, 3);
   assert.equal(renewals, 1);
+});
+
+test("a replace event overwrites the streamed draft while deltas append", async (t) => {
+  const saved = { messages: [], draft: "", assets: [], thinking: "auto", modelSelections: {} };
+  t.mock.method(globalThis, "fetch", async () => sse([
+    { type: "start", conversation: saved },
+    { type: "delta", text: "Draft" },
+    { type: "delta", text: " line" },
+    { type: "replace", text: "Final line" },
+    { type: "end", conversation: saved, error: null },
+  ]));
+  let text = "";
+  await attachChat("project", "turn-1", new AbortController().signal, (event) => {
+    if (event.type === "delta" || event.type === "replace") text = streamedText(text, event);
+  });
+  assert.equal(text, "Final line");
+  assert.equal(streamedText("Final line", { type: "delta", text: "." }), "Final line.");
 });

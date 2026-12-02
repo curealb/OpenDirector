@@ -401,11 +401,7 @@ class CommitLog:
     def history_index(self, project_id):
         """Small detached event metadata; toolbar queries need no snapshots."""
         records = self.records(project_id)
-        return records[0].snapshot.undoClearedThrough, tuple(dict(
-            commandId=r.command.commandId, type=r.command.type,
-            cursor=r.event.cursor, source=r.event.source,
-            targetCommandId=getattr(r.command.payload, 'targetCommandId', None),
-        ) for r in records if r.event is not None)
+        return records[0].snapshot.undoClearedThrough, tuple(entry for record in records if (entry := record.history_entry()))
 
     def receipt(self, project_id, command_id):
         records = self.records(project_id)

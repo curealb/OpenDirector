@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID, uuid5
 
+from filelock import Timeout
+
 # Keep the public contract at this import path for runtime and API consumers.
 from opendirector.agent.decision_models import (
     AnswerItemInput,
@@ -1120,7 +1122,14 @@ class DecisionStore:
             return data
 
     def public_state(self, project_id: UUID, conversation_id: UUID | str, active_turn_id: UUID | None = None) -> dict:
-        data = self.reconcile_interrupted(project_id, active_turn_id)
+        try:
+            data = self.reconcile_interrupted(project_id, active_turn_id)
+        except Timeout:
+            # Conversation reads remain available during project publication.
+            # Defer reconciliation until its writable snapshot is available.
+            with self.projects.local.transaction():
+                directory, _ = self.projects._find(None, project_id)
+                data = self._read_raw(directory)
         cid = str(conversation_id)
         return {
             'tasks': [task for task in data['tasks'].values() if task.get('conversationId') == cid],

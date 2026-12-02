@@ -494,8 +494,8 @@ class ToolTasks(ToolTaskLifecycle):
                 async def edit_model(request, submitted):
                     config, adapter = frozen_model('video.edit')
 
-                    return await self._model_call(task, 'video.edit',
-                        lambda remember: adapter.edit_video(config, request, submitted=remember))
+                    return await adapter.edit_video(config, request,
+                        remote_job=lambda run: self._model_call(task, 'video.edit', run))
 
                 async def segment_model(request):
                     config, adapter = frozen_model('image.segment')

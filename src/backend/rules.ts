@@ -47,6 +47,7 @@ export interface InputRules {
   audioBytes?: number | null;
   referenceMediaMinSeconds?: number | null;
   referenceMediaSeconds?: number | null;
+  maxKeyframes?: number;
   requestBytes?: number;
   maxPromptCharacters?: number | null;
   voiceRequired?: boolean | null;
@@ -99,7 +100,8 @@ export interface ModelConfig {
 
 export interface BackendReference {
   node: CanvasNode;
-  role: "reference" | "firstFrame" | "lastFrame" | "continuation" | "control";
+  role: "reference" | "firstFrame" | "lastFrame" | "continuation" | "control" | "keyframe";
+  seconds?: number;
 }
 
 /** SAM configurations serve editing tools, including legacy vision entries. */
@@ -315,15 +317,52 @@ export function backendReferences(
         .map((node) => ({ node, role: "reference" as const })),
     ];
   }
-  return usable.map((node) => ({
-    node,
-    role:
-      settings.videoMode === "continuation" && node.data.kind === "video"
-        ? "continuation"
-        : settings.videoMode === "control" && node.data.kind === "video"
-          ? "control"
-          : "reference",
-  }));
+  return usable.map((node) => {
+    const pinned = settings.mode === "video" ? pinnedFrameSeconds(settings, node.data.kind, node.id) : undefined;
+    if (pinned !== undefined) return { node, role: "keyframe" as const, seconds: pinned };
+    return {
+      node,
+      role:
+        settings.videoMode === "continuation" && node.data.kind === "video"
+          ? ("continuation" as const)
+          : settings.videoMode === "control" && node.data.kind === "video"
+            ? ("control" as const)
+            : ("reference" as const),
+    };
+  });
+}
+
+export function pinnedFrameSeconds(
+  settings: Pick<GenerationSettings, "videoMode" | "pinnedFrames"> | undefined,
+  sourceKind: string | undefined,
+  sourceId: string | undefined,
+): number | undefined {
+  if (!settings || sourceKind !== "image" || !sourceId) return undefined;
+  if ((settings.videoMode ?? "reference") !== "reference") return undefined;
+  return settings.pinnedFrames?.find((frame) => frame.nodeId === sourceId)?.seconds;
+}
+
+export function canvasReferenceFrameTime(
+  settings: Pick<GenerationSettings, "videoMode" | "pinnedFrames"> | undefined,
+  sourceKind: string | undefined,
+  ref: {
+    binding: string;
+    role?: string | null;
+    frameTimeMs?: number | null;
+    source: { id?: string } | { assetId: string };
+  },
+): number | undefined {
+  if (ref.binding === "pinned")
+    return settings &&
+      sourceKind === "image" &&
+      (settings.videoMode ?? "reference") === "reference" &&
+      ref.role === "keyframe" &&
+      typeof ref.frameTimeMs === "number"
+      ? ref.frameTimeMs
+      : undefined;
+  const sourceId = ref.binding === "follow_current" && "id" in ref.source ? ref.source.id : undefined;
+  const seconds = pinnedFrameSeconds(settings, sourceKind, sourceId);
+  return seconds === undefined ? undefined : Math.round(seconds * 1000);
 }
 
 /** Canvas slot assignment for a saved reference. The backend stores this role. */
@@ -331,7 +370,7 @@ export function canvasReferenceRole(
   settings:
     | Pick<
         GenerationSettings,
-        "videoMode" | "firstFrameNodeId" | "lastFrameNodeId"
+        "videoMode" | "firstFrameNodeId" | "lastFrameNodeId" | "pinnedFrames"
       >
     | undefined,
   sourceKind: string | undefined,
@@ -340,8 +379,9 @@ export function canvasReferenceRole(
     role?: string | null;
     source: { id?: string } | { assetId: string };
   },
-): "reference" | "first_frame" | "last_frame" | "continuation" | "control" {
+): "reference" | "first_frame" | "last_frame" | "continuation" | "control" | "keyframe" {
   const sourceId = "id" in ref.source ? ref.source.id : undefined;
+  if (canvasReferenceFrameTime(settings, sourceKind, ref) !== undefined) return "keyframe";
   if (settings?.videoMode === "continuation" && sourceKind === "video") {
     return "continuation";
   }
@@ -734,9 +774,22 @@ export function backendBlocker(
         return tNow("errors.rules.controlDuration", { low, high });
     }
   }
+  const keyframes = references.filter((item) => item.role === "keyframe");
+  if (keyframes.length) {
+    const limit = rules.maxKeyframes ?? 0;
+    if (!limit) return tNow("errors.rules.keyframeUnsupported");
+    if (keyframes.length > limit) return tNow("errors.rules.keyframeCount", { limit });
+    const frames = keyframes.map((item) => keyframeFrame(item.seconds ?? 0));
+    if (frames.some((frame) => frame >= Math.round(settings.durationSeconds * RULE_FACTS.keyframeFps)))
+      return tNow("errors.rules.keyframeTime", { seconds: settings.durationSeconds });
+    if (new Set(frames).size !== frames.length) return tNow("errors.rules.keyframeDuplicate");
+    if (!references.some((item) => item.role === "reference" && ["image", "video"].includes(String(item.node.data.kind))))
+      return tNow("errors.rules.keyframeReference");
+  }
   const count = (kind: string) =>
     references.filter(
-      (item) => item.role !== "continuation" && item.role !== "control" && item.node.data.kind === kind,
+      (item) =>
+        item.role !== "continuation" && item.role !== "control" && item.role !== "keyframe" && item.node.data.kind === kind,
     ).length;
   for (const kind of ["image", "video", "audio"] as const) {
     const limit = availabilityInputLimit(config, profile, kind);
@@ -759,22 +812,26 @@ export function backendBlocker(
   return null;
 }
 
+export const keyframeFrame = (seconds: number) =>
+  Math.round((Math.round(seconds * 1000) * RULE_FACTS.keyframeFps) / 1000);
+
 /** The same budget applies to following nodes, pinned assets and expanded subjects. */
 export function referenceBudgetIssue(
   sources: readonly CanvasNode[],
   config: ModelConfig,
   settings?: GenerationSettings,
 ) {
-  const usable = settings
-    ? backendReferences(settings, sources, config)
-        .filter((ref) => ref.role !== "continuation")
-        .map((ref) => ref.node)
+  const sent = settings
+    ? backendReferences(settings, sources, config).filter((ref) => ref.role !== "continuation")
+    : undefined;
+  const usable = sent
+    ? sent.filter((ref) => ref.role !== "keyframe").map((ref) => ref.node)
     : sources.flatMap((node) =>
         node.type === "subject" ? subjectReferenceNodes(node) : [node],
       );
   let total = 0;
   const seen = new Set<string>();
-  for (const source of usable) {
+  for (const source of sent ? sent.map((ref) => ref.node) : usable) {
     const key = `${source.id}:${source.type}:${source.data.src ?? source.data.text ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);

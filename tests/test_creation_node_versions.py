@@ -8,6 +8,7 @@ import pytest
 from opendirector.application.creation_canvas import asset_ref, resolved_inputs
 from opendirector.application.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.generation import GenerationError, GenerationFailure
 from opendirector.infrastructure.creation_projects import object_index
 from test_creation_canvas_service import project, media, send, text_material, ver
 from test_creation_generation_service import Provider, runtime, configure, anyio_backend
@@ -53,6 +54,50 @@ async def generated(project):
     state = store.snapshot(pid)
     assert state.jobs[-1].status == 'succeeded'
     return source, original, target, spec, ref_id, state.assets[-1], config
+
+
+@pytest.mark.anyio
+async def test_stopping_unknown_submission_unblocks_apply_without_discarding_results(project):
+    store, pid, session = project
+    _, _, target, _, _, output, _ = await generated(project)
+
+    class UnknownSubmission(Provider):
+        async def generate(self, config, task, submitted):
+            self.calls.append(task)
+            raise GenerationError(GenerationFailure(category='submission_unknown', stage='submit',
+                message='Unknown submission', suggestion='Check the provider'))
+
+    provider = UnknownSubmission()
+    runner, _ = runtime(project, provider)
+    before = store.snapshot(pid)
+    spec = before.generationSpecs[-1]
+    submit = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=versions(before),
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+    try:
+        assert (await runner.execute(submit, session=session)).status == 'accepted'
+        await asyncio.gather(*(job.future for job in list(runner.jobs.values())))
+        blocked = store.snapshot(pid).jobs[-1]
+        assert blocked.recovery == 'review' and not blocked.resumeAllowed and not blocked.externalTaskId
+        history = CreationHistory(store)
+        assert history.node_versions(pid, target.id)['blockingJobIds'] == [blocked.id]
+        assert apply(store, pid, session, target, output)[1].status == 'rejected'
+        command = parse_command(dict(commandId=uuid4(), projectId=pid, type='job.cancel',
+            expectedVersions=[ver('job', blocked)], payload=dict(jobId=blocked.id)))
+        receipt = await runner.execute(command, session=session)
+        assert receipt.status == 'applied'
+        assert await runner.execute(command, session=session) == receipt
+        assert history.node_versions(pid, target.id)['blockingJobIds'] == []
+        assert apply(store, pid, session, target, output)[1].status == 'applied'
+        after = store.snapshot(pid)
+        assert after.jobs[:-1] == before.jobs
+        assert after.jobs[-1].cancelRequested and after.jobs[-1].remoteCancellation == 'not_requested'
+        assert after.jobs[-1].errorDetails == blocked.errorDetails
+        assert after.jobs[-1].inputSnapshot == blocked.inputSnapshot
+        assert after.results == before.results and after.assets == before.assets
+        assert len(provider.calls) == 1
+    finally:
+        await runner.close()
 
 
 @pytest.mark.anyio

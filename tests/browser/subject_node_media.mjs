@@ -261,12 +261,14 @@ try {
       });
     }
     const target = node(fixture.images[0]);
-    const mainBefore = await target
-      .locator(".cw-subject-main img")
-      .getAttribute("src");
+    const mainImage = target.locator('.cw-subject-main img[src]:not([src=""])');
+    const mainBefore = await mainImage.getAttribute("src");
     const mainFingerprint = () =>
-      target.locator(".cw-subject-main img").evaluate(async (element) => {
-        const bytes = await (await fetch(element.src)).arrayBuffer();
+      mainImage.evaluate(async (element) => {
+        await element.decode();
+        const response = await fetch(element.currentSrc);
+        if (!response.ok) throw new Error(`Main subject image read failed: ${response.status}`);
+        const bytes = await response.arrayBuffer();
         return Array.from(
           new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
         ).join(",");

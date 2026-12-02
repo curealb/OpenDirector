@@ -20,6 +20,19 @@ from opendirector.domain.projects import ProjectError
 from opendirector.ports.gateway import gateway
 
 
+def blocking_version_jobs(snapshot, item):
+    binding = item.binding
+    owner = binding.objectRef if binding.role == 'generation' else binding.draftSpec if binding.role == 'empty' else None
+    # Once a local stop completes, cancel intent fences off automatic adoption.
+    # Remote uncertainty remains recorded on the job for later reconciliation.
+    return [
+        job.id for job in snapshot.jobs
+        if (job.originItemId == item.id or (owner and job.inputSnapshot.spec.id == owner.id))
+        and (job.status in {'queued', 'running'}
+             or (not job.cancelRequested and (job.resumeAllowed or job.recovery == 'review')))
+    ]
+
+
 def available_model(projects, frozen):
     """A removed or repurposed model remains evidence, never an implicit fallback."""
     try:
@@ -122,6 +135,7 @@ def node_versions(projects, project_id, item_id, *, assets=None):
             currentReferencesDiffer=current_references_differ(snapshot, job.inputSnapshot) if job else False))
     current = current_asset(snapshot, item)
     return deepcopy(dict(item=item, versions=rows, currentAssetId=current.id if current else None,
+        blockingJobIds=blocking_version_jobs(snapshot, item),
         eventCursor=snapshot.eventCursor,
         expectedVersions=[dict(objectType=kind, id=obj.id, revision=obj.revision)
                           for (kind, _), obj in object_index(snapshot).items()]))
@@ -142,8 +156,7 @@ def apply_node_version(history, before, command):
     data = before.model_dump(mode='json')
     target = CreationCanvas._editable(data, item.id)
     current_spec_id = item.binding.objectRef.id if item.binding.role == 'generation' else item.binding.draftSpec.id if item.binding.role == 'empty' and item.binding.draftSpec else None
-    if any((j.originItemId == item.id or j.inputSnapshot.spec.id == current_spec_id) and
-           (j.status in {'queued', 'running'} or j.resumeAllowed or j.recovery == 'review') for j in before.jobs):
+    if blocking_version_jobs(before, item):
         raise ContractError('revision_conflict', '节点有未结束或待确认任务，请先处理任务。', item.id)
     job = evidence.get('job')
     if job is None:

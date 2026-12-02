@@ -36,7 +36,7 @@ import { mediaBlobDataUrl } from "../canvas/localMediaRuntime.ts";
 import { generationContentPatch } from "../canvas/generationReferenceContent.ts";
 import { assemblyResource, staleAssembly } from "../canvas/editorAssembly.ts";
 import { RULE_FACTS } from "../contracts/ruleFacts.generated.ts";
-import { canvasReferenceRole, MUSIC_SECONDS } from "./rules.ts";
+import { canvasReferenceFrameTime, canvasReferenceRole, MUSIC_SECONDS } from "./rules.ts";
 import {
   assetReference,
   CreationClient,
@@ -92,6 +92,17 @@ const extension: Record<string, string> = {
   "audio/wav": "wav",
 };
 
+export function projectAssetMetadata(asset: Asset, title = asset.name): CanvasResource {
+  return {
+    id: asset.id, assetId: asset.id, kind: asset.kind, title,
+    byteSize: asset.metadata.size,
+    mimeType: asset.metadata.mimeType,
+    width: asset.metadata.width ?? undefined,
+    height: asset.metadata.height ?? undefined,
+    durationSeconds: asset.metadata.durationSeconds ?? undefined,
+  };
+}
+
 export class CreationProjection {
   baseline!: CanvasDocument;
   basis!: ProjectSnapshot;
@@ -125,16 +136,8 @@ export class CreationProjection {
       (a) => a.id === ref.assetId,
     )!;
     return {
-      id: asset.id,
-      assetId: asset.id,
-      byteSize: asset.metadata.size,
-      kind: asset.kind as CanvasResource["kind"],
-      title: title ?? asset.name,
+      ...projectAssetMetadata(asset, title),
       src: assetSource(this.client.id, asset.id),
-      mimeType: asset.metadata.mimeType,
-      width: asset.metadata.width ?? undefined,
-      height: asset.metadata.height ?? undefined,
-      durationSeconds: asset.metadata.durationSeconds ?? undefined,
     };
   }
   async importResource(resource: {
@@ -876,6 +879,15 @@ export class CreationProjection {
                     ? "lastFrameNodeId"
                     : "firstFrameNodeId"
                 ] = frame.source.id;
+            const pinned = currentReferences.flatMap((ref) =>
+              ref.targetSpecId === spec.id &&
+              ref.role === "keyframe" &&
+              ref.binding === "follow_current" &&
+              typeof ref.frameTimeMs === "number"
+                ? [{ nodeId: ref.source.id, seconds: ref.frameTimeMs / 1000 }]
+                : [],
+            );
+            if (pinned.length) node.data.settings.pinnedFrames = pinned;
           }
           const selected = snapshot.results.find(
             (r) => r.id === spec.currentResultId,
@@ -1889,11 +1901,15 @@ export class CreationProjection {
             ? items.get(ref.source.id)?.kind
             : ref.source.kind;
         const role = canvasReferenceRole(settings, sourceKind, ref);
-        if (role !== ref.role) {
+        const frameTimeMs = canvasReferenceFrameTime(settings, sourceKind, ref);
+        if (role !== ref.role || (frameTimeMs ?? null) !== (ref.frameTimeMs ?? null)) {
           expect("reference", ref);
+          const { frameTimeMs: _previous, ...rest } = ref;
           operations.push({
             type: "reference.update",
-            payload: { reference: { ...ref, role } },
+            payload: {
+              reference: { ...rest, role, ...(frameTimeMs !== undefined ? { frameTimeMs } : {}) },
+            },
           });
         }
       }
@@ -1910,9 +1926,13 @@ export class CreationProjection {
                   ?.type ?? items.get(ref.source.id)?.kind)
               : ref.source.kind;
           const role = canvasReferenceRole(settings, sourceKind, ref);
+          const frameTimeMs = canvasReferenceFrameTime(settings, sourceKind, ref);
+          const { frameTimeMs: _previous, ...rest } = ref;
           operations[index] = {
             type: op.type,
-            payload: { reference: { ...ref, role } },
+            payload: {
+              reference: { ...rest, role, ...(frameTimeMs !== undefined ? { frameTimeMs } : {}) },
+            },
           };
         }
       }

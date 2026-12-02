@@ -162,7 +162,8 @@ class CreationGeneration(GenerationRuntime):
             kind=spec.kind, status=job.status, phase=job.phase, recovery=job.recovery, resumeAllowed=job.resumeAllowed,
             modelConfigId=str(model.modelConfigId), model=model.modelId, baseURL=model.url, protocol=model.protocol,
             title=spec.prompt[:80] or spec.kind, prompt=prompt, promptContent=content, referenceIds=reference_ids,
-            referenceRoles=[{'assetId': str(r.asset.assetId), 'role': r.role} for r in job.inputSnapshot.references if r.transmission != 'context_only'],
+            referenceRoles=[{'assetId': str(r.asset.assetId), 'role': r.role} | ({'frameTimeMs': r.frameTimeMs} if r.frameTimeMs is not None else {})
+                            for r in job.inputSnapshot.references if r.transmission != 'context_only'],
             referenceInputs={'profile': profile},
             videoMode=spec.parameters.videoMode if spec.kind == 'video' else 'first_frame', parameters=job.adapterParameters,
             externalTaskId=job.externalTaskId, assetId=str(job.asset.assetId) if job.asset else None,
@@ -517,7 +518,8 @@ class CreationGeneration(GenerationRuntime):
             job = self.get_job(command.projectId, command.payload.jobId)
             if job is None:
                 raise ContractError('missing_object', '任务不存在。', command.payload.jobId)
-            if command.type == 'job.cancel' and job.status not in {'succeeded', 'cancelled'}:
+            if (command.type == 'job.cancel' and not job.cancelRequested and job.status != 'succeeded'
+                    and (job.status != 'cancelled' or job.resumeAllowed or job.recovery == 'review')):
                 job = job.model_copy(update={'cancelRequested': True, 'revision': job.revision + 1})
                 return before.model_copy(update={'jobs': tuple(job if j.id == job.id else j for j in before.jobs)})
             return before

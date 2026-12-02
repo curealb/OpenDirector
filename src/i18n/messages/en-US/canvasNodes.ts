@@ -143,6 +143,10 @@ export const canvasNodes = {
     "This version's media file is missing or has changed and cannot be applied.",
   "canvasNodes.version.reopen":
     "{message} Close this dialog and open version history again.",
+  "canvasNodes.version.blockingJobs":
+    "Stop this node’s unfinished jobs or jobs awaiting review first. Existing results will be kept.",
+  "canvasNodes.version.stopJobs": "Stop blocking jobs",
+  "canvasNodes.version.stoppingJobs": "Stopping jobs…",
   "canvasNodes.version.aria": "Node version history",
   "canvasNodes.version.title": "{title} · Version history",
   "canvasNodes.version.nodeFallback": "Node",

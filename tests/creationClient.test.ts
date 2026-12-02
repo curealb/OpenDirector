@@ -20,6 +20,7 @@ import {
 } from "../src/backend/creationClient.ts";
 import { CreationProjection } from "../src/backend/creationProjection.ts";
 import { createDocument, createNode } from "../src/canvas/model.ts";
+import { importLinkedVideo } from "../src/canvas/workspace/linkImport.ts";
 
 function empty(): ProjectSnapshot {
   return {
@@ -1904,6 +1905,117 @@ test("a failed display read is reported and recovers on retry", async () => {
     assert.equal(notifications, 2);
   } finally {
     client.close();
+    globalThis.fetch = original;
+  }
+});
+
+test("a link import stages on the server, registers once, and a cancelled one is cleaned up unregistered", async () => {
+  const snapshot = empty(), client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const registered: string[] = [];
+  Object.assign(client, {
+    registerUpload: async (handle: string, name: string, kind: string) => {
+      registered.push(`${handle}:${name}:${kind}`);
+      return { assetId: handle, revision: 1, fingerprint: "sha256:x", kind };
+    },
+  });
+  const original = globalThis.fetch;
+  const calls: { url: string; method: string; body?: string }[] = [];
+  let hold: ((value: Response) => void) | undefined;
+  globalThis.fetch = async (input, options) => {
+    calls.push({ url: String(input), method: options?.method ?? "GET", body: options?.body as string | undefined });
+    if (String(input).endsWith("/url") && hold === undefined)
+      return Response.json({ name: "Clip.webm", kind: "video" });
+    if (String(input).endsWith("/url"))
+      return new Promise<Response>((resolve, reject) => {
+        hold = resolve;
+        options?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    return Response.json({});
+  };
+  try {
+    await client.importUrl("https://example.com/v/1", "handle-1");
+    assert.equal(calls[0]!.method, "PUT");
+    assert.ok(calls[0]!.url.endsWith(`/projects/${snapshot.project.id}/uploads/handle-1/url`));
+    assert.deepEqual(JSON.parse(calls[0]!.body!), { url: "https://example.com/v/1" });
+    assert.deepEqual(registered, ["handle-1:Clip.webm:video"]);
+    hold = () => undefined;
+    const controller = new AbortController();
+    const pending = client.importUrl("https://example.com/v/2", "handle-2", controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    await assert.rejects(pending);
+    assert.deepEqual(registered, ["handle-1:Clip.webm:video"]);
+    assert.ok(calls.some((call) => call.method === "DELETE" && call.url.endsWith("/uploads/handle-2")));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("cancelling a link import while its registration receipt is pending keeps the asset but places no node", async () => {
+  const snapshot = empty(), client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const registered: string[] = [];
+  const held: { receipt?: () => void } = {};
+  Object.assign(client, {
+    registerUpload: (handle: string, name: string, kind: string) =>
+      new Promise((resolve) => {
+        held.receipt = () => {
+          registered.push(handle);
+          resolve({ assetId: handle, revision: 1, fingerprint: "sha256:x", kind });
+        };
+      }),
+  });
+  const original = globalThis.fetch;
+  const calls: { url: string; method: string }[] = [];
+  globalThis.fetch = async (input, options) => {
+    calls.push({ url: String(input), method: options?.method ?? "GET" });
+    return String(input).endsWith("/url") ? Response.json({ name: "Clip.webm", kind: "video" }) : Response.json({});
+  };
+  const placed: string[] = [];
+  const steps = (signal: AbortSignal, onResolve: () => void = () => undefined) => ({
+    register: () => client.importUrl("https://example.com/v/1", crypto.randomUUID(), signal),
+    resolve: async (ref: { assetId: string }) => {
+      onResolve();
+      return { title: "Clip", assetId: ref.assetId };
+    },
+    sameDocument: () => true,
+    place: (resource: { assetId: string }) => placed.push(resource.assetId),
+  });
+  const settle = async (before: () => void = () => undefined) => {
+    while (!held.receipt) await new Promise((resolve) => setTimeout(resolve, 0));
+    const release = held.receipt;
+    held.receipt = undefined;
+    before();
+    release();
+  };
+  try {
+    const waiting = new AbortController();
+    const pending = importLinkedVideo(waiting.signal, steps(waiting.signal));
+    await settle(() => waiting.abort());
+    const outcome = await pending;
+    assert.equal(outcome.status, "cancelled");
+    assert.deepEqual(placed, []);
+    assert.equal(registered.length, 1);
+    assert.ok(!calls.some((call) => call.method === "DELETE"));
+
+    const resolving = new AbortController();
+    const second = importLinkedVideo(resolving.signal, steps(resolving.signal, () => resolving.abort()));
+    await settle();
+    assert.equal((await second).status, "cancelled");
+    assert.deepEqual(placed, []);
+
+    const kept = new AbortController();
+    const third = importLinkedVideo(kept.signal, steps(kept.signal));
+    await settle();
+    assert.equal((await third).status, "placed");
+    assert.deepEqual(placed, [registered[2]]);
+
+    const switched = importLinkedVideo(kept.signal, { ...steps(kept.signal), sameDocument: () => false });
+    await settle();
+    assert.equal((await switched).status, "switched");
+    assert.equal(placed.length, 1);
+  } finally {
     globalThis.fetch = original;
   }
 });
