@@ -26,6 +26,7 @@ export const RULE_FACTS = {
   "musicSecondsInitial": 30,
   "referenceMediaSeconds": 15,
   "fasth3MediaReferenceLimit": 12,
+  "keyframeFps": 24,
   "controlVideoSeconds": [
     4,
     30

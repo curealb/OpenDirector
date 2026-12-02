@@ -112,8 +112,8 @@ opendirector serve
 欢迎加入 **OpenDirector** 交流群，交流 OpenDirector 的使用经验、分享创作。使用微信扫描下方二维码入群，点击图片可查看完整分辨率。
 
 <p align="center">
-  <a href="docs/guides/assets/opendirector-wechat-group-2.png">
-    <img src="docs/guides/assets/opendirector-wechat-group-2.png" alt="OpenDirector with vLLM-Omni (2) 微信群二维码" width="360" />
+  <a href="docs/guides/assets/opendirector-wechat-group-3.png">
+    <img src="docs/guides/assets/opendirector-wechat-group-3.png" alt="OpenDirector with vLLM-Omni (3) 微信群二维码" width="360" />
   </a>
 </p>
 

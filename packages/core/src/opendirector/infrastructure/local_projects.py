@@ -167,11 +167,11 @@ class LocalProjects:
         editor = self.editor(db, project_id)
         return {'mode': 'edit' if editor and editor['id'] == session else 'preview'}
 
-    def take_edit_ownership(self, db, project, session):
+    def take_edit_ownership(self, db, project, session, *, persistent=True):
         editor = self.editor(db, project['id'])
         if editor and editor['id'] != session:
             db.execute("DELETE FROM sessions WHERE id=?", (editor['id'],))
-        self.acquire_edit_lease(db, project, session, persistent=True)
+        self.acquire_edit_lease(db, project, session, persistent=persistent)
         return self.editing_state(db, project['id'], session)
 
     def agent_session_key(self, session: str) -> str:

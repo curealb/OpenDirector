@@ -739,6 +739,21 @@ export class CreationClient {
     );
     return this.registerUpload(handle, info.name, info.kind);
   }
+  async importUrl(url: string, handle: string = crypto.randomUUID(), signal?: AbortSignal) {
+    const path = `${creationPath(this.id)}/uploads/${handle}`;
+    try {
+      const info = await request<{ name: string; kind: Asset["kind"] }>(
+        `${path}/url`,
+        { ...json("PUT", { url }), signal },
+      );
+      signal?.throwIfAborted();
+      return await this.registerUpload(handle, info.name, info.kind);
+    } catch (error) {
+      if (signal?.aborted)
+        await storageRequest(path, { method: "DELETE" }).catch(() => undefined);
+      throw error;
+    }
+  }
   private async registerUpload(
     handle: string,
     name: string,
@@ -1059,22 +1074,23 @@ export function currentAsset(
   snapshot: ProjectSnapshot,
   item: CanvasItem,
 ): Asset | undefined {
-  if (item.binding.role === "material") {
-    const binding = item.binding;
-    return snapshot.assets.find((a) => a.id === binding.objectRef.assetId);
-  }
-  if (item.binding.role === "generation") {
-    const binding = item.binding;
-    if (binding.materialOverride)
-      return snapshot.assets.find(
-        (a) => a.id === binding.materialOverride!.assetId,
-      );
-    const spec = snapshot.generationSpecs.find(
-      (s) => s.id === binding.objectRef.id,
-    );
+  const assetId = displayedAssetId(item, (specId) => {
+    const spec = snapshot.generationSpecs.find((s) => s.id === specId);
     const result = snapshot.results.find((r) => r.id === spec?.currentResultId);
-    return snapshot.assets.find((a) => a.id === result?.asset.assetId);
-  }
+    return result?.asset.assetId;
+  });
+  return assetId ? snapshot.assets.find((a) => a.id === assetId) : undefined;
+}
+
+/** Resolve the asset actually displayed, including an explicit material override. */
+export function displayedAssetId(
+  item: CanvasItem,
+  adoptedAssetId: (specId: string) => string | undefined,
+): string | undefined {
+  const binding = item.binding;
+  if (binding.role === "material") return binding.objectRef.assetId;
+  if (binding.role === "generation")
+    return binding.materialOverride?.assetId ?? adoptedAssetId(binding.objectRef.id);
 }
 export function visibleItems(snapshot: ProjectSnapshot) {
   const items = new Map(snapshot.canvasItems.map((item) => [item.id, item]));

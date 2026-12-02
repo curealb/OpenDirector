@@ -6,6 +6,7 @@ import {
   attachChat,
   ChatTurnEnded,
   type ChatEvent,
+  streamedText,
   conversation,
   conversations,
   activateConversation,
@@ -366,6 +367,7 @@ export function useAssistantChat(
     commit?: (assets: ReferenceAsset[]) => boolean | Promise<boolean>,
   ) => {
     if (
+      !canWrite.current ||
       !loaded ||
       switching.current ||
       uploading.current ||
@@ -383,7 +385,7 @@ export function useAssistantChat(
     try {
       const assets = await read(abort.signal);
       abort.signal.throwIfAborted();
-      if (!alive.current) return false;
+      if (!alive.current || !canWrite.current) return false;
       if (
         new Set([...current.current.assets, ...assets].map((asset) => asset.id))
           .size > 64
@@ -542,13 +544,13 @@ export function useAssistantChat(
                   : message,
               ),
             }));
-          } else if (event.type === "delta") {
+          } else if (event.type === "delta" || event.type === "replace") {
             setThinkingNow(false);
             setValue((previous) => ({
               ...previous,
               messages: previous.messages.map((message) =>
                 message.id === assistantId
-                  ? { ...message, text: message.text + event.text }
+                  ? { ...message, text: streamedText(message.text, event) }
                   : message,
               ),
             }));

@@ -5,8 +5,32 @@ import {
   projectSelectionRect,
   selectionPlacement,
   selectionViewport,
+  visibleSelectionArea,
   type SelectionChrome,
 } from "../src/canvas/selectionPresentation.ts";
+
+test("a floating chat only changes the usable area when it covers the selection or its controls", () => {
+  const chrome = {
+    safe: { x: 80, y: 72, width: 1200, height: 700 },
+    toolbar: { width: 160, height: 32 },
+    composer: { width: 300, height: 100 },
+  };
+  const node = { x: 370, y: 200, width: 160, height: 130 };
+  const view = { x: 0, y: 0, zoom: 1 };
+  const away = { x: 850, y: 100, width: 410, height: 480 };
+  assert.equal(visibleSelectionArea(node, view, chrome, null), chrome.safe);
+  assert.equal(visibleSelectionArea(node, view, chrome, away), chrome.safe);
+  const overlap = { x: 440, y: 355, width: 480, height: 360 };
+  const safe = visibleSelectionArea(node, view, chrome, overlap);
+  assert.notEqual(safe, chrome.safe, "the composer alone intersects chat");
+  const target = selectionViewport(node, view, { ...chrome, safe });
+  const placed = selectionPlacement(node, target, { ...chrome, safe });
+  assert.equal(target.zoom, view.zoom);
+  assert.ok(placed.composer.left + chrome.composer.width <= overlap.x);
+  const wideOverlay = { x: 80, y: 250, width: 1200, height: 165 };
+  const below = visibleSelectionArea(node, view, chrome, wideOverlay);
+  assert.equal(below.y, wideOverlay.y + wideOverlay.height, "can use space below a wide panel");
+});
 
 test("selection fits node and both fixed-size controls without changing authored geometry", () => {
   const node = { x: 840, y: 620, width: 720, height: 480 };
@@ -182,4 +206,33 @@ test("desktop origin offsets selection controls and fitting in both axes", () =>
   assert.ok(fittedControls.composer.top + chrome.composer.height <= chrome.safe.y + chrome.safe.height + 1e-6);
   assert.ok(Math.abs(fittedNode.x + fittedNode.width / 2 - (chrome.safe.x + chrome.safe.width / 2)) < 1e-6);
   assert.deepEqual(selectionViewport(node, fitted, chrome), fitted);
+});
+
+test("floating chat and selected content use the same desktop coordinates when fitting", () => {
+  const chrome: SelectionChrome = {
+    canvasOrigin: { x: 224, y: 48 },
+    safe: { x: 304, y: 72, width: 1000, height: 700 },
+    toolbar: { width: 160, height: 40 },
+    composer: { width: 240, height: 80 },
+  };
+  const node = Object.freeze({ x: 300, y: 250, width: 200, height: 150 });
+  const view = { x: 0, y: 0, zoom: 1 };
+
+  // This panel covers the canvas-local coordinates but clears the actual node.
+  const away = { x: 360, y: 280, width: 110, height: 90 };
+  assert.equal(visibleSelectionArea(node, view, chrome, away), chrome.safe);
+  assert.deepEqual(selectionViewport(node, view, chrome), view);
+
+  // Only the projected node intersects the panel; both controls are clear.
+  const panel = { x: 600, y: 314, width: 300, height: 100 };
+  const safe = visibleSelectionArea(node, view, chrome, panel);
+  assert.notEqual(safe, chrome.safe);
+  const fitted = selectionViewport(node, view, { ...chrome, safe });
+  const media = projectSelectionRect(node, fitted, chrome.canvasOrigin);
+  const placed = selectionPlacement(node, fitted, { ...chrome, safe });
+  assert.equal(fitted.zoom, view.zoom);
+  assert.ok(media.x + media.width <= panel.x);
+  assert.ok(placed.toolbar.left + chrome.toolbar.width <= panel.x);
+  assert.ok(placed.composer.left + chrome.composer.width <= panel.x);
+  assert.equal(placed.composer.top, media.y + media.height + 16);
 });

@@ -208,10 +208,10 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         with self.local.transaction() as db:
             return self.local.editing_state(db, str(project_id), session)
 
-    def take_edit_ownership(self, project_id, session):
+    def take_edit_ownership(self, project_id, session, *, persistent=True):
         with self.local.transaction() as db:
             path, _ = self._find(db, project_id)
-            return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session)
+            return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session, persistent=persistent)
 
     def heartbeat(self, session, project_id):
         self.open(project_id, session)

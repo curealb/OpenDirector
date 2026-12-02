@@ -634,7 +634,8 @@
                   "claude",
                   "jiuwenswarm",
                   "deepseek",
-                  "pi"
+                  "pi",
+                  "antigravity"
                 ],
                 "type": "string"
               },
@@ -4361,6 +4362,13 @@
               "missing_object",
               "reference_invalid",
               "image_quality_unsupported",
+              "keyframe_unsupported",
+              "keyframe_mode",
+              "keyframe_kind",
+              "keyframe_count",
+              "keyframe_needs_reference",
+              "keyframe_time",
+              "keyframe_image",
               "bigmodel_video_model",
               "bigmodel_video_output",
               "bigmodel_video_image",
@@ -6049,10 +6057,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "order": {
             "default": 0,
@@ -8171,6 +8194,13 @@
             "description": "Maximum reference audio count.",
             "minimum": 0,
             "title": "Maxaudios",
+            "type": "integer"
+          },
+          "maxKeyframes": {
+            "default": 0,
+            "description": "Maximum pictures that can be pinned at chosen moments of a generated video; omitted when unsupported.",
+            "minimum": 0,
+            "title": "Maxkeyframes",
             "type": "integer"
           },
           "imageBytes": {
@@ -10988,10 +11018,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "order": {
             "default": 0,
@@ -12748,10 +12793,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "order": {
             "default": 0,
@@ -13079,10 +13139,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "asset": {
             "$ref": "#/$defs/AssetRef",
@@ -18913,7 +18988,8 @@
                   "claude",
                   "jiuwenswarm",
                   "deepseek",
-                  "pi"
+                  "pi",
+                  "antigravity"
                 ],
                 "type": "string"
               },
@@ -22758,6 +22834,13 @@
               "missing_object",
               "reference_invalid",
               "image_quality_unsupported",
+              "keyframe_unsupported",
+              "keyframe_mode",
+              "keyframe_kind",
+              "keyframe_count",
+              "keyframe_needs_reference",
+              "keyframe_time",
+              "keyframe_image",
               "bigmodel_video_model",
               "bigmodel_video_output",
               "bigmodel_video_image",
@@ -24497,10 +24580,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "order": {
             "default": 0,
@@ -26717,6 +26815,13 @@
             "title": "Maxaudios",
             "type": "integer"
           },
+          "maxKeyframes": {
+            "default": 0,
+            "description": "Maximum pictures that can be pinned at chosen moments of a generated video; omitted when unsupported.",
+            "minimum": 0,
+            "title": "Maxkeyframes",
+            "type": "integer"
+          },
           "imageBytes": {
             "description": "Maximum bytes per reference image.",
             "minimum": 0,
@@ -28344,9 +28449,7 @@
           "frameRate",
           "hasAudio",
           "sampleRate",
-          "channels",
-          "videoCodec",
-          "audioCodecs"
+          "channels"
         ],
         "title": "MediaMetadata",
         "type": "object"
@@ -29613,10 +29716,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "order": {
             "default": 0,
@@ -31428,10 +31546,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "order": {
             "default": 0,
@@ -31769,10 +31902,25 @@
               "first_frame",
               "last_frame",
               "continuation",
-              "control"
+              "control",
+              "keyframe"
             ],
             "title": "Role",
             "type": "string"
+          },
+          "frameTimeMs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.",
+            "title": "Frametimems"
           },
           "asset": {
             "$ref": "#/$defs/AssetRef",

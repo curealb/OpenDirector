@@ -125,7 +125,7 @@ def resolve_reference(snapshot, reference):
         asset = assets.get(ref.assetId)
         if asset is None or asset.fingerprint != ref.fingerprint:
             raise ContractError('reference_invalid', '参考素材不存在或内容已变化。', reference.id)
-        resolved.append(ResolvedReference(referenceId=reference.id, role=reference.role, asset=asset_ref(asset),
+        resolved.append(ResolvedReference(referenceId=reference.id, role=reference.role, frameTimeMs=reference.frameTimeMs, asset=asset_ref(asset),
             metadata=asset.metadata, sourceVersion=source_version, documentVersion=document_version, subjectRole=subject_role,
             name=asset.name, sourceTitle=source_title))
     return resolved
@@ -572,11 +572,14 @@ class CreationCanvas:
                     parent['visible'] = True
                     parent_id = parent['parentId']
             else:
-                if obj['binding']['role'] == 'material' and not ({'width', 'height'} & payload.item.model_fields_set):
+                if obj['binding']['role'] == 'material':
                     asset = self._get(data, 'asset', obj['binding']['objectRef']['assetId'])
-                    metadata = asset.get('metadata') or {}
-                    obj['width'], obj['height'] = media_card_size(obj['kind'], metadata.get('width'),
-                        metadata.get('height'), obj['width'], obj['height'])
+                    if not ({'width', 'height'} & payload.item.model_fields_set):
+                        metadata = asset.get('metadata') or {}
+                        obj['width'], obj['height'] = media_card_size(obj['kind'], metadata.get('width'),
+                            metadata.get('height'), obj['width'], obj['height'])
+                    if 'title' not in payload.item.model_fields_set:
+                        obj['title'] = asset['name'][:255]
                 obj['visible'] = True
                 data['canvasItems'].append(obj)
         elif kind == 'canvas.move':
@@ -713,6 +716,8 @@ class CreationCanvas:
                 if any(other['id'] != old['id'] and other['active'] and (other['targetSpecId'], other['binding'], other['source']) == (ref['targetSpecId'], ref['binding'], ref['source']) for other in data['references']):
                     raise ContractError('reference_invalid', '该参考来源已连接到目标配置。', payload.reference.id)
                 old.update(ref)
+                if 'frameTimeMs' not in ref:
+                    old.pop('frameTimeMs', None)
             if ref['binding'] == 'follow_current':
                 source = self._get(data, 'canvas_item', ref['source']['id'])
                 source_kind = source['kind']

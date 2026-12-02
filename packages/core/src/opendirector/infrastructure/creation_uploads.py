@@ -41,6 +41,7 @@ class UploadOwner(Contract):
     name: str = Field(description='User-visible name.')
     expectedKind: MediaKind | None = Field(default=None, description='Required media kind, when specified.')
     cancelled: bool = Field(default=False, description='Whether the staged upload was cancelled.')
+    sourceUrl: str | None = Field(default=None, description='Web page the staged video was downloaded from.')
 
 
 class UploadRecord(Contract):
@@ -142,9 +143,10 @@ class CreationUploads:
             raise ProjectError('上传句柄不属于当前工程或会话。', 409)
         return owner
 
-    def begin(self, project_id, handle, session, name, *, expected_kind=None, trusted=False):
+    def begin(self, project_id, handle, session, name, *, expected_kind=None, trusted=False, source_url=None):
         project_id, handle = UUID(str(project_id)), UUID(str(handle))
-        owner = UploadOwner(projectId=project_id, id=handle, sessionId=session, name=asset_name(name), expectedKind=expected_kind)
+        owner = UploadOwner(projectId=project_id, id=handle, sessionId=session, name=asset_name(name), expectedKind=expected_kind,
+                            sourceUrl=source_url)
         lock = self.lock(project_id, handle)
         lock.acquire()
         try:
@@ -176,6 +178,14 @@ class CreationUploads:
             status='cancelled' if owner.cancelled else 'registered' if registered else 'ready' if record else 'uploading',
             kind=record.kind if record else None, fingerprint=record.fingerprint if record else None,
             metadata=record.metadata if record else None, assetId=asset_id if registered and not owner.cancelled else None)
+
+    def owner(self, project_id, handle, session):
+        with self.lock(project_id, handle), self.projects.local.transaction() as db:
+            self._scope(db, project_id, session)
+            folder = upload_directory(self.projects.state_dir, UUID(str(project_id)), UUID(str(handle)))
+            if not child(folder, 'owner.json').exists():
+                return None
+            return self._owner(folder, project_id, handle, session)
 
     def info(self, project_id, handle, session):
         with self.lock(project_id, handle), self.projects.local.transaction() as db:

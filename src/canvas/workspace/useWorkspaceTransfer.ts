@@ -49,6 +49,7 @@ import {
 } from "../subjectLibraryImport.ts";
 import { subjectWithResource, type SubjectMediaSlot } from "../subjectMedia.ts";
 import { importedNodeIds, uploadPickerPlan, uploadTargetUnchanged } from "./entryPoints.ts";
+import { importLinkedVideo } from "./linkImport.ts";
 
 import { assertUpload } from "../uploadPolicy.ts";
 import { prefetchLibrary } from "../library/libraryPrefetch";
@@ -123,6 +124,29 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
     referenceTarget.current = null;
     setPanel(null);
     notify(t("canvas.workspace.toast.resourceCopied"));
+  };
+
+  const importUrl = async (url: string, point?: Point, signal?: AbortSignal) => {
+    const documentId = historyRef.current.present.id;
+    const outcome = await importLinkedVideo(signal, {
+      register: () => creationClient(documentId).importUrl(url, crypto.randomUUID(), signal),
+      resolve: (ref) => workspaceProjection(documentId).resource(ref),
+      sameDocument: () => historyRef.current.present.id === documentId,
+      place: (resource) => {
+        const where = point ?? center();
+        const node = createNode(
+          resource.kind,
+          { x: where.x - 176, y: where.y - 130 },
+          resourceNodeData(resource),
+        );
+        command({ type: "add-nodes", nodes: [node] });
+        setSelected([node.id]);
+      },
+    });
+    const title = outcome.resource.title;
+    if (outcome.status === "switched") notify(t("canvas.workspace.toast.importCancelledSwitched"));
+    else if (outcome.status === "cancelled") notify(t("canvas.linkImport.cancelledRegistered", { title }));
+    else notify(t("canvas.linkImport.done", { title }));
   };
 
   const insertLibraryItems = async (items: LibraryItem[]) => {
@@ -917,7 +941,7 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
   };
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (readOnly || event.defaultPrevented || !ready || switchPending.current) return;
+      if (readOnly || !rt.canvasVisible || event.defaultPrevented || !ready || switchPending.current) return;
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
       if (
@@ -968,4 +992,5 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
   rt.importCanvasArchive = importCanvasArchive;
   rt.openFilePicker = openFilePicker;
   rt.importFiles = importFiles;
+  rt.importUrl = importUrl;
 }

@@ -128,15 +128,16 @@ def _public_candidate(url, schemes):
     return target, host, port or (443 if target.scheme == 'https' else 80)
 
 
+def public_address(address):
+    checked = getattr(address, 'ipv4_mapped', None) or address
+    return checked.is_global and not checked.is_multicast and not checked.is_reserved
+
+
 def _public_pin(target, answers):
     """Check every answer; pin to the first. None when any answer is not public."""
     addresses = [ip_address(answer) for answer in answers]
-    if not addresses:
+    if not addresses or not all(map(public_address, addresses)):
         return None
-    for address in addresses:
-        checked = getattr(address, 'ipv4_mapped', None) or address
-        if not checked.is_global or checked.is_multicast or checked.is_reserved:
-            return None
     # A pooled connection to one IP must not reuse another hostname's TLS identity.
     headers = {'Host': target.netloc.decode('ascii'), 'Connection': 'close'}
     return target.copy_with(host=str(addresses[0])), headers, {'sni_hostname': target.host}

@@ -35,6 +35,7 @@ from opendirector.application.creation_canvas import DELIVERY_GUIDANCE
 from opendirector.domain.creation.commands import COMMAND_MODELS, command_fingerprint, parse_command
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
+from opendirector.domain.url_import import url_import_error, url_import_message
 
 # Set once this process has told the transport how it started, so later requests
 # from the same process are not charged that start-up again.
@@ -179,9 +180,17 @@ def timeline_import(ctx: typer.Context, file: Path, operation_id: Annotated[UUID
     if value['status'] != 'applied': raise typer.Exit(1)
 
 
+TAKE_OVER_HINT = {
+    "en": ("Or, with the user's agreement, run the command again with --take-over before the subcommand; that window "
+           "then switches to preview and can take editing back with \u201cEdit in this window\u201d."),
+    "zh": "或经用户同意后，在子命令前加 --take-over 重新执行；该窗口会转为预览，可用\u201c在此编辑\u201d收回编辑权。",
+}
+
+
 class Client:
-    def __init__(self, project, url, session, operation_id):
+    def __init__(self, project, url, session, operation_id, take_over=False):
         self.project = project
+        self.take_over = take_over
         self.command = "opendirector"
         self.session = str(session or uuid4())
         self.operation_id = operation_id
@@ -252,7 +261,16 @@ class Client:
 
     def open(self):
         if not self.live and not self.opened:
-            self.request("POST", self.path("/open"))
+            if self.take_over:
+                self.request("POST", self.path("/edit-session"), headers={"X-OpenDirector-Persistent": "false"})
+            else:
+                try:
+                    self.request("POST", self.path("/open"))
+                except ProjectError as error:
+                    if error.code != "project_open_elsewhere":
+                        raise
+                    language = "zh" if os.environ.get("OPENDIRECTOR_LANGUAGE", "en-US").lower().startswith("zh") else "en"
+                    raise ProjectError(f"{error} {TAKE_OVER_HINT[language]}", 409, code=error.code) from None
             self.opened = True
 
     def execute(self, kind, payload, versions=(), preview=None, *, identity=None):
@@ -329,8 +347,10 @@ def options(ctx: typer.Context,
             project: Annotated[UUID | None, typer.Option(envvar="OPENDIRECTOR_PROJECT_ID", help="Target project UUID.")] = None,
             url: Annotated[str, typer.Option(envvar="OPENDIRECTOR_API_URL", help="Running OpenDirector server.")] = "http://127.0.0.1:18000",
             session: Annotated[UUID | None, typer.Option(envvar="OPENDIRECTOR_SESSION", help="Existing authorized edit session.")] = None,
-            operation_id: Annotated[UUID | None, typer.Option(help="Stable write identity for safe replay.")] = None):
-    client = Client(project, url, session, operation_id)
+            operation_id: Annotated[UUID | None, typer.Option(help="Stable write identity for safe replay.")] = None,
+            take_over: Annotated[bool, typer.Option("--take-over",
+                help="Take editing over from a window that holds the project instead of failing; that window switches to preview. Agents: ask the user first.")] = False):
+    client = Client(project, url, session, operation_id, take_over)
     ctx.obj = client
 
     def close():
@@ -508,12 +528,19 @@ def asset_import(ctx: typer.Context,
                  name: Annotated[str | None, typer.Option(help="Asset display name.")] = None):
     client = ctx.obj
     client.command = ctx.command_path
+    receipt = import_local_file(client, file, kind, name)
+    emit(receipt)
+    if receipt.get("status") == "rejected":
+        raise typer.Exit(1)
+
+
+def import_local_file(client, file, kind, name, operation=None, handle=None):
     if client.live:
         # Server resolves and confines this path to the turn's execution directory.
-        emit(client.execute("artifact.publish", {"path": str(file), "name": name or file.name, "expectedKind": kind}))
-        return
-    operation = client.operation_id or uuid4()
-    handle = operation
+        return client.execute("artifact.publish", {"path": str(file), "name": name or file.name, "expectedKind": kind},
+                              identity=operation)
+    operation = operation or client.operation_id or uuid4()
+    handle = handle or operation
     payload = {"uploadHandle": str(handle), "name": name or file.name, "expectedKind": kind}
     previous = client.http.get(client.path(f"/receipts/{operation}"))
     if previous.status_code == 200:
@@ -531,17 +558,70 @@ def asset_import(ctx: typer.Context,
                     digest.update(chunk)
             if asset["fingerprint"] != "sha256:" + digest.hexdigest():
                 raise ProjectError("Operation ID was already used with different file content.")
-        emit(receipt)
-        if receipt["status"] == "rejected":
-            raise typer.Exit(1)
-        return
+        return receipt
     if previous.status_code != 404:
         raise ProjectError(previous.text, previous.status_code)
     client.open()
     with file.open("rb") as stream:
         client.request("PUT", client.path(f"/uploads/{handle}"),
             headers={"X-Asset-Name": quote(name or file.name), "X-Asset-Kind": kind}, content=stream)
-    emit(client.execute("asset.import", payload, identity=operation))
+    return client.execute("asset.import", payload, identity=operation)
+
+
+@group("asset").command("import-url", help="Download the single video on a supported web page and register it as a video asset.",
+    epilog="Example: opendirector --project PROJECT_UUID asset import-url \"https://commons.wikimedia.org/wiki/File:EXAMPLE.webm\" "
+           "Then show it on the canvas with canvas add-material.")
+def asset_import_url(ctx: typer.Context,
+                     url: Annotated[str, typer.Argument(help="Page of one video on a site yt-dlp supports (no playlists or live streams).")],
+                     name: Annotated[str | None, typer.Option(help="Asset display name; defaults to the page title.")] = None,
+                     output_dir: Annotated[Path | None, typer.Option(file_okay=False,
+                         help="Keep the downloaded file in this directory. In an Agent turn it defaults to ./downloads "
+                              "in the execution directory; otherwise a temporary directory is removed afterwards.")] = None):
+    import tempfile
+    from opendirector.infrastructure.creation_uploads import upload_asset_id
+    from opendirector.media.downloads import download_video, validate_url, video_filename
+    client = ctx.obj
+    client.command = ctx.command_path
+    url = validate_url(url)
+    operation = client.operation_id or uuid4()
+    handle = uuid5(operation, url)
+    if not client.live:
+        if client.project is None:
+            raise ProjectError("Select a project with --project UUID.")
+        previous = client.http.get(client.path(f"/receipts/{operation}"))
+        if previous.status_code == 200:
+            receipt = previous.json()
+            asset = next((item for item in receipt["changed"] if item["objectType"] == "asset"), None)
+            if receipt["status"] != "rejected" and (asset is None or asset["id"] != str(upload_asset_id(client.project, handle))):
+                raise url_import_error('url_import_operation_conflict')
+            emit({**receipt, "assetId": asset["id"] if asset else None, "replayed": True})
+            if receipt["status"] == "rejected":
+                raise typer.Exit(1)
+            return
+        if previous.status_code != 404:
+            raise ProjectError(previous.text, previous.status_code)
+    keep = output_dir or (Path.cwd() / "downloads" if client.live else None)
+    with tempfile.TemporaryDirectory(prefix="opendirector-url-") as temporary:
+        folder = (keep / str(operation)) if keep else Path(temporary)
+        folder.mkdir(parents=True, exist_ok=True)
+        record = folder / "source.json"
+        page = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+        if page is not None and page["url"] != url:
+            raise url_import_error('url_import_operation_conflict')
+        if page is None or not (folder / page["file"]).is_file():
+            video = download_video(url, folder)
+            page = {"url": url, "page": video.url, "title": video.title, "site": video.site,
+                    "durationSeconds": video.duration, "file": video.path.name}
+            record.write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
+        path = folder / page["file"]
+        receipt = import_local_file(client, path, "video", name or video_filename(page["title"], path.suffix or ".mp4"),
+                                    operation, handle)
+    asset = next((item for item in receipt.get("changed", []) if item["objectType"] == "asset"), None)
+    emit({**receipt, "assetId": asset["id"] if asset else None,
+          "source": {"url": page["page"], "title": page["title"], "site": page["site"], "durationSeconds": page["durationSeconds"]},
+          **({"file": str(path)} if keep else {})})
+    if receipt.get("status") == "rejected":
+        raise typer.Exit(1)
 
 
 @group("canvas").command("optimize-prompt", help="Rewrite an image or video prompt with the node's references and a configured text model; does not edit the canvas.")
@@ -562,7 +642,8 @@ def optimize_prompt(ctx: typer.Context,
 def add_material(ctx: typer.Context, asset: Annotated[UUID, typer.Option(help="Registered project asset ID.")],
                  x: Annotated[float, typer.Option(help="Canvas X coordinate. Choose using the current item positions and sizes.")],
                  y: Annotated[float, typer.Option(help="Canvas Y coordinate. Choose using the current item positions and sizes.")],
-                 item_id: Annotated[UUID | None, typer.Option(help="New canvas item UUID.")] = None):
+                 item_id: Annotated[UUID | None, typer.Option(help="New canvas item UUID.")] = None,
+                 title: Annotated[str | None, typer.Option(help="Node title shown on the canvas and in the timeline media library; defaults to the asset name.")] = None):
     client = ctx.obj
     client.command = ctx.command_path
     snapshot = client.snapshot()
@@ -573,7 +654,7 @@ def add_material(ctx: typer.Context, asset: Annotated[UUID, typer.Option(help="R
     reference["assetId"] = source["id"]
     emit(client.execute("canvas.show", {"item": {
         "id": str(item_id or client.operation_id or uuid4()), "projectId": snapshot["project"]["id"],
-        "kind": source["kind"], "position": {"x": x, "y": y},
+        "kind": source["kind"], "title": (source["name"] if title is None else title)[:255], "position": {"x": x, "y": y},
         "binding": {"role": "material", "objectRef": reference},
     }}))
 
@@ -756,16 +837,28 @@ def video_create(ctx: typer.Context,
                  x: Annotated[float, typer.Option(help="Canvas X coordinate. Choose using the current item positions and sizes.")],
                  y: Annotated[float, typer.Option(help="Canvas Y coordinate. Choose using the current item positions and sizes.")],
                  first_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for first-frame mode.")] = None,
-                 reference_item: Annotated[list[UUID] | None, typer.Option(help="Source canvas items for reference mode. Repeat for multiple inputs.")] = None):
+                 reference_item: Annotated[list[UUID] | None, typer.Option(help="Source canvas items for reference mode. Repeat for multiple inputs.")] = None,
+                 keyframe: Annotated[list[str] | None, typer.Option(help="Pin an image canvas item at a moment of the output, as ITEM_UUID@SECONDS (e.g. 3f2a...@1.25). Repeat for several keyframes. Needs reference mode, at least one --reference-item, and a model whose inputRules.maxKeyframes is set.")] = None):
     client = ctx.obj
     client.command = ctx.command_path
     config = select_model([value for value in client.models() if value["kind"] == "video"], model)
-    if first_frame and reference_item:
-        raise ProjectError("Choose --first-frame or --reference-item for the selected video mode.")
+    if first_frame and (reference_item or keyframe):
+        raise ProjectError("Choose --first-frame, or --reference-item with optional --keyframe, for the selected video mode.")
+    pinned = []
+    for value in keyframe or []:
+        item, _, seconds = value.partition("@")
+        try:
+            pinned.append((UUID(item), round(float(seconds) * 1000)))
+        except (ValueError, OverflowError):
+            raise ProjectError(f"--keyframe expects ITEM_UUID@SECONDS, got {value!r}.") from None
+        if pinned[-1][1] < 0:
+            raise ProjectError("--keyframe time must not be negative.")
+    if pinned and not config["inputRules"].get("maxKeyframes"):
+        raise ProjectError("Selected model does not support keyframes (inputRules.maxKeyframes is not set).")
     allowed = config["inputRules"]["videoModes"]
     if first_frame:
         mode = "first_frame"
-    elif reference_item:
+    elif reference_item or pinned:
         mode = "reference"
     else:
         mode = allowed[0]
@@ -782,6 +875,13 @@ def video_create(ctx: typer.Context,
             raise ProjectError(f"Source canvas item {source_id} is not in this project.")
         references.append({"id": str(uuid5(operation, f"reference-{index}")), "projectId": project_id,
             "targetSpecId": spec_id, "role": "first_frame" if first_frame else "reference",
+            "order": index, "binding": "follow_current", "source": {"id": str(source_id)}})
+    for source_id, milliseconds in pinned:
+        if not any(item["id"] == str(source_id) and item["kind"] == "image" for item in snapshot["canvasItems"]):
+            raise ProjectError(f"Keyframe canvas item {source_id} is not an image in this project.")
+        index = len(references)
+        references.append({"id": str(uuid5(operation, f"reference-{index}")), "projectId": project_id,
+            "targetSpecId": spec_id, "role": "keyframe", "frameTimeMs": milliseconds,
             "order": index, "binding": "follow_current", "source": {"id": str(source_id)}})
     receipt = client.execute("canvas.createGeneration", {
         "spec": {"id": spec_id, "projectId": project_id, "kind": "video", "purpose": "generation",
@@ -1010,7 +1110,9 @@ def main():
         value = {"error": str(error)}
         if isinstance(error, ProjectError):
             value['code'] = error.code
-            value['error'] = timeline_error_message(error.code, os.environ.get('OPENDIRECTOR_LANGUAGE', 'en-US')) or str(error)
+            language = os.environ.get('OPENDIRECTOR_LANGUAGE', 'en-US')
+            value['error'] = (timeline_error_message(error.code, language) or url_import_message(error.code, language, str(error))
+                              or str(error))
         emit(value)
         raise SystemExit(1)
 

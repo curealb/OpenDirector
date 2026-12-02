@@ -62,6 +62,12 @@ async def model_choices(runtime: str) -> list[dict]:
         if binary is None:
             raise ProjectError('CLI 尚未安装。', 503)
         return await pi_models(binary)
+    if runtime == 'antigravity':
+        from opendirector.agent.antigravity import model_choices as antigravity_models
+        binary = executable('antigravity')
+        if binary is None:
+            raise ProjectError('CLI 尚未安装。', 503)
+        return await antigravity_models(binary)
     if runtime not in {'opencode', 'codex', 'claude'}:
         raise ProjectError('此引擎使用模型设置中的模型。')
     binary = executable(runtime)

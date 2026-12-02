@@ -34,6 +34,7 @@ RUNTIMES = {
     'codex': RuntimeSpec(id='codex', label='Codex', group='harness', modelSource='cli', modelOverride=True, engine='codex'),
     'claude': RuntimeSpec(id='claude', label='Claude Code', group='harness', modelSource='cli', modelOverride=True, engine='claude'),
     'pi': RuntimeSpec(id='pi', label='Pi', group='harness', modelSource='cli', modelOverride=True, engine='pi'),
+    'antigravity': RuntimeSpec(id='antigravity', label='Antigravity', group='harness', modelSource='cli', modelOverride=True, engine='antigravity'),
 }
 
 
@@ -91,6 +92,9 @@ async def runtime_readiness(engine: str) -> str:
     if engine == 'pi':
         from opendirector.agent.pi import readiness
         return await readiness(executable)
+    if engine == 'antigravity':
+        from opendirector.agent.antigravity import readiness as antigravity_readiness
+        return await antigravity_readiness(executable)
     if engine == 'opencode':
         return 'ready'
     args = ['--version'] if engine == 'default' else ['login', 'status'] if engine == 'codex' else ['auth', 'status', '--json']

@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -10,6 +11,7 @@ import { useT } from "../i18n/I18nProvider.tsx";
 import type { Translate } from "../i18n/I18nProvider.tsx";
 import type { CanvasNode } from "./model";
 import { LayerBoard } from "./LayerBoard";
+import { EditorModeSwitchContext } from "./workspace/WorkspaceModeSwitch";
 import type { LayerDocument } from "./layerDocument";
 import "./image-editor.css";
 import { INITIAL_CROP_OPTIONS, type ImageCropState } from "./imageCrop.ts";
@@ -171,6 +173,7 @@ function CropEditor({
   onOpenLayers: (src: string, unchanged: boolean) => void;
 }) {
   const t = useT();
+  const modeSwitch = useContext(EditorModeSwitchContext);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [options, setOptions] = useState<EditOptions>({ ...INITIAL_OPTIONS });
   const [loadError, setLoadError] = useState("");
@@ -327,6 +330,7 @@ function CropEditor({
     document.body.style.overflow = "hidden";
     dialogRef.current?.focus();
     const handleKey = (event: KeyboardEvent) => {
+      if (!dialogRef.current?.contains(event.target as Node)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -459,6 +463,7 @@ function CropEditor({
               <span>{node.data.title}</span>
             </h2>
           </div>
+          {modeSwitch}
           <div className="cw-editor-header-actions">
             <button
               type="button"

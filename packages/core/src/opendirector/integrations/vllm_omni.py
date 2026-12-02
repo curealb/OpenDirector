@@ -62,6 +62,19 @@ def capability_parameters(fields, extra):
     return result
 
 
+def timeline_guide_fields(frames):
+    if not frames:
+        return {}
+    manifest = [{'frame_index': frame, 'image': {'upload_index': index}} for index, frame in enumerate(frames)]
+    return {'timeline_guides': json.dumps(manifest), 'quality': 'lossless'}
+
+
+def timeline_guide_parts(prepared):
+    guides = prepared.get('guides') or []
+    files = [('guide_files', (guide['name'], guide['data'], guide['mime'])) for guide in guides]
+    return timeline_guide_fields([guide['frame'] for guide in guides]), files
+
+
 def _upload(data_uri, name):
     header, payload = data_uri.split(',', 1)
     mime = header.removeprefix('data:').split(';', 1)[0]
@@ -78,6 +91,20 @@ def _continuation_failure(stage):
     return GenerationError(GenerationFailure(category='reference', stage=stage,
         message='服务端已没有上一段视频的接续缓存（服务重启、缓存淘汰或任务不属于当前服务）。',
         suggestion='请重新生成上一段视频后再接续，或改用首帧/素材参考模式；当前输入已保留。'), 409)
+
+
+async def continuation_rejection(response, stage, secrets):
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body.extend(chunk[:max(0, 65536 - len(body))])
+        if len(body) >= 65536:
+            break
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeError):
+        value = None
+    raise _continuation_failure(stage) if _missing_latents(value) else provider_failure(
+        value, stage=stage, headers=response.headers, http_status=400, secrets=secrets)
 
 
 class VllmOmniGeneration:
@@ -107,6 +134,9 @@ class VllmOmniGeneration:
             prepared = {**prepared, 'images': []}
         files.extend(('input_references', _upload(image, f'image_{index}')) for index, image in enumerate(prepared['images'], 1))
         files.extend(('input_references', _upload(audio, f'audio_{index}')) for index, audio in enumerate(prepared['audios'], 1))
+        guide_fields, guide_files = timeline_guide_parts(prepared)
+        fields.update(guide_fields)
+        files.extend(guide_files)
         fields['extra_params'] = json.dumps(extra)
         return fields, files
 
@@ -126,9 +156,7 @@ class VllmOmniGeneration:
                     parts = [(name, (None, value)) for name, value in fields.items()] + files
                     async with client.stream('POST', base, headers=headers, files=parts, extensions={'model_parameters': {'fields': fields, 'file_count': len(files)}}) as response:
                         if response.status_code == 400 and task.get('videoMode') == 'continuation':
-                            value = json.loads(await response.aread())
-                            raise _continuation_failure(stage) if _missing_latents(value) else provider_failure(
-                                value, stage=stage, headers=response.headers, http_status=400, secrets=secrets)
+                            await continuation_rejection(response, stage, secrets)
                         external_id = json.loads(await bounded(response, stage=stage, secrets=secrets))['id']
                     if not isinstance(external_id, str) or not external_id or len(external_id) > 200:
                         raise protocol_failure(stage)

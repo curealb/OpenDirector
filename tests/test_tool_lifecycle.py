@@ -437,6 +437,44 @@ def test_multistep_recipe_keeps_each_remote_call_and_only_cancels_the_outstandin
     asyncio.run(run())
 
 
+def test_two_pass_edit_records_each_remote_job_and_leaves_a_lost_second_submission_unknown(project, monkeypatch):
+    from opendirector.domain.capabilities import EditMask, VideoEditRequest
+    from opendirector.integrations.model_adapters import FastH3VideoEdit
+    posts = 0
+    def server(request):
+        nonlocal posts
+        if request.method == 'POST':
+            posts += 1
+            if posts == 2:
+                raise httpx.ConnectError('second submission lost')
+            return httpx.Response(200, json={'id': 'remote-1'})
+        if request.url.path.endswith('/content'):
+            return httpx.Response(200, content=b'first pass')
+        return httpx.Response(200, json={'id': 'remote-1', 'status': 'completed'})
+    monkeypatch.setattr(FastH3VideoEdit, '_conformed', staticmethod(lambda source, *_: source))
+    monkeypatch.setattr(FastH3VideoEdit, '_source_still', staticmethod(lambda source, mask: source))
+    monkeypatch.setattr(FastH3VideoEdit, '_last_edited_frame', staticmethod(lambda clip, end: clip))
+    pid, session, value, factory = video_service(project, server)
+    config = {'kind': 'video', 'protocol': 'vllm_omni', 'url': H3[1], 'modelId': H3[2], 'videoAdapter': 'fasth3', 'apiKey': '', 'authMode': 'none'}
+    request = VideoEditRequest(prompt='moon', source=b'video', seconds=5, width=768, height=1344, picture=EditMask(1.0, region=((1.0, 0.0),)))
+    async def run():
+        service = factory()
+        async def recipe(ctx):
+            task = service.get(pid, value['id'])
+            adapter = FastH3VideoEdit(service.transport, .01)
+            await adapter.edit_video(config, request, remote_job=lambda job: service._model_call(task, 'video.edit', job))
+        monkeypatch.setitem(TOOLS, 'dynamic-poster', replace(TOOLS['dynamic-poster'], recipe=recipe))
+        try:
+            await service.submit(pid, value, session)
+            await asyncio.gather(*service.jobs.values(), return_exceptions=True)
+            task = service.get(pid, value['id'])
+            assert [(call['externalTaskId'], call['state']) for call in task['modelCalls']] == [('remote-1', 'succeeded'), (None, 'unknown')]
+            assert posts == 2
+        finally:
+            await service.close()
+    asyncio.run(run())
+
+
 def test_cancel_api_returns_accepted_intent_while_local_work_is_still_stopping(tool_project, monkeypatch):
     from fastapi.testclient import TestClient
     from opendirector_api.main import create_app

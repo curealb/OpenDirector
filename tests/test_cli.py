@@ -158,6 +158,10 @@ def test_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
     assert shown["canvasItems"][0]["width"] == 352
     item = invoke(["project", "show"])["canvasItems"][0]
     assert item["binding"]["objectRef"]["assetId"] == asset["id"]
+    assert item["title"] == "plan.txt"
+    named = invoke(["canvas", "add-material", "--asset", asset["id"], "--x", "20", "--y", "400", "--title", "Plan B"])
+    assert next(value for value in invoke(["project", "show"])["canvasItems"]
+                if value["id"] == named["canvasItems"][0]["id"])["title"] == "Plan B"
 
     file = tmp_path / "upload.txt"
     file.write_text("Imported text")
@@ -301,6 +305,69 @@ def help_color(request, monkeypatch):
 
 def plain_help(value):
     return re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
+
+
+def test_cli_write_explains_and_takes_over_a_project_another_window_edits(tmp_path, monkeypatch):
+    api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
+    original_client = httpx.Client
+
+    def forward(request):
+        response = api.request(request.method, request.url.path, headers=dict(request.headers), content=request.read())
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs: original_client(**kwargs, transport=httpx.MockTransport(forward)))
+    runner = CliRunner()
+    project = str(uuid4())
+    assert runner.invoke(cli.app, ["--project", project, "project", "create", "--name", "Take over"]).exit_code == 0
+    window = {"X-OpenDirector-Session": str(uuid4())}
+    path = f"/api/creation/projects/{project}"
+    assert api.post(path + "/open", headers={**window, "X-OpenDirector-Persistent": "true"}).is_success
+    write = ["asset", "write-text", "--name", "plan.txt", "--text", "Plan"]
+
+    refused = runner.invoke(cli.app, ["--project", project, *write])
+    assert refused.exit_code == 1
+    assert "--take-over" in str(refused.exception) and refused.exception.code == "project_open_elsewhere"
+    assert api.get(path + "/edit-session", headers=window).json() == {"mode": "edit"}
+
+    taken = runner.invoke(cli.app, ["--project", project, "--take-over", *write])
+    assert taken.exit_code == 0, taken.output
+    assert json.loads(taken.output)["status"] == "applied"
+    assert api.get(path + "/edit-session", headers=window).json() == {"mode": "preview"}
+    again = runner.invoke(cli.app, ["--project", project, "asset", "write-text", "--name", "notes.txt", "--text", "Notes"])
+    assert again.exit_code == 0, again.output
+    assert api.post(path + "/edit-session", headers=window).json() == {"mode": "edit"}
+
+    monkeypatch.setenv("OPENDIRECTOR_LANGUAGE", "zh-CN")
+    chinese = runner.invoke(cli.app, ["--project", project, *write])
+    assert chinese.exit_code == 1
+    assert str(chinese.exception).startswith("该项目正在其他窗口中打开")
+    assert "--take-over" in str(chinese.exception) and "在此编辑" in str(chinese.exception)
+    monkeypatch.delenv("OPENDIRECTOR_LANGUAGE")
+
+    kept = str(uuid4())
+    held = runner.invoke(cli.app, ["--project", project, "--session", kept, "--take-over", *write])
+    assert held.exit_code == 0, held.output
+    assert api.get(path + "/edit-session", headers={"X-OpenDirector-Session": kept}).json() == {"mode": "edit"}
+
+
+def test_a_cli_takeover_lease_expires_like_any_cli_lease(tmp_path, monkeypatch):
+    from opendirector.infrastructure import local_projects
+    api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
+    project = str(uuid4())
+    path = f"/api/creation/projects/{project}"
+    assert api.post(path + "/commands", json={"commandId": str(uuid4()), "projectId": project, "type": "project.create",
+                                               "payload": {"name": "Lease"}}).is_success
+    window, killed = {"X-OpenDirector-Session": str(uuid4())}, {"X-OpenDirector-Session": str(uuid4())}
+    assert api.post(path + "/open", headers={**window, "X-OpenDirector-Persistent": "true"}).is_success
+    assert api.post(path + "/edit-session", headers={**killed, "X-OpenDirector-Persistent": "false"}).json() == {"mode": "edit"}
+    browser = {"X-OpenDirector-Session": str(uuid4())}
+    later = local_projects.time.time() + LocalProjects.LEASE_SECONDS + 1
+    monkeypatch.setattr(local_projects.time, "time", lambda: later)
+    assert api.post(path + "/open", headers={"X-OpenDirector-Session": str(uuid4())}).is_success
+    assert api.post(path + "/edit-session", headers=browser).json() == {"mode": "edit"}
+    much_later = later + 10 * LocalProjects.LEASE_SECONDS
+    monkeypatch.setattr(local_projects.time, "time", lambda: much_later)
+    assert api.get(path + "/edit-session", headers=browser).json() == {"mode": "edit"}
 
 
 def test_all_cli_business_commands_have_help(help_color):

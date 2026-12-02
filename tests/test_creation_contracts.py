@@ -1,4 +1,5 @@
 """C02 boundary tests: roles, detached execution, retained editors and shared schemas."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -271,6 +272,59 @@ def test_frozen_execution_identity_excludes_presentation_and_ui_state():
     data['jobs'][0]['inputSnapshot']['spec']['prompt'] = 'changed'
     with pytest.raises(ValidationError, match='fingerprint'):
         ProjectSnapshot.model_validate(data)
+
+
+@pytest.mark.parametrize('codecs', [
+    pytest.param({}, id='before-codec-fields'),
+    pytest.param({'videoCodec': None, 'audioCodecs': None}, id='explicit-null-codecs'),
+    pytest.param({'videoCodec': 'h264', 'audioCodecs': ['aac']}, id='verified-codecs'),
+])
+def test_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence(codecs):
+    from opendirector.infrastructure.creation_records import CommitRecord
+
+    def stored_digest(data):
+        return sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
+                                 separators=(',', ':')).encode()).hexdigest()
+
+    example = project_example()
+    saved = example.model_dump(mode='json')
+    job = saved['jobs'][0]
+    video = next(a for a in example.assets if a.kind == 'video')
+    snapshot = InputSnapshot.model_validate({
+        **job['inputSnapshot'],
+        'references': [{**resolved('video'), 'asset': asset_ref(video)}],
+    })
+    raw = snapshot.model_dump(mode='json')
+    metadata = raw['references'][0]['metadata']
+    metadata.pop('videoCodec', None)
+    metadata.pop('audioCodecs', None)
+    metadata.update(codecs)
+    next(a for a in saved['assets'] if a['kind'] == 'video')['metadata'].update(codecs)
+    canonical = snapshot.model_dump(mode='json', exclude={
+        'spec': {'revision', 'currentResultId'},
+        'references': {'__all__': {'name': True, 'sourceTitle': True, 'asset': {'revision'},
+                                   'sourceVersion': {'revision'}, 'documentVersion': {'revision'}}},
+    })
+    canonical['references'][0]['metadata'] = metadata
+    fingerprint = stored_digest(canonical)
+    job.update(inputSnapshot=raw, inputFingerprint=fingerprint)
+    saved['results'][0]['inputFingerprint'] = fingerprint
+    saved['assets'][-1]['provenance']['inputFingerprint'] = fingerprint
+    checkpoint = command('job.checkpoint', {'job': example.jobs[0]}).model_dump(mode='json')
+    checkpoint['payload']['job'] = job
+    receipt = CommandReceipt(projectId=PROJECT, commandId=uid(90), status='noop',
+                             eventCursor=saved['eventCursor'], inputFingerprint=stored_digest(checkpoint))
+    original = dict(command=checkpoint, previousHead=str(uid(89)), snapshot=saved,
+                    receipt=receipt.model_dump(mode='json'), event=None)
+
+    restored = CommitRecord.model_validate_json(json.dumps(original))
+    assert restored.snapshot.jobs[0].inputFingerprint == fingerprint
+    assert restored.model_dump(mode='json')['command']['payload']['job']['inputSnapshot'] == raw
+    assert CommitRecord.model_validate_json(restored.model_dump_json()) == restored
+
+    metadata['videoCodec'] = 'vp9'
+    with pytest.raises(ValidationError, match='Job input fingerprint differs'):
+        CommitRecord.model_validate_json(json.dumps(original))
 
 
 def test_snapshot_excludes_selection_credentials_and_wrong_model():
