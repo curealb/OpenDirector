@@ -20,6 +20,7 @@ Read the upstream files at the revisions pinned by OpenDirector. If a matching c
 - **Changes to Agent behavior or reliability** → [eval-harness](../../upstream/ecc/skills/eval-harness/SKILL.md#eval-types). Use **Eval Types** and the grader and repeat-run guidance in **Product Evals**. Grade observable effects through OpenDirector's test entry points and apply the project’s acceptance criteria.
 - **Tool scope, workspace isolation, or sensitive trace output** → [agent-security-hardening](../../upstream/ecc/skills/agent-security-hardening/SKILL.md#hardening-workflow). Use **Map Trust Boundaries** and **Bound and Sanitize Tool Output** when reviewing the affected boundary.
 - **Formal pull request review** → [opendirector-review](../opendirector-review/SKILL.md) for the review procedure. Apply the matching development references and the constraints below to the Agent change.
+- **Submitting an AI-authored pull request** → Complete the [independent scoring step](../../../AGENTS.md#ai-authored-pr-submission) before opening the PR, updating its head, or marking it ready.
 
 ## OpenDirector constraints
 

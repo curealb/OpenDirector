@@ -569,13 +569,13 @@ async def test_plan_step_operation_id_recovers_after_schema_validation_error_in_
         await gateway.close()
 
 
-@pytest.mark.parametrize('runtime', ['default', 'opencode', 'claude', 'codex', 'deepseek', 'pi', 'jiuwenswarm'])
+@pytest.mark.parametrize('runtime', ['default', 'opencode', 'claude', 'codex', 'deepseek', 'pi', 'jiuwenswarm', 'antigravity'])
 def test_runtime_ask_capability_is_explicit_and_shared(runtime):
     from opendirector.agent.runtime import RuntimeSpec, runtime_spec
     from opendirector.domain.agent_runtime import supports_ask
 
     assert runtime_spec(runtime).supportsAsk is supports_ask(runtime)
-    assert supports_ask(runtime) is (runtime != 'jiuwenswarm')
+    assert supports_ask(runtime) is (runtime not in {'jiuwenswarm', 'antigravity'})
     assert not supports_ask('unverified-runtime')
     assert not RuntimeSpec(id='unverified-runtime', label='Future', group='harness',
                            modelSource='cli', modelOverride=True, engine='unverified-runtime').supportsAsk

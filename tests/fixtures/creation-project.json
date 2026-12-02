@@ -24,9 +24,7 @@
         "frameRate": null,
         "hasAudio": null,
         "sampleRate": null,
-        "channels": null,
-        "videoCodec": null,
-        "audioCodecs": null
+        "channels": null
       },
       "provenance": {
         "source": "upload",
@@ -61,9 +59,7 @@
         "frameRate": null,
         "hasAudio": null,
         "sampleRate": null,
-        "channels": null,
-        "videoCodec": null,
-        "audioCodecs": null
+        "channels": null
       },
       "provenance": {
         "source": "upload",
@@ -98,9 +94,7 @@
         "frameRate": null,
         "hasAudio": null,
         "sampleRate": null,
-        "channels": null,
-        "videoCodec": null,
-        "audioCodecs": null
+        "channels": null
       },
       "provenance": {
         "source": "upload",
@@ -135,9 +129,7 @@
         "frameRate": null,
         "hasAudio": null,
         "sampleRate": null,
-        "channels": null,
-        "videoCodec": null,
-        "audioCodecs": null
+        "channels": null
       },
       "provenance": {
         "source": "upload",
@@ -172,9 +164,7 @@
         "frameRate": null,
         "hasAudio": null,
         "sampleRate": null,
-        "channels": null,
-        "videoCodec": null,
-        "audioCodecs": null
+        "channels": null
       },
       "provenance": {
         "source": "upload",
@@ -209,9 +199,7 @@
         "frameRate": null,
         "hasAudio": null,
         "sampleRate": null,
-        "channels": null,
-        "videoCodec": null,
-        "audioCodecs": null
+        "channels": null
       },
       "provenance": {
         "source": "generated",

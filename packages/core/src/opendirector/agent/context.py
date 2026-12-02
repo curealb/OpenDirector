@@ -36,6 +36,8 @@ class RunContext:
     rebuild_native_context: bool = False
     # Model dispatch and fallback tool admission share this idempotent checkpoint.
     on_dispatched: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+    # Changed editor versions acknowledged by business tools during this turn.
+    edited_documents: dict[str, int] = field(default_factory=dict)
 
     def native_session_path(self) -> Path | None:
         if self.conversation_id is None:

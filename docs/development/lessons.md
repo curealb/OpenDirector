@@ -40,6 +40,13 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - **Windows CLI follow-up:** In PR #323 validation, the Agent saved Unicode successfully, but PowerShell 5.1 shell readback failed when Python used the Windows code page. A saved-object comparison bypasses CLI stdout. Test write and readback in the actual Agent shell with Python UTF-8 mode disabled in the parent environment, and cover BOM-prefixed JSON files produced by PowerShell 5.1. / **Windows CLI 补充：** PR #323 验收中，Agent 正确保存了 Unicode，但 Python 使用 Windows 代码页时，PowerShell 5.1 中的读回失败。应在父进程关闭 Python UTF-8 模式，用真实 Agent Shell 验证写入和读回，并覆盖 PowerShell 5.1 生成的带 BOM JSON 文件。
 
+## Asynchronous readiness must preserve newer focus
+
+- **Trigger:** Opening chat by default or retaining it while changing projects, when its data finishes loading after the user has focused another control.
+- **Evidence:** [PR #380](https://github.com/ThinkFlowLab/OpenDirector/pull/380) reproduced delayed assistant reads closing the project picker and ending new-project renaming. Project creation and opening succeeded; the chat's readiness effect moved focus and triggered the other controls' dismissal handlers.
+- **Check:** Hold the assistant read until the project picker or name editor is active, then release it and verify that both the control and its focus remain. Preserve focus requested by explicitly opening chat or changing conversations, while respecting a later user focus change. Distinguish a controlled reproduction from proof of the original CI event order.
+- In a narrow chat, dismissing the pending canvas references on pointer-down moved a result button before pointer-up. The click landed on the card and never reached the button. Exercise a real pointer click after returning from a selected canvas node and verify that the node becomes visible again. / 窄屏聊天曾在按下鼠标时收起待引用面板，使结果按钮在松开鼠标前移位。回归应从已有选区的画布返回对话，实际点击结果按钮，并检查对应节点是否重新进入视口。
+
 ## Baseline failures still need tracking
 
 - **Trigger:** A relevant test fails and comparison shows that it also fails on the baseline.
@@ -68,6 +75,7 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - Browser checks that inspect a canvas image or video after reopening a project or placing a result should bring the target node into view first.
 - The subject-library and video-review checks in Nightly run 45572808123 reached their persisted-state assertions before the lazy previews were ready. After fitting the canvas, wait for the target image to load or the video to load metadata, then verify the dimensions or duration. [Nightly run 45572808123](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/45572808123/job/139063347523)
+- [Nightly run 46322961844](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/46322961844/job/141535114491) reached a subject image fingerprint check after the element mounted but before its source was ready. Wait for a nonempty source and decode before reading bytes. The same run's history dialog test intercepted a save on a clean canvas. Make a real edit before testing the pending or failed save states, since the save queue skips unchanged content.
 
 ## Browser clock pauses must precede short-lived observations
 
@@ -130,6 +138,7 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Evidence:** Media and assistant requests returned storage-lock timeouts on a Windows project with over 800 commits. All the referenced files were present, and reading the committed head resolved the failing media requests.
 - **Check:** Read current media from the committed head and replay immutable history outside the catalog lock. Before publishing, recheck the head and rerun command validation if it changed. The asset and storage tests cover original bytes and a concurrent head change during replay.
 - **Rename follow-up:** [PR #544](https://github.com/ThinkFlowLab/OpenDirector/pull/544) reproduced receipt and change-feed reads reporting corruption when a concurrent rename moved a valid commit directory. Resolve the project again after a failed replay and retry when its location or manifest changed. Keep the integrity error when the basis stayed the same.
+- In [PR #380](https://github.com/ThinkFlowLab/OpenDirector/pull/380), reading the active conversation during timeline publication returned `409 storage_busy` because the read checked the write lock. Pause a canvas commit after its bundle is written. The active conversation and conversation list must remain readable, and a concurrent draft write must still return `storage_busy`.
 
 ## An upstream response and a consumer finishing it are separate facts
 
@@ -155,3 +164,15 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Trigger:** Adding a nested input model to an Agent query.
 - **Lesson:** [PR #565](https://github.com/ThinkFlowLab/OpenDirector/pull/565) added Pipeline scopes to the query schema. Removing host-provided IDs from every definition raised `KeyError: 'queryId'` on a scope definition and prevented Agent turns from starting.
 - **Check:** Project host-owned fields out of the root query branches. Verify that the exposed tool schema preserves nested discriminators and required fields, and that an Agent turn can initialize its tool gateway.
+
+## Optional fields can change persisted fingerprints
+
+- **Trigger:** Adding defaulted fields to a model nested inside immutable job inputs or commands.
+- **Lesson:** [PR #563](https://github.com/ThinkFlowLab/OpenDirector/pull/563) added video and audio codec facts. Serialization inserted null codec fields into historical job inputs, changing their fingerprints and blocking project reads.
+- **Check:** Validate saved snapshots and command receipts from both sides of the schema change. Preserve the distinction between absent fields and explicitly stored nulls when either form is already part of a fingerprint. Verify that changed contents still fail integrity checks.
+
+## A harness's own sandbox can block the CLI's path back to the app
+
+- **Trigger:** Adding an external harness whose CLI runs shell commands in its own sandbox.
+- **Lesson:** Antigravity CLI turns its terminal sandbox on by default in auto mode. With only permission rules passed, every `opendirector` command that reached the app failed with `Operation not permitted`: the macOS sandbox blocked the local socket outside the execution directory, and executables under `~/Documents`. `opendirector --help` still worked and the reply was a well-formed refusal, so a mocked CLI test and a successful turn status both passed while no project change was possible.
+- **Check:** Accept a harness only after a real turn changes the project through `opendirector` and the result is read back. Pin the harness's sandbox and approval mode per run instead of inheriting the user's global settings, and let only `opendirector` leave the sandbox rather than every command.

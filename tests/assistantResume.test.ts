@@ -4,6 +4,7 @@ import {
   attachChat,
   ChatTurnEnded,
   conversation,
+  streamedText,
   type ChatEvent,
 } from "../src/backend/chat.ts";
 
@@ -62,4 +63,21 @@ test("the running turn id stays out of the conversation that drafts are saved fr
   assert.equal(result.activeTurnId, "turn-1");
   assert.equal("activeTurnId" in result.conversation, false);
   assert.equal(result.conversation.messages[0]!.status, "streaming");
+});
+
+test("a replace event overwrites the streamed draft while deltas append", async (t) => {
+  const saved = { messages: [], draft: "", assets: [], thinking: "auto", modelSelections: {} };
+  t.mock.method(globalThis, "fetch", async () => sse([
+    { type: "start", conversation: saved },
+    { type: "delta", text: "Draft" },
+    { type: "delta", text: " line" },
+    { type: "replace", text: "Final line" },
+    { type: "end", conversation: saved, error: null },
+  ]));
+  let text = "";
+  await attachChat("project", "turn-1", new AbortController().signal, (event) => {
+    if (event.type === "delta" || event.type === "replace") text = streamedText(text, event);
+  });
+  assert.equal(text, "Final line");
+  assert.equal(streamedText("Final line", { type: "delta", text: "." }), "Final line.");
 });

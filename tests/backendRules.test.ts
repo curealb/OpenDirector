@@ -124,6 +124,28 @@ test("MAGI-2 keeps ordinary image references, optional media prompts and native 
   assert.ok(referenceBudgetIssue([sound], magi, settings));
 });
 
+test("keyframe pictures share the request byte budget but not the reference counts", () => {
+  const megabyte = 1024 * 1024;
+  const guided = config("video", {
+    maxImages: 1, maxKeyframes: 8, imageBytes: 30 * megabyte, requestBytes: 64 * megabyte,
+    videoModes: ["first_frame", "reference", "continuation"],
+  });
+  const sized = (bytes: number) => {
+    const node = media("image");
+    node.data.byteSize = bytes;
+    return node;
+  };
+  const costume = sized(20 * megabyte), left = sized(25 * megabyte), right = sized(25 * megabyte);
+  const pin = (...nodes: CanvasNode[]) => ({
+    ...video({ videoMode: "reference" }),
+    modelConfigId: guided.id,
+    pinnedFrames: nodes.map((node, index) => ({ nodeId: node.id, seconds: index + 1 })),
+  });
+  assert.equal(referenceBudgetIssue([costume, left], guided, pin(left)), null);
+  setActiveLocale("zh-CN");
+  assert.ok(referenceBudgetIssue([costume, left, right], guided, pin(left, right)));
+});
+
 test("SAM stays tool-only in both media categories and legacy vision configurations", () => {
   for (const kind of ["image", "video"] as const) {
     const sam = {

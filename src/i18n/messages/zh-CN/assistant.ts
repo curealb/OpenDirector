@@ -75,6 +75,10 @@ export const assistant = {
   "assistant.panel.pendingDisabled": "输入框暂不可用，请稍候",
   "assistant.panel.pendingHint": "点击正文插入，点击外部或 Esc 取消",
   "assistant.panel.resize": "调整 AI 对话宽度",
+  "assistant.panel.float": "浮动聊天",
+  "assistant.panel.dockRight": "停靠到右侧",
+  "assistant.panel.dock": "停靠到左侧",
+  "assistant.panel.moveHint": "拖动标题或按方向键移动聊天，按住 Shift 可加大移动距离。",
   "assistant.panel.resizeValue": "{width} 像素；缩至 200 像素收起",
   "assistant.panel.resizeHint": "拖动调整宽度，双击恢复默认宽度",
 
@@ -107,6 +111,22 @@ export const assistant = {
   },
   "assistant.reply.arguments": "调用参数",
   "assistant.reply.result": "返回结果",
+  "assistant.result.editorChanged": "打开编辑器期间项目已更新。请核对结果后重试。",
+  "assistant.result.editMedia": "编辑媒体",
+  "assistant.result.syncingTimeline": "正在从项目同步时间线…",
+  "assistant.result.timelineVersion": "当时交付的版本 {revision}",
+  "assistant.result.openTimelineVersion": "打开当前时间线（版本 {revision}）",
+  "assistant.result.openTimeline": "打开时间线",
+  "assistant.result.timeline": "时间线",
+  "assistant.result.timelineChanged": "时间线版本已变化，请核对更新后的时间线再打开。",
+  "assistant.result.preview": "预览",
+  "assistant.result.reference": "继续引用",
+  "assistant.result.viewOnCanvas": "在画布中查看",
+  "assistant.result.current": "当前采用",
+  "assistant.result.candidate": "候选结果",
+  "assistant.result.historical": "历史版本",
+  "assistant.result.unavailable": "此结果的素材已不可用",
+  "assistant.result.locateFailed": "暂时无法在画布中显示此结果。",
   "assistant.reply.truncated": "（已截断）",
   "assistant.reply.truncatedDetail":
     "此处仅展示前 65,536 个字符，完整结果见本轮轨迹。",
@@ -188,6 +208,8 @@ export const assistant = {
   "assistant.agent.configureHint": "在启动 OpenDirector 的机器上完成配置，再重新检查。",
   "assistant.agent.jiuwenswarmHint":
     "配置 JiuwenSwarm 的对话模型，然后重新检查模型目录。",
+  "assistant.agent.antigravityHint":
+    "Antigravity 使用本机 agy 安装中的登录状态、模型、全局 Skill、插件与 MCP 服务。安装器会把 agy 放在 ~/.gemini/bin。在终端运行一次 agy 完成登录后重新检查。",
   "assistant.agent.piHint":
     "Pi 使用本机 pi 安装（~/.pi/agent）中的服务商、登录状态、扩展与 MCP 服务。执行 pi auth login 登录后重新检查。",
   "assistant.agent.configureModel": "配置对话模型",

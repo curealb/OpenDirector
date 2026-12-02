@@ -13,7 +13,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.generation import GenerationFailure, ResultCheck
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import (
-    CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, FRAME_IMAGE_LIMIT, LYRICS_MAX_LENGTH, MAX_REFERENCES,
+    CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, FRAME_IMAGE_LIMIT, KEYFRAME_FPS, keyframe_frame, LYRICS_MAX_LENGTH, MAX_REFERENCES,
     MUSIC_SECONDS_INITIAL, MUSIC_SECONDS_MAX, MUSIC_SECONDS_MIN, PROMPT_MAX_LENGTH,
     REFERENCE_MEDIA_SECONDS, STORED_VOICE_PATTERN, TEXT_DEFAULT_MAX_TOKENS, TEXT_MAX_TOKENS,
     duration_matches, effective_video_mode, generate_audio_options, prompt_optional_with_media,
@@ -158,7 +158,9 @@ class FollowingSource(Contract):
 
 class ReferenceBase(ProjectEntity):
     targetSpecId: UUID = Field(description='Target generation configuration ID.')
-    role: Literal['reference', 'first_frame', 'last_frame', 'continuation', 'control'] = Field(default='reference', description='Business role of this binding or reference.')
+    role: Literal['reference', 'first_frame', 'last_frame', 'continuation', 'control', 'keyframe'] = Field(default='reference', description='Business role of this binding or reference.')
+    frameTimeMs: int | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None,
+        description='For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.')
     order: int = Field(default=0, ge=0, strict=True, description='Reference ordering within the target configuration.')
     active: bool = Field(default=True, description='Whether this reference participates in generation.')  # Retained tombstone prevents revision ABA on undo.
 
@@ -186,7 +188,9 @@ Reference = Annotated[PinnedReference | FollowingReference, Field(discriminator=
 
 class ResolvedReference(Contract):
     referenceId: UUID = Field(description='Generation reference ID.')
-    role: Literal['reference', 'first_frame', 'last_frame', 'continuation', 'control'] = Field(description='Business role of this binding or reference.')
+    role: Literal['reference', 'first_frame', 'last_frame', 'continuation', 'control', 'keyframe'] = Field(description='Business role of this binding or reference.')
+    frameTimeMs: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None,
+        description='For role keyframe: where in the generated video this picture is pinned, in milliseconds from its start.')
     asset: AssetRef = Field(description='Immutable asset version.')
     metadata: MediaMetadata = Field(description='Verified media properties.')
     sourceVersion: ObjectVersion | None = Field(default=None, description='Captured source object version.')
@@ -382,6 +386,30 @@ def implicit_text_prompt(spec: GenerationSpec, references: tuple[ResolvedReferen
         ref.asset.kind == 'text' and ref.transmission == 'content' for ref in references)
 
 
+def validate_keyframes(spec, rules, keyframes, *, has_reference):
+    if not rules.maxKeyframes:
+        raise ProjectError('当前模型不支持指定帧生成，请移除关键帧或更换模型。', 422, code='keyframe_unsupported')
+    if spec.parameters.videoMode != 'reference':
+        raise ProjectError('关键帧只能用于素材参考模式，不能与首尾帧、接续或结构控制同时使用。', 422, code='keyframe_mode')
+    if any(ref.asset.kind != 'image' for ref in keyframes):
+        raise ProjectError('关键帧必须是图片。', 422, code='keyframe_kind')
+    if len(keyframes) > rules.maxKeyframes:
+        raise ProjectError(f'最多指定 {rules.maxKeyframes} 个关键帧，当前为 {len(keyframes)} 个。', 422, code='keyframe_count')
+    if not has_reference:
+        raise ProjectError('指定帧生成还需要至少一张普通参考图片或一段参考视频。', 422, code='keyframe_needs_reference')
+    seconds = spec.parameters.durationSeconds
+    times = [ref.frameTimeMs for ref in keyframes]
+    if any(value is None for value in times):
+        raise ProjectError('每个关键帧都需要指定时间点。', 422, code='keyframe_time')
+    if seconds is None:
+        raise ProjectError('指定关键帧时需要先设置视频时长。', 422, code='keyframe_time')
+    frames = [keyframe_frame(value) for value in times]
+    if any(frame >= round(seconds * KEYFRAME_FPS) for frame in frames):
+        raise ProjectError(f'关键帧的时间点必须早于视频结束（{seconds:g} 秒）。', 422, code='keyframe_time')
+    if len(set(frames)) != len(frames):
+        raise ProjectError('两个关键帧不能落在同一帧上，请把时间点至少错开 1/24 秒。', 422, code='keyframe_time')
+
+
 def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, references: tuple[ResolvedReference, ...] = (),
                         *, submitting: bool = False):
     """Pure shared validation; it never submits, uploads or changes a project."""
@@ -422,8 +450,10 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     unique([(ref.referenceId, ref.asset.assetId) for ref in references], 'resolved reference assets')
     if spec.promptContent and any(isinstance(part, PromptReference) and part.referenceId not in {ref.referenceId for ref in references} for part in spec.promptContent):
         raise ValueError('提示词引用了未解析的参考素材。')
+    keyframes = [ref for ref in references if ref.role == 'keyframe']
+    references = tuple(ref for ref in references if ref not in keyframes)
     transmitted = [ref for ref in references if ref.role != 'continuation' and ref.transmission != 'context_only']
-    if sum(ref.metadata.size for ref in transmitted) > rules.requestBytes:
+    if sum(ref.metadata.size for ref in (*transmitted, *keyframes)) > rules.requestBytes:
         raise ValueError('参考素材总大小超过模型请求上限。')
     for ref in transmitted:
         limit = (rules.imageBytes if ref.asset.kind == 'image' else rules.videoBytes if ref.asset.kind == 'video'
@@ -464,9 +494,11 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     if spec.kind == 'audio' and spec.promptContent is not None and not any(part.type == 'text' and part.text.strip() for part in spec.promptContent):
         raise ValueError('语音生成需要实际文本，不能只使用参考标签。')
     if spec.kind != 'video':
-        if any(ref.role != 'reference' for ref in references):
+        if keyframes or any(ref.role != 'reference' for ref in references):
             raise ValueError('首尾帧和续写参考只能用于视频生成。')
         return
+    if keyframes:
+        validate_keyframes(spec, rules, keyframes, has_reference=any(ref.asset.kind in {'image', 'video'} for ref in transmitted))
     params = spec.parameters
     if rules.profile == 'minimax-h3-official':
         if model.modelId not in MINIMAX_MODELS:

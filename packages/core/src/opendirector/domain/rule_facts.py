@@ -42,6 +42,7 @@ MUSIC_SECONDS_MAX = 360
 MUSIC_SECONDS_INITIAL = 30
 REFERENCE_MEDIA_SECONDS = 15
 FASTH3_MEDIA_REFERENCE_LIMIT = 12
+KEYFRAME_FPS = 24
 # FastH3 structure control: the control video sets the output length (long_video_mode=full up to 30 s).
 CONTROL_VIDEO_SECONDS = (4, 30)
 # Identifiers sent to a speech adapter. Stored specs may also keep a Unicode
@@ -77,6 +78,7 @@ def facts_payload():
         'musicSecondsInitial': MUSIC_SECONDS_INITIAL,
         'referenceMediaSeconds': REFERENCE_MEDIA_SECONDS,
         'fasth3MediaReferenceLimit': FASTH3_MEDIA_REFERENCE_LIMIT,
+        'keyframeFps': KEYFRAME_FPS,
         'controlVideoSeconds': list(CONTROL_VIDEO_SECONDS),
         'serviceVoicePattern': SERVICE_VOICE_PATTERN,
         'storedVoicePattern': STORED_VOICE_PATTERN,
@@ -477,3 +479,7 @@ def typescript_module():
     facts = json.dumps(facts_payload(), ensure_ascii=False, indent=2)
     vectors = json.dumps(derivation_vectors(), ensure_ascii=False, indent=2)
     return _TYPESCRIPT.replace('__FACTS__', facts).replace('__VECTORS__', vectors)
+
+
+def keyframe_frame(milliseconds: int) -> int:
+    return round(milliseconds * KEYFRAME_FPS / 1000)

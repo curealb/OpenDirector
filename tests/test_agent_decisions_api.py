@@ -963,17 +963,54 @@ def test_plan_confirmation_and_adjustment_require_current_editing_conversation(c
         assert client.get(root + '/assistant').json()['tasks'][0]['stage'] == 'waiting_confirmation'
 
 
+@pytest.mark.parametrize('runtime', ['jiuwenswarm', 'antigravity'])
 @pytest.mark.parametrize('language, expected', [
     ('zh-CN', '当前 Agent 运行时暂不支持询问模式。'),
     ('en-US', 'Ask mode is available for Default, OpenCode, Claude Code, Codex, DeepSeek Harness, and Pi only.'),
 ])
-def test_unsupported_ask_runtime_is_localized_without_starting_a_turn(fake_default_agent, language, expected):
+def test_unsupported_ask_runtime_is_localized_without_starting_a_turn(fake_default_agent, runtime, language, expected):
     with TestClient(create_app(fake_default_agent), headers=session_headers()) as client:
         _, root = open_project(client, 'Unsupported runtime')
         response = client.post(root + '/assistant/turns', headers={'Accept-Language': language}, json={
-            'id': str(uuid4()), 'runtime': 'jiuwenswarm', 'mode': 'ask', 'text': 'Plan',
+            'id': str(uuid4()), 'runtime': runtime, 'mode': 'ask', 'text': 'Plan',
         })
         assert response.status_code == 409 and response.json()['code'] == 'ask_mode_runtime_unsupported'
         assert response.json()['detail'] == expected
         current = client.get(root + '/assistant').json()
         assert current['messages'] == [] and not current.get('tasks')
+
+
+def test_decision_reads_remain_available_during_canvas_publication(fake_default_agent, monkeypatch):
+    journaled, resume = threading.Event(), threading.Event()
+
+    def pause(self, stage):
+        if stage == 'bundle_written':
+            journaled.set()
+            assert resume.wait(10)
+
+    with TestClient(create_app(fake_default_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'Decision read during publication')
+        saved = ask_turn(client, root, 'Plan')
+        decision = saved['decisions'][0]
+        file = next(fake_default_agent.repository.glob('**/agent-runs/decisions.json'))
+        original = file.read_bytes()
+        monkeypatch.setattr(CreationProjects, '_checkpoint', pause)
+        command = {'type': 'canvas.show', 'commandId': str(uuid4()), 'projectId': pid, 'payload': {'item': {
+            'id': str(uuid4()), 'projectId': pid, 'kind': 'text', 'title': 'Writing', 'binding': {'role': 'empty'}}}}
+        with ThreadPoolExecutor() as pool:
+            publication = pool.submit(client.post, root + '/commands', json=command)
+            try:
+                assert journaled.wait(5)
+                response = client.get(root + '/assistant')
+                assert response.status_code == 200, response.text
+                assert response.json() == saved
+                assert file.read_bytes() == original
+                refused = client.post(root + f"/assistant/decisions/{decision['requestId']}/answers", json={
+                    'answers': [{'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s']}],
+                })
+                assert refused.status_code == 409 and refused.json()['code'] == 'storage_busy'
+                assert file.read_bytes() == original
+            finally:
+                resume.set()
+            assert publication.result(timeout=5).json()['status'] == 'applied'
+        assert client.get(root + '/assistant').json() == saved

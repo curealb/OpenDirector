@@ -11,7 +11,8 @@ export type AgentRuntime =
   | "claude"
   | "jiuwenswarm"
   | "deepseek"
-  | "pi";
+  | "pi"
+  | "antigravity";
 export interface RuntimeInfo {
   id: AgentRuntime;
   label: string;
@@ -64,6 +65,16 @@ export interface ChatSource {
   title: string;
 }
 export interface ChatMessage {
+  publishedTimelines?: {
+    projectId: string;
+    eventCursor?: number;
+    timelines: Array<{ editorId: string; itemId: string | null; revision: number; title: string }>;
+  };
+  publishedAssets?: {
+    projectId: string;
+    eventCursor: number;
+    assets: Array<{ id: string; name: string; fingerprint: string }>;
+  };
   sources?: ChatSource[];
   plan?: ChatPlanEntry[];
   runtime?: AgentRuntime;
@@ -148,8 +159,14 @@ export type ChatEvent =
   | { type: "plan"; entries: ChatPlanEntry[] }
   | ({ type: "tool" } & ChatTool)
   | { type: "delta"; text: string }
+  | { type: "replace"; text: string }
   | { type: "sources"; sources: ChatSource[] }
   | { type: "end"; conversation: Conversation | null; error: string | null };
+
+export const streamedText = (
+  text: string,
+  event: Extract<ChatEvent, { type: "delta" | "replace" }>,
+) => (event.type === "replace" ? event.text : text + event.text);
 
 export interface ChatRequest {
   conversationId?: string;

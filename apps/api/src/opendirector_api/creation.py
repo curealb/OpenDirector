@@ -5,6 +5,7 @@ from base64 import b64encode
 from hashlib import sha256
 from io import BytesIO
 import asyncio
+import threading
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 import json
@@ -33,7 +34,7 @@ from opendirector.application.prompt_optimization import PromptOptimizationInput
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
-from opendirector_api.models import AssetSource, Session
+from opendirector_api.models import AssetSource, Session, UrlSource
 from opendirector_api.localization import localized_receipt
 
 from opendirector_api.localization import localized_error_for_language
@@ -209,8 +210,9 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return projects.editing_state(project_id, str(x_opendirector_session))
 
     @router.post('/projects/{project_id}/edit-session')
-    def take_edit_ownership(project_id: UUID, x_opendirector_session: UUID = Header()):
-        return projects.take_edit_ownership(project_id, str(x_opendirector_session))
+    def take_edit_ownership(project_id: UUID, x_opendirector_session: UUID = Header(),
+                            x_opendirector_persistent: bool = Header(default=True)):
+        return projects.take_edit_ownership(project_id, str(x_opendirector_session), persistent=x_opendirector_persistent)
 
     @router.put('/sessions/{session_id}')
     def heartbeat(session_id: UUID, value: Session):
@@ -420,6 +422,16 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def copy_upload(project_id: UUID, handle_id: UUID, source: AssetSource, x_opendirector_session: UUID = Header()):
         return assets.stage_copy(project_id, handle_id, str(x_opendirector_session), source.projectId, source.assetId,
                                  source.fingerprint)
+
+    @router.put('/projects/{project_id}/uploads/{handle_id}/url', response_model=UploadInfo)
+    async def url_upload(project_id: UUID, handle_id: UUID, source: UrlSource, request: Request,
+                         x_opendirector_session: UUID = Header()):
+        stop = threading.Event()
+        try:
+            return await preview_until_disconnect(request, run_in_threadpool(
+                assets.stage_url, project_id, handle_id, str(x_opendirector_session), source.url, cancelled=stop.is_set))
+        finally:
+            stop.set()
 
     @router.get('/projects/{project_id}/uploads/{handle_id}', response_model=UploadInfo)
     def upload_info(project_id: UUID, handle_id: UUID, x_opendirector_session: UUID = Header()):
