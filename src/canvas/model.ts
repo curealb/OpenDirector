@@ -64,6 +64,7 @@ export interface GenerationSettings {
   firstFrameNodeId?: string;
   lastFrameNodeId?: string;
   frameSlotsInitialized?: boolean;
+  pinnedFrames?: { nodeId: string; seconds: number }[];
   audioCreationType?: "audio" | "music";
   audioMode?: "unified" | "tts";
   voiceName?: string;
@@ -1214,6 +1215,20 @@ export function mapSettingsNodeReferences(
     if (next === settings) next = { ...settings };
     if (after === undefined) delete next[key];
     else next[key] = after;
+  }
+  if (settings.pinnedFrames?.length) {
+    const pinned = settings.pinnedFrames.flatMap((frame) => {
+      const nodeId = resolve(frame.nodeId);
+      return nodeId === undefined ? [] : [{ ...frame, nodeId }];
+    });
+    const unchanged =
+      pinned.length === settings.pinnedFrames.length &&
+      pinned.every((frame, index) => frame.nodeId === settings.pinnedFrames![index]!.nodeId);
+    if (!unchanged) {
+      if (next === settings) next = { ...settings };
+      if (pinned.length) next.pinnedFrames = pinned;
+      else delete next.pinnedFrames;
+    }
   }
   return next;
 }

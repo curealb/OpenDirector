@@ -1,5 +1,6 @@
 """Admission follows provider comparison rules and actual media transmission."""
 from copy import deepcopy
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -129,6 +130,36 @@ def test_continuation_does_not_claim_video_upload_but_honors_route_pause(service
     assert result['status'] == ('unavailable' if paused else 'unknown')
     state['clock'] += 6
     assert availability.decision(config, request)['status'] == 'unknown'
+
+
+def test_a_keyframe_is_not_counted_as_a_reference_image(service):
+    configs, saved, state, availability = service
+    config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
+    spec = SimpleNamespace(kind='video', parameters=SimpleNamespace(videoMode='reference'))
+    guide = SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='keyframe')
+    ordinary = SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='reference')
+    request = generation_request(config, spec, [ordinary, guide, guide])
+    assert dict(request.input_counts) == {'text': 1, 'image': 1, 'reference_image': 1}
+
+
+@pytest.mark.parametrize('adapter', ['minimax_h3', 'fasth3'])
+def test_a_guided_request_is_checked_with_the_guide_fields_it_sends(service, adapter):
+    configs, saved, state, availability = service
+    config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni', 'videoAdapter': adapter}
+    spec = SimpleNamespace(kind='video', parameters=SimpleNamespace(videoMode='reference'))
+    ordinary = SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='reference')
+    guides = [SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='keyframe', frameTimeMs=time)
+              for time in (1250, 4000)]
+    parameters = {'duration': 5, 'size': '1280x720'}
+    plain = dict(generation_request(config, spec, [ordinary], parameters=parameters).parameters)
+    assert 'quality' not in plain and 'timeline_guides' not in plain
+    guided = dict(generation_request(config, spec, [ordinary, *guides], parameters=parameters).parameters)
+    assert guided['quality'] == 'lossless'
+    assert json.loads(guided['timeline_guides']) == [{'frame_index': 30, 'image': {'upload_index': 0}},
+                                                     {'frame_index': 96, 'image': {'upload_index': 1}}]
+    refused = RequestConstraints.model_validate({'parameters': {'timeline_guides': {'support': 'unsupported'}}})
+    assert constraint_failure(refused, None, guided) == ('parameter_unsupported', {'parameter': 'timeline_guides'})
+    assert constraint_failure(refused, None, plain) is None
 
 
 @pytest.mark.parametrize('route,unavailable', [

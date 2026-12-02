@@ -5,7 +5,7 @@ import json
 
 from opendirector.domain.input_rules import MAX_REFERENCES, input_rules
 from opendirector.domain.rule_facts import (
-    CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, REFERENCE_MEDIA_SECONDS, TEXT_REFERENCE_BYTES,
+    CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, REFERENCE_MEDIA_SECONDS, TEXT_REFERENCE_BYTES, keyframe_frame,
 )
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.minimax_image import validate_minimax_image_reference
@@ -102,7 +102,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     rules = input_rules({**config, 'kind': 'agent' if kind == 'text' else kind})
     mode = task.get('videoMode', 'first_frame')
     prompt = project_content(task['promptContent'], speech=kind == 'audio')[0] if task.get('promptContent') is not None else task['prompt']
-    result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'manifest': [], 'rules': rules, 'continueFrom': None, 'continueSize': None, 'control': None}
+    result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'manifest': [], 'rules': rules, 'continueFrom': None, 'continueSize': None, 'control': None, 'guides': []}
     if kind == 'text':
         result['content'] = reference_content(store, task['projectId'], {'text': task['prompt'], 'content': task.get('promptContent'), 'assets': [{'id': asset_id} for asset_id in task['referenceIds']]}, manifest=result['manifest'], overrides=overrides)
         request_size(result['content'], rules['requestBytes'])
@@ -119,7 +119,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
                               for _, meta, source_kind in references(store, task['projectId'], task['referenceIds'], overrides)]
         return result
     if kind == 'video' and mode not in rules['videoModes']:
-        raise ProjectError('当前模型不支持接续生成，请选择 vLLM-Omni MiniMax-H3。' if mode == 'continuation'
+        raise ProjectError('当前模型不支持接续生成，请选择支持接续的 MiniMax-H3 模型。' if mode == 'continuation'
                            else '当前模型接口尚未接通素材参考模式，请选择该模型支持的生成方式。')
     dual_frames = kind == 'video' and mode == 'first_frame' and config.get('videoAdapter') == 'fasth3_dual'
     total_audio_ms, total_video_ms, media_bytes = 0, 0, 0
@@ -174,6 +174,23 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
             text_context.append(context)
             entry['role'] = 'text'
         elif source_kind == 'image':
+            asset_roles = [value for value in task.get('referenceRoles') or [] if str(value['assetId']) == str(meta['id'])]
+            pinned = [value['frameTimeMs'] for value in asset_roles if value['role'] == 'keyframe']
+            if pinned:
+                if not (kind == 'video' and mode == 'reference' and rules.get('maxKeyframes')):
+                    raise ProjectError('当前模型或生成模式不支持指定帧生成，请移除关键帧。', 422, code='keyframe_unsupported')
+                guide_mime = image_type(data)
+                if guide_mime not in {'image/png', 'image/jpeg', 'image/webp'} or len(data) > rules['imageBytes']:
+                    raise ProjectError(f'“{meta["name"]}”不能作为关键帧：需为不超过大小限制的 PNG、JPEG 或 WEBP 图片。', 422, code='keyframe_image')
+                for milliseconds in pinned:
+                    result['guides'].append({'assetId': str(meta['id']), 'name': meta['name'], 'data': data, 'mime': guide_mime,
+                                             'frame': keyframe_frame(milliseconds)})
+                    result['manifest'].append({**entry, 'role': 'keyframe', 'frameTimeMs': milliseconds})
+                if all(value['role'] == 'keyframe' for value in asset_roles):
+                    media_bytes += len(data) * (len(pinned) - 1)
+                    source_metadata.pop()
+                    continue
+                media_bytes += len(data) * len(pinned)
             mime = image_type(data)
             if rules['profile'] == 'minimax-h3-image':
                 mime = mime or heif_type(data)
@@ -260,6 +277,9 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
         raise ProjectError('结构控制需要连接一个控制视频（例如人物深度视频）。')
     if complete and mode == 'continuation' and not result['continueFrom']:
         raise ProjectError('接续生成需要引用上一段由 vLLM-Omni H3 生成的视频。')
+    result['guides'].sort(key=lambda guide: guide['frame'])
+    if len(result['guides']) > rules.get('maxKeyframes', 0):
+        raise ProjectError(f'最多指定 {rules.get("maxKeyframes", 0)} 个关键帧。', 422, code='keyframe_count')
     if len(result['videos']) > rules.get('maxVideos', 0) or total_video_ms > REFERENCE_MEDIA_SECONDS * 1000:
         raise ProjectError(f'视频参考最多 3 段，总时长不超过 {REFERENCE_MEDIA_SECONDS} 秒。')
     if rules['profile'] == 'fasth3-omni' and len(result['images']) + len(result['videos']) + len(result['audios']) > FASTH3_MEDIA_REFERENCE_LIMIT:
@@ -279,5 +299,6 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
         validate_moss_image_prompt(result['prompt'])
     if len(result['prompt']) > 20000:
         raise ProjectError('正文及文本参考超过当前生成长度限制，请缩短后重试。')
-    request_size({key: result[key] for key in ('prompt', 'images', 'audios', 'videos')}, rules['requestBytes'] - 4096)
+    guide_bytes = sum(4 * ((len(guide['data']) + 2) // 3) for guide in result['guides'])
+    request_size({key: result[key] for key in ('prompt', 'images', 'audios', 'videos')}, rules['requestBytes'] - 4096 - guide_bytes)
     return result

@@ -10,12 +10,20 @@ from fastapi import Request
 
 
 from opendirector.domain.timeline_errors import timeline_error_message
+from opendirector.domain.url_import import url_import_message
 
 from opendirector.domain.creation.commands import CommandReceipt
 from opendirector.domain.capabilities import Capability
 from opendirector.domain.capability_messages import english_capability_message, missing_tool_model_message
 
 ENGLISH_BY_CODE = {
+    'keyframe_unsupported': 'This model or mode does not support keyframes. Clear the keyframe times or choose another model.',
+    'keyframe_mode': 'Keyframes work in Universal reference mode only, not with first/last frames, continuation or structure control.',
+    'keyframe_kind': 'A keyframe must be an image.',
+    'keyframe_count': 'There are more keyframes than this model accepts.',
+    'keyframe_needs_reference': 'Keyframes also need at least one ordinary reference image or video.',
+    'keyframe_time': 'Each keyframe needs its own time, earlier than the end of the video and at least 1/24 second from the others.',
+    'keyframe_image': 'A keyframe must be a PNG, JPEG or WebP image within the size limit.',
     'higgsfield_model': 'Choose MAGI-2 with the official Higgsfield Open API address.',
     'higgsfield_key': 'Enter your Higgsfield Open KEY_ID:KEY_SECRET.',
     'higgsfield_output': 'MAGI-2 supports 1080p and whole-second durations from 4 to 30 seconds.',
@@ -121,6 +129,11 @@ ENGLISH_BY_CODE = {
     "bigmodel_image_prompt": "Enter a GLM-Image prompt.",
     "bigmodel_image_size": "GLM-Image requires a preset size, or dimensions of 1024–2048 in multiples of 32.",
     "moss_layout_reference": "MOSS layout JSON does not accept additional text references. Put the requirements in the JSON or remove the text references.",
+    "antigravity_login": "Antigravity CLI is not signed in or its sign-in expired. Run agy in a terminal to sign in, then try again.",
+    "antigravity_models": "Could not read the Antigravity model list. Check the local agy installation.",
+    "antigravity_failed": "Antigravity did not finish this turn. Check its sign-in, the selected model, or the native trace.",
+    "antigravity_denied": "Antigravity requested a tool outside OpenDirector's allowed scope. It was denied and this turn has no reply.",
+    "antigravity_empty": "Antigravity returned no reply for this turn. Check the native trace.",
     "agent_dependency_unavailable": "Bundled Agent is unavailable. Reinstall with pip install --force-reinstall opendirector; for a source checkout, use pip install -e .",
     "invalid_input": "The request is invalid. Check the required fields and their formats.",
     "invalid_project": "The project or asset identifier is invalid.",
@@ -183,7 +196,7 @@ def localized_error_for_language(
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
 ) -> str:
-    specific = timeline_error_message(code, language)
+    specific = timeline_error_message(code, language) or url_import_message(code, language, chinese)
     if specific is not None:
         return specific
     if not wants_english_language(language):

@@ -115,7 +115,7 @@ def test_turn_resolves_to_its_own_conversation_including_archived(assistant):
     assert client.get(path + '/conversations').json()['activeId'] == second
 
 
-@pytest.mark.parametrize('source', ['deepseek', 'pi'])
+@pytest.mark.parametrize('source', ['deepseek', 'pi', 'antigravity'])
 def test_trace_cursor_reads_appended_bytes_and_preserves_original_export(assistant, tmp_path, source):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']

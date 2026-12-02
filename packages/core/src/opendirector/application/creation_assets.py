@@ -13,6 +13,8 @@ from opendirector.domain.creation.assets import Asset, AssetProvenance
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.url_import import url_import_error
+from opendirector.media.downloads import download_video, validate_url, video_filename
 from opendirector.media.processing import open_image, png
 from opendirector.ports.files import (
     AssetFileWrite, CHUNK_BYTES, MAX_CREATION_TEXT_BYTES, stream_identity,
@@ -47,6 +49,34 @@ class CreationAssets:
                 return writer.finish()
             finally:
                 writer.abort()
+
+    def stage_url(self, project_id, handle, session, url, *, cancelled=None):
+        url = validate_url(url)
+        owner = self.uploads.owner(project_id, handle, session)
+        if owner is not None:
+            if owner.sourceUrl != url or owner.cancelled:
+                raise url_import_error('url_import_handle_conflict')
+            staged = self.uploads.info(project_id, handle, session)
+            if staged.status in {'ready', 'registered'}:
+                return staged
+        stopped = cancelled or (lambda: False)
+        with TemporaryDirectory(prefix='opendirector-url-') as folder:
+            video = download_video(url, Path(folder), cancelled=cancelled)
+            if stopped():
+                raise url_import_error('url_import_cancelled')
+            writer = self.uploads.begin(project_id, handle, session, video_filename(video.title, video.path.suffix or '.mp4'),
+                                        expected_kind='video', source_url=url)
+            try:
+                with video.path.open('rb') as stream:
+                    while (chunk := stream.read(CHUNK_BYTES)) and not stopped():
+                        writer.write(chunk)
+                staged = None if stopped() else writer.finish()
+            finally:
+                writer.abort()
+        if stopped():
+            self.uploads.cancel(project_id, handle, session)
+            raise url_import_error('url_import_cancelled')
+        return staged
 
     def reference_available(self, project_id, asset_id, *, snapshot=None):
         stream, asset = self.open_media(project_id, asset_id, snapshot=snapshot)

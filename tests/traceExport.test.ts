@@ -279,3 +279,16 @@ test("the independent ZIP parser rejects the old writer's EOCD defect (central d
   view.setUint32(12, view.getUint32(12, true) + 12, true);
   assert.throws(() => parseZip(bytes), /does not end at EOCD/);
 });
+
+test("antigravity trace source is exported byte for byte", async () => {
+  const raw = encoder.encode('{"native":{"event":"init","conversation_id":"c1"}}\n');
+  const { entries } = await zipOf(await conversationTraceArchive("p", "c", {
+    fetcher: api({ turns: [turn("a", 1, "antigravity")], logs: { "/a/antigravity": raw } }),
+  }));
+  const file = entries.find((entry) => entry.name === "turn-0001/antigravity.jsonl")!;
+  assert.deepEqual(file.data, raw);
+  const manifest = JSON.parse(new TextDecoder().decode(entries[0]!.data));
+  assert.deepEqual(manifest.turns[0].sources, [
+    { source: "antigravity", file: "turn-0001/antigravity.jsonl", bytes: raw.byteLength, status: "included" },
+  ]);
+});

@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef } from "react";
+import { useContext, useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { useT } from "../i18n/I18nProvider.tsx";
 import { AssetMedia } from "./useAssetMedia.tsx";
 import type { CanvasResource } from "./model";
 import { CanvasIcon } from "./CanvasIcon";
+import { EditorModeSwitchContext } from "./workspace/WorkspaceModeSwitch";
 import "./node-editors.css";
 
 export function EditorModal({
@@ -30,6 +31,7 @@ export function EditorModal({
   actions?: ReactNode;
 }) {
   const t = useT();
+  const modeSwitch = useContext(EditorModeSwitchContext);
   const ref = useRef<HTMLDivElement>(null),
     closeRef = useRef(onClose),
     id = useId();
@@ -103,6 +105,7 @@ export function EditorModal({
             <h2 id={id}>{title}</h2>
             <p>{subtitle}</p>
           </div>
+          {modeSwitch}
           <button onClick={onClose} aria-label={t("editors.modal.closeAria")}>
             <CanvasIcon name="close" />
           </button>

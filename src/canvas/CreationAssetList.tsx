@@ -3,25 +3,22 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import type {
-  Asset,
-  CanvasItem,
-  ProjectSnapshot,
-} from "../contracts/generated.ts";
+import type { Asset, ProjectSnapshot } from "../contracts/generated.ts";
 import {
-  assetReference,
   creationClient,
   creationPath,
-  currentAsset,
   objectVersion,
-  visibleItems,
 } from "../backend/creationClient.ts";
 import { errorMessage, json, request } from "../backend/api.ts";
-import { createNode, type Point } from "./model.ts";
+import { classifyImportFile } from "./editorMedia.ts";
+import { readImportBatch } from "./importBatch.ts";
+import type { Point } from "./model.ts";
+import { findAssetItem, showExistingItem, showNewAssetItem } from "./canvasAssetPlacement.ts";
 import { CanvasIcon } from "./CanvasIcon.tsx";
 import {
   AssetThumbnail,
@@ -127,15 +124,24 @@ interface Impact {
 export function CreationAssetList({
   projectId,
   anchor,
+  hidden = false,
   onClose,
-  onLocate,
-  position,
+  actions,
 }: {
   projectId: string;
   anchor: HTMLElement | null;
+  hidden?: boolean;
   onClose: () => void;
-  onLocate: (id: string) => void;
-  position: Point;
+  actions:
+    | { kind: "preview"; onPreview: (asset: Asset) => void }
+    | { kind: "canvas"; onLocate: (id: string) => void; position: Point }
+    | {
+        kind: "chat";
+        referenceDisabled: boolean;
+        onReference: (asset: Asset) => void;
+        onCreateTimeline: () => Promise<string>;
+        onOpenTimeline: (itemId: string) => Promise<void>;
+      };
 }) {
   const t = useT();
   const previewLabel = (label: string) => {
@@ -184,6 +190,8 @@ export function CreationAssetList({
   // The whole unfiltered listing; search, visibility and type only narrow it.
   const [loaded, setLoaded] = useState<Loaded | null>(null),
     [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [importing, setImporting] = useState(false);
   const [revision, setRevision] = useState(0);
   // The project whose complete list is on screen, and whether it changed
   // again while a load was already running.
@@ -213,6 +221,12 @@ export function CreationAssetList({
     impact: Impact;
   } | null>(null);
   const dialog = useRef<HTMLElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const importController = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (actions.kind === "preview") importController.current?.abort();
+  }, [actions.kind]);
+  const [createdTimelineId, setCreatedTimelineId] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -221,6 +235,7 @@ export function CreationAssetList({
     };
   }, []);
   useEffect(() => {
+    if (hidden) return;
     const dismiss = (event: PointerEvent) => {
       if (busy || !(event.target instanceof Node)) return;
       if (
@@ -246,7 +261,7 @@ export function CreationAssetList({
       document.removeEventListener("pointerdown", dismiss, true);
       document.removeEventListener("keydown", escape, true);
     };
-  }, [anchor, busy, onClose]);
+  }, [anchor, busy, hidden, onClose]);
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
@@ -401,11 +416,11 @@ export function CreationAssetList({
   useEffect(clearPreview, [category, query, visibility, clearPreview]);
   const perform = async (action: () => Promise<void>) => {
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
       await action();
     } catch (reason) {
-      if (alive.current) setError(errorMessage(reason));
+      if (alive.current) setActionError(errorMessage(reason));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -464,69 +479,63 @@ export function CreationAssetList({
       setAttempt((n) => n + 1);
     }
   };
+  const importFiles = async (files: File[]) => {
+    const client = creationClient(projectId);
+    setImporting(true);
+    const controller = new AbortController();
+    importController.current = controller;
+    try {
+      const { failures } = await readImportBatch(files, async (file, signal) => {
+        await client.importBlob(file, file.name, classifyImportFile(file).kind, undefined, undefined, signal);
+      }, controller.signal);
+      if (failures.length) throw new Error(failures.map(({ name, message }) =>
+        t("canvas.workspace.toast.assetIssue", { name, reason: message }),
+      ).join(t("canvas.workspace.list.separator")));
+    } catch (cause) {
+      if (!controller.signal.aborted) throw cause;
+    } finally {
+      importController.current = null;
+      if (alive.current) {
+        setAttempt((value) => value + 1);
+        setImporting(false);
+      }
+    }
+  };
   const open = async (row: Row) => {
+    if (actions.kind === "preview") {
+      onClose();
+      actions.onPreview(row.asset);
+      return;
+    }
+    if (actions.kind === "chat") {
+      actions.onReference(row.asset);
+      onClose();
+      return;
+    }
     const client = creationClient(projectId);
     await client.refresh();
-    const visible = visibleItems(client.snapshot);
-    const owners = client.snapshot.canvasItems.filter(
-      (item) => currentAsset(client.snapshot, item)?.id === row.asset.id,
-    );
-    let item = owners.find((item) => visible.has(item.id)) ?? owners[0];
+    const item = findAssetItem(client.snapshot, row.asset.id);
     if (row.owners.length && !item) {
       setAttempt((n) => n + 1);
       throw new Error(t("canvasNodes.assets.versionChanged"));
     }
-    if (item && !visible.has(item.id)) {
-      const versions = [objectVersion("canvas_item", item)];
-      let parentId = item.parentId;
-      while (parentId) {
-        const parent = client.snapshot.canvasItems.find(
-          (item) => item.id === parentId,
-        )!;
-        versions.push(objectVersion("canvas_item", parent));
-        parentId = parent.parentId;
-      }
-      await client.command("canvas.show", { item }, versions);
-    } else if (!item) {
-      const node = createNode(
-        row.asset.kind,
-        { x: position.x - 150, y: position.y - 150 },
-        {
-          media: {
-            width: row.asset.metadata.width ?? undefined,
-            height: row.asset.metadata.height ?? undefined,
-          },
-        },
-      );
-      item = {
-        id: node.id,
-        projectId,
-        revision: 1,
-        kind: row.asset.kind,
-        title: row.asset.name,
-        position: node.position,
-        width: node.width,
-        height: node.height,
-        zIndex: 0,
-        locked: false,
-        visible: true,
-        parentId: null,
-        tags: [],
-        editors: [],
-        binding: row.specId
-          ? {
-              role: "generation",
-              objectRef: { objectType: "generation_spec", id: row.specId },
-              materialOverride: null,
-            }
-          : { role: "material", objectRef: assetReference(row.asset) },
-      } as CanvasItem;
-      await client.command("canvas.show", { item });
-    }
-    onLocate(item.id);
+    const itemId = item ? await showExistingItem(client, item)
+      : await showNewAssetItem(client, row.asset, actions.position, row.specId);
+    actions.onLocate(itemId);
     onClose();
   };
   const openNode = async (row: NodeRow) => {
+    if (actions.kind === "preview") {
+      if (row.asset) actions.onPreview(row.asset);
+      onClose();
+      return;
+    }
+    if (actions.kind === "chat") {
+      if (row.kind === "timeline") await actions.onOpenTimeline(row.itemId);
+      else if (row.asset) actions.onReference(row.asset);
+      onClose();
+      return;
+    }
     const client = creationClient(projectId);
     await client.refresh();
     const item = client.snapshot.canvasItems.find(
@@ -536,19 +545,8 @@ export function CreationAssetList({
       setAttempt((value) => value + 1);
       throw new Error(t("canvasNodes.assets.nodeChanged"));
     }
-    if (!visibleItems(client.snapshot).has(item.id)) {
-      const versions = [objectVersion("canvas_item", item)];
-      let parentId = item.parentId;
-      while (parentId) {
-        const parent = client.snapshot.canvasItems.find(
-          (item) => item.id === parentId,
-        )!;
-        versions.push(objectVersion("canvas_item", parent));
-        parentId = parent.parentId;
-      }
-      await client.command("canvas.show", { item }, versions);
-    }
-    onLocate(item.id);
+    await showExistingItem(client, item);
+    actions.onLocate(item.id);
     onClose();
   };
   const labels: Record<string, MessageKey> = {
@@ -565,7 +563,10 @@ export function CreationAssetList({
     <>
       <aside
         ref={dialog}
+        hidden={hidden}
+        aria-busy={busy || loading}
         className="cw-creation-assets nodrag nopan nowheel"
+        data-actions={actions.kind}
         role="dialog"
         aria-label={t("canvasNodes.assets.title")}
         onKeyDown={(event) => event.stopPropagation()}
@@ -633,6 +634,32 @@ export function CreationAssetList({
           </>
         ) : (
           <>
+            {actions.kind === "chat" && (
+              <div className="cw-project-asset-actions">
+                <button disabled={busy} onClick={() => fileInput.current?.click()}>
+                  {t(importing ? "workspaceModes.importingMedia" : "workspaceModes.importMedia")}
+                </button>
+                <input ref={fileInput} hidden type="file" multiple data-project-import
+                  accept="image/*,.heic,.heif,video/*,audio/*,text/*,.md,.txt"
+                  aria-label={t("workspaceModes.importMedia")}
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    if (files.length) void perform(() => importFiles(files));
+                  }}
+                />
+                <button disabled={busy} data-create-timeline onClick={() => void perform(async () => {
+                  const itemId = createdTimelineId ?? await actions.onCreateTimeline();
+                  if (!alive.current) return;
+                  // Creation has committed. An opening failure must retry this item.
+                  setCreatedTimelineId(itemId);
+                  await actions.onOpenTimeline(itemId);
+                  onClose();
+                })}>
+                  {t(createdTimelineId ? "workspaceModes.retryOpenTimeline" : "workspaceModes.createTimeline")}
+                </button>
+              </div>
+            )}
             <div className="cw-creation-asset-filters">
               <input
                 autoFocus
@@ -738,7 +765,8 @@ export function CreationAssetList({
                         ? `asset-preview-${row.itemId}`
                         : undefined
                     }
-                    disabled={busy}
+                    data-open-timeline={actions.kind === "chat" && row.kind === "timeline" ? row.itemId : undefined}
+                    disabled={busy || (actions.kind === "preview" && !row.asset) || (actions.kind === "chat" && row.kind !== "timeline" && (!row.asset || actions.referenceDisabled))}
                     onClick={() => void perform(() => openNode(row))}
                     onMouseEnter={(event) =>
                       showPreview(event.currentTarget, {
@@ -775,7 +803,11 @@ export function CreationAssetList({
                       {row.title}
                     </span>
                     <small>
-                      {row.visible
+                      {actions.kind === "preview"
+                        ? row.asset && t("assistant.result.preview")
+                        : actions.kind === "chat"
+                        ? t(row.kind === "timeline" ? "canvas.workspace.menu.openEditor" : "workspaceModes.referenceAsset")
+                        : row.visible
                         ? t("canvasNodes.assets.locate")
                         : t("canvasNodes.assets.restore")}
                     </small>
@@ -788,7 +820,7 @@ export function CreationAssetList({
                 const name = owner?.title.trim() || row.asset.name;
                 return (
                   <div key={row.asset.id} className="cw-creation-asset-row">
-                    <input
+                    {actions.kind === "canvas" && <input
                       type="checkbox"
                       aria-label={t("canvasNodes.assets.select", { name })}
                       checked={selected.includes(row.asset.id)}
@@ -804,7 +836,7 @@ export function CreationAssetList({
                             : [...ids, row.asset.id],
                         )
                       }
-                    />
+                    />}
                     <button
                       className="cw-creation-asset-open"
                       aria-describedby={
@@ -813,7 +845,8 @@ export function CreationAssetList({
                           : undefined
                       }
                       title={row.asset.name}
-                      disabled={busy}
+                      data-reference-asset={actions.kind === "chat" ? row.asset.id : undefined}
+                      disabled={busy || (actions.kind === "chat" && (actions.referenceDisabled || row.asset.kind === "file"))}
                       onClick={() => void perform(() => open(row))}
                       onMouseEnter={(event) =>
                         showPreview(event.currentTarget, {
@@ -861,7 +894,11 @@ export function CreationAssetList({
                         {name}
                       </span>
                       <small>
-                        {owner?.visible
+                        {actions.kind === "preview"
+                          ? t("assistant.result.preview")
+                          : actions.kind === "chat"
+                          ? t("workspaceModes.referenceAsset")
+                          : owner?.visible
                           ? t("canvasNodes.assets.locate")
                           : owner
                             ? t("canvasNodes.assets.restore")
@@ -879,7 +916,7 @@ export function CreationAssetList({
                 </p>
               )}
             </div>
-            {(!!listing?.items.length || !!selected.length) && (
+            {actions.kind === "canvas" && (!!listing?.items.length || !!selected.length) && (
               <footer>
                 <button
                   disabled={busy || !listing?.items.length}
@@ -910,12 +947,13 @@ export function CreationAssetList({
             )}
           </>
         )}
-        {error && (
+        {(error || actionError) && (
           <p role="alert">
-            {error}
+            {actionError || error}
             <button
               disabled={busy}
               onClick={() => {
+                setActionError("");
                 if (deleting) void perform(() => inspect(deleting.ids));
                 else setAttempt((n) => n + 1);
               }}
@@ -925,7 +963,7 @@ export function CreationAssetList({
           </p>
         )}
       </aside>
-      {preview && (
+      {!hidden && preview && (
         <HoverPreview
           key={preview.id}
           projectId={projectId}

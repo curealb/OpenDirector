@@ -111,3 +111,5 @@ typing-inspection==0.4.4
     #   pydantic
 uvicorn==0.54.0
     # via opendirector (pyproject.toml)
+yt-dlp==2026.11.23
+    # via opendirector (pyproject.toml)

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   creationJobs,
@@ -8,14 +7,10 @@ import {
 } from "../src/backend/creationJobs.ts";
 import { creationClient } from "../src/backend/creationClient.ts";
 import type { ProjectSnapshot } from "../src/contracts/generated.ts";
+import projectFixture from "./fixtures/creation-project.json" with { type: "json" };
 
 function fixture() {
-  const snapshot = JSON.parse(
-    readFileSync(
-      new URL("./fixtures/creation-project.json", import.meta.url),
-      "utf8",
-    ),
-  ) as ProjectSnapshot;
+  const snapshot = structuredClone(projectFixture) as ProjectSnapshot;
 
   const active = {
     ...structuredClone(snapshot.jobs[0]!),
