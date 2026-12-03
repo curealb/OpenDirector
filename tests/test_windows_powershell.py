@@ -29,7 +29,7 @@ def test_json_input_is_utf8_with_optional_bom(tmp_path, monkeypatch, source, bom
     data = '{"payload":{"text":"%s","name":"story.md"}}' % title
     received = []
 
-    def execute(client, kind, payload, versions, preview):
+    def execute(client, kind, payload, versions, preview, *, identity=None):
         received.append(payload)
         return {'status': 'applied'}
 
