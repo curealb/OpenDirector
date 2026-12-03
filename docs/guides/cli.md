@@ -198,3 +198,29 @@ Updates and resizes require the `canvas_item` revision returned by `show`. Recei
 `canvas text show` reads `/api/creation/projects/{projectId}/assets/{assetId}/content` through a bounded HTTP stream on both CLI transports, retaining UTF-8 BOM and CRLF. Its cap is `MAX_CREATION_TEXT_BYTES` (1,048,576 bytes); the shared agent `read` tool still uses its original 64 KiB budget. The API address comes from `--url` or `OPENDIRECTOR_API_URL`, which the application launcher supplies to Agent Shell.
 
 `canvas text show` 在两种 CLI 传输方式下都通过有界 HTTP 流读取 `/api/creation/projects/{projectId}/assets/{assetId}/content`，保留 UTF-8 BOM 和 CRLF。上限为 `MAX_CREATION_TEXT_BYTES`（1,048,576 字节）；共用 Agent `read` 工具仍保留原有的 64 KiB 预算。API 地址来自 `--url` 或 `OPENDIRECTOR_API_URL`，应用启动器会将该环境变量传给 Agent Shell。
+
+## 在 Agent 命令中使用聊天引用
+
+在 Agent 会话中，`project show` 按消息中的顺序返回 `turnReferences`。选择画布节点时，每项记录节点 ID 和提交时选中的 `AssetRef`。直接上传到聊天的文件只携带 `AssetRef`。创建生成节点时，可重复传入 `--turn-reference` 来固定引用版本。视频裁切需要画布视频节点，会发布一个新节点并在编辑快照中保存来源和裁切时间。
+
+```bash
+opendirector canvas create-generation --file plan.json --turn-reference IMAGE_REFERENCE_ID
+opendirector video trim --turn-reference VIDEO_REFERENCE_ID --start 1.2 --end 1.7 --name clip.mp4
+```
+
+### Using chat references in Agent commands
+
+Inside an Agent turn, `project show` returns `turnReferences` in message order. A selection from the canvas carries its source node ID and the `AssetRef` captured at submission. A file uploaded directly to chat carries only an `AssetRef`. Repeat `--turn-reference` on `canvas create-generation` to pin selected versions. `video trim` requires a video canvas node and publishes a new node with an edit snapshot recording its source and time range.
+
+
+## 下载原始素材
+
+从 `project show` 获取素材 ID 和版本，用 `asset download` 将指定版本的原始字节写入新文件。下载无需编辑租约，与项目登记分开。Agent Shell 使用当前项目，输出路径须位于本轮执行目录内。
+
+```bash
+opendirector --project PROJECT_UUID asset download --id ASSET_UUID --revision 1 --output ./source.mp4
+```
+
+### Download original assets
+
+Use `project show` to get the asset ID and revision. `asset download` copies the original bytes of that revision to a new file. This read requires no editing lease or asset registration. In Agent Shell the active project is already selected, and the output path must stay inside the current execution directory.

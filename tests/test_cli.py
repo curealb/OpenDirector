@@ -666,7 +666,8 @@ def test_project_show_summary_keeps_every_identity_without_record_bodies(monkeyp
                 "jobs": [{"id": str(uuid4()), "revision": 2, "status": "succeeded", "phase": "complete"}],
                 "results": [{"id": str(uuid4()), "jobId": str(uuid4()), "asset": {"assetId": str(uuid4())}}],
                 "references": [], "editorDocuments": []}
-    context = SimpleNamespace(command_path="project show", obj=SimpleNamespace(command="", snapshot=lambda: snapshot))
+    client = SimpleNamespace(command="", live=False, snapshot=lambda: snapshot)
+    context = SimpleNamespace(command_path="project show", obj=client)
     cli.project_show(context, True)
     summary = json.loads(capsys.readouterr().out)
     assert len(summary["assets"]) == 40 and summary["assets"][0]["width"] == 2048
@@ -686,7 +687,8 @@ def test_project_show_summary_keeps_reference_and_editor_identities(monkeypatch,
                                  "source": {"assetId": str(uuid4()), "fingerprint": "sha256:" + "b" * 64}}],
                 "editorDocuments": [{"id": document, "revision": 9, "kind": "timeline", "title": "Main",
                                       "data": {"tracks": [1, 2, 3]}}]}
-    context = SimpleNamespace(command_path="project show", obj=SimpleNamespace(command="", snapshot=lambda: snapshot))
+    client = SimpleNamespace(command="", live=False, snapshot=lambda: snapshot)
+    context = SimpleNamespace(command_path="project show", obj=client)
     cli.project_show(context, True)
     summary = json.loads(capsys.readouterr().out)
     assert summary["references"] == [{"id": reference, "revision": 4, "targetSpecId": snapshot["references"][0]["targetSpecId"],
@@ -785,6 +787,30 @@ def test_agent_reads_forward_operation_id(monkeypatch):
     client.query.assert_called_with('object.get', identity=op_id, objectId=str(item_id))
     assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'job', 'show', str(job_id)]).exit_code == 0
     client.query.assert_called_with('job.get', identity=op_id, objectId=str(job_id))
+
+
+@pytest.mark.parametrize('summary', [False, True])
+def test_project_show_keeps_turn_references_and_step_identity(monkeypatch, summary):
+    operation = uuid4()
+    client = _mock_live_client(monkeypatch)
+    references = [{'id': str(uuid4()), 'name': 'Selected source'}]
+    client.call.return_value = {'project': {'project': {'id': str(uuid4())}}, 'turnReferences': references}
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'project', 'show',
+                                        *(['--summary'] if summary else [])])
+    assert result.exit_code == 0, result.exception
+    assert json.loads(result.output)['turnReferences'] == references
+    client.call.assert_called_once_with('read_project', {}, identity=operation)
+
+
+def test_asset_download_forwards_step_identity(monkeypatch):
+    operation, asset = uuid4(), uuid4()
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'path': 'source.mp4'}
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'asset', 'download',
+        '--id', str(asset), '--revision', '1', '--output', 'source.mp4'])
+    assert result.exit_code == 0, result.exception
+    client.call.assert_called_once_with('asset_download',
+        {'assetId': str(asset), 'revision': 1, 'path': 'source.mp4'}, identity=operation)
 
 
 @pytest.mark.parametrize(('terminal', 'exit_code'), [('succeeded', 0), ('failed', 1)])

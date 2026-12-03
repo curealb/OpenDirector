@@ -29,6 +29,7 @@ from opendirector.agent.decisions import (
     build_continuation_prompt_block,
     build_execution_prompt_block,
 )
+from opendirector.agent.references import TurnReference, resolve_turn_references
 from opendirector.agent.citations import referenced_sources, with_trace_sources
 from opendirector.agent.runtime import AgentRuntimes, runtime_available, configured_runtimes, runtime_spec, runtime_catalog, runtime_status
 from opendirector.agent.skills import skills
@@ -591,6 +592,9 @@ def _build_context_messages(
     for message in messages:
         if message['role'] == 'user':
             content = message['text'] or '(empty reply)'
+            bound = [TurnReference.model_validate(ref).observation() for ref in message.get('turnReferences', [])]
+            if bound:
+                content += '\nProject references in chat order: ' + json.dumps(bound, ensure_ascii=False)
             references = []
             for attachment in message.get('assets', []):
                 asset = assets.get(attachment['id'])
@@ -906,7 +910,6 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         model_selections: dict[str, str | None],
         selected_skills: list[str],
         mode: InteractionMode,
-        referenced_asset_ids: list[str],
     ) -> dict:
         directory = await asyncio.to_thread(conversations.path, project_id, session)
         if mode == 'ask' and not runtime_spec(runtime_name).supportsAsk:
@@ -930,10 +933,6 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         if set(selected_skills) - {item['name'] for item in available}:
             raise ProjectError('技能已失效，请重新选择。', 409)
         snapshot = await asyncio.to_thread(projects.snapshot, project_id)
-        assets = {str(asset.id): asset for asset in snapshot.assets}
-        for asset_id in referenced_asset_ids:
-            if str(asset_id) not in assets:
-                raise ProjectError('引用素材不属于当前工程。', 409)
         model = config['modelId'] if config else runtime_model
         model_is_cli_default = spec.modelSource == 'cli' and not model
         return {
@@ -949,7 +948,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
             'preferences': preferences_for(model_selections),
             'thinking': thinking,
             'accept_language': accept_language,
-            'assets': assets,
+            'snapshot': snapshot,
         }
 
     async def prepare(project_id: UUID, value: Turn, session: str, accept_language: str | None) -> dict:
@@ -970,9 +969,11 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
             model_selections=dict(value.modelSelections),
             selected_skills=value.skills,
             mode=value.mode,
-            referenced_asset_ids=[str(key) for key in value.assets],
         )
-        assets = base.pop('assets')
+        snapshot = base.pop('snapshot')
+        assets = {str(asset.id): asset for asset in snapshot.assets}
+        turn_refs = resolve_turn_references(snapshot, value.id, value.content or (), value.assets)
+        attachment_ids = dict.fromkeys(str(ref.asset.assetId) for ref in turn_refs)
         config = base['config']
         model_cfg_id = str(config['id']) if config is not None else (str(value.modelId) if value.modelId else None)
         return {
@@ -990,8 +991,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                         'size': asset.metadata.size,
                         'fingerprint': asset.fingerprint,
                     }
-                    for asset in (assets[str(key)] for key in value.assets)
+                    for asset in (assets[key] for key in attachment_ids)
                 ],
+                'turnReferences': [ref.model_dump(mode='json', exclude_none=True) for ref in turn_refs],
                 'skills': value.skills,
                 'runtime': value.runtime,
                 'runtimeModel': value.runtimeModel,
@@ -1137,6 +1139,27 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                 await asyncio.to_thread(decisions.mark_model_dispatched, project_id, effective_task_id, turn_id)
                 dispatched_marked = True
 
+            reference_message = message
+            earlier_messages = history[:-1]
+            if segment_meta is not None:
+                task = segment_meta['task']
+                reference_turn_id = (
+                    (segment_meta.get('decision') or {}).get('turnId')
+                    or task.get('latestTurnId') or task['taskId']
+                )
+                # A segment has no user message of its own. Keep the task's
+                # latest selection, falling back to its original selected sources.
+                reference_message = next(
+                    (item for item in history if item.get('role') == 'user'
+                     and item['id'] == reference_turn_id and item.get('turnReferences')),
+                    None,
+                ) or next(
+                    (item for item in history if item.get('role') == 'user' and item['id'] == task['taskId']),
+                    {},
+                )
+                earlier_messages = [item for item in history
+                                    if item.get('role') == 'user' and item is not reference_message]
+
             run = RunContext(
                 runtime=message['runtime'],
                 project_id=project_id,
@@ -1152,6 +1175,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                 skills=plan['available'],
                 conversation_id=chain.conversation_id,
                 edited_documents=edited_documents,
+                turn_references=tuple(TurnReference.model_validate(ref) for ref in reference_message.get('turnReferences', [])),
+                earlier_references=tuple(TurnReference.model_validate(ref) for item in earlier_messages
+                                         for ref in item.get('turnReferences', [])),
                 mode=mode,
                 task_id=effective_task_id,
                 task_stage=effective_stage,
@@ -1471,9 +1497,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
             model_selections=params['modelSelections'],
             selected_skills=params['skills'],
             mode=mode,
-            referenced_asset_ids=[],
         )
-        plan.pop('assets', None)
+        plan.pop('snapshot')
         check = revalidate(plan)
         if claim_execution is not None:
             if check is not None:

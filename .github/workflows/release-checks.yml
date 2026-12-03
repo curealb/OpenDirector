@@ -77,10 +77,11 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
-      - name: Install media tools
+      - name: Install media and runtime tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes ffmpeg bubblewrap
+          sudo apt-get install --yes ffmpeg bubblewrap ripgrep
+          rg --version
           ffmpeg -version
           ffprobe -version
           ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '

@@ -1,6 +1,7 @@
 """Ask/Plan HTTP lifecycle using real project storage and controlled runtime streams."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import json
 import threading
 from uuid import UUID, uuid4, uuid5
 
@@ -10,6 +11,7 @@ import pytest
 from opendirector.agent.context import RunContext
 from opendirector.agent.decisions import DecisionStore, UpdatePlanInput, step_operation_id
 from opendirector.agent.gateway import ToolGateway
+from opendirector.agent.references import TurnReference
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
@@ -97,6 +99,127 @@ def submit_answer(client, root, decision, question_id, source, **fields):
     })
     assert response.status_code == 200, response.text
     return response.json()
+
+
+@pytest.mark.parametrize('followup_has_reference', [False, True])
+def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, followup_has_reference):
+    runs = []
+
+    async def stream(runtimes, run):
+        runs.append(run)
+        gateway = ToolGateway(runtimes.business, run)
+        try:
+            # These are the gateway queries used by project show --summary and
+            # CLI operations resolving --turn-reference from conversation history.
+            summary = await gateway.call('summary', 'read_project', {})
+            assert summary.error is None, summary.error
+            assert summary.value.get('turnReferences', []) == [ref.observation() for ref in run.turn_references]
+            known = (*run.earlier_references, *run.turn_references)
+            if known:
+                resolved = await gateway.call('references', 'read_project', {
+                    'referenceIds': [str(ref.id) for ref in known],
+                })
+                assert resolved.error is None, resolved.error
+                assert resolved.value['turnReferences'] == [ref.observation() for ref in known]
+            if run.task_stage == 'planning':
+                yield await ask_event(gateway, 'ask-duration')
+            elif run.task_stage == 'resuming':
+                saved = await gateway.call('plan', 'update_plan', {
+                    'summary': 'Inspect the selected sources',
+                    'steps': [{'content': 'Inspect references', 'kind': 'inspection'}],
+                })
+                assert saved.error is None, saved.error
+                yield {'type': 'task', 'task': saved.value['task']}
+            elif run.task_stage == 'executing':
+                step = run.current_plan['steps'][0]
+                checked = await gateway.call(f"cli:{step['operationId']}", 'complete_step', {
+                    'stepId': step['id'], 'summary': 'Selected sources inspected',
+                })
+                assert checked.error is None, checked.error
+            yield {'type': 'delta', 'text': 'References checked.'}
+        finally:
+            await gateway.close()
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'References across task segments')
+        assets = []
+        for name in ('earlier.txt', 'selected.txt', 'refinement.txt', 'unrelated.txt'):
+            written = client.post(root + '/commands', json={
+                'type': 'asset.writeText', 'projectId': pid, 'commandId': str(uuid4()),
+                'payload': {'name': name, 'text': name},
+            })
+            assert written.status_code == 200, written.text
+            assert written.json()['status'] == 'applied'
+            assets.append(client.get(root + f"/assets/{written.json()['changed'][0]['id']}").json())
+        selected = assets[1]
+        nodes = [str(uuid4()), str(uuid4())]
+        for index, node in enumerate(nodes):
+            shown = client.post(root + '/commands', json={
+                'type': 'canvas.show', 'projectId': pid, 'commandId': str(uuid4()),
+                'payload': {'item': {
+                    'id': node, 'projectId': pid, 'kind': 'text', 'title': f'Selected source {index}',
+                    'binding': {'role': 'material', 'objectRef': {
+                        'assetId': selected['id'], 'revision': selected['revision'],
+                        'fingerprint': selected['fingerprint'], 'kind': 'text',
+                    }},
+                }},
+            })
+            assert shown.status_code == 200 and shown.json()['status'] == 'applied', shown.text
+
+        earlier_id, task_id, followup_id, unrelated_id = (str(uuid4()) for _ in range(4))
+        earlier = frames(client.post(root + '/assistant/turns', json={
+            'id': earlier_id, 'runtime': 'default', 'text': 'Earlier discussion', 'assets': [assets[0]['id']],
+        }))[-1]
+        assert earlier['error'] is None
+        conv = ask_turn(client, root, 'Plan around these sources', turn_id=task_id, content=[
+            {'type': 'reference', 'nodeId': node, 'assetId': selected['id'], 'fingerprint': selected['fingerprint']}
+            for node in reversed(nodes)
+        ])
+        initial_user = next(item for item in conv['messages'] if item['id'] == task_id)
+        initial_refs = tuple(TurnReference.model_validate(ref) for ref in initial_user['turnReferences'])
+        assert [str(ref.sourceVersion.id) for ref in initial_refs] == list(reversed(nodes))
+        assert [item['id'] for item in initial_user['assets']] == [selected['id']]
+        assert runs[-1].turn_references == initial_refs
+        assert '\nProject references in chat order: ' + json.dumps(
+            [ref.observation() for ref in initial_refs], ensure_ascii=False,
+        ) in runs[-1].messages[-1]['content']
+
+        first_answer = submit_answer(client, root, conv['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
+        continued = frames(client.post(root + f"/assistant/continuations/{first_answer['continuationId']}"))[-1]
+        assert continued['error'] is None
+        assert runs[-1].turn_references == initial_refs
+        assert runs[-1].earlier_references == runs[0].turn_references
+
+        conv = ask_turn(client, root, 'Refine the same plan', turn_id=followup_id,
+                        assets=[assets[2]['id']] if followup_has_reference else [])
+        decision = next(item for item in conv['decisions'] if item['turnId'] == followup_id)
+        assert decision['taskId'] == task_id
+        expected_refs = runs[-1].turn_references if followup_has_reference else initial_refs
+        answer = submit_answer(client, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
+
+        # A newer, unrelated user turn must not replace the active task's selection.
+        unrelated = frames(client.post(root + '/assistant/turns', json={
+            'id': unrelated_id, 'runtime': 'default', 'text': 'Separate discussion', 'assets': [assets[3]['id']],
+        }))[-1]
+        assert unrelated['error'] is None
+        continued = frames(client.post(root + f"/assistant/continuations/{answer['continuationId']}"))[-1]
+        assert continued['error'] is None
+        task = next(item for item in continued['conversation']['tasks'] if item['taskId'] == task_id)
+        completed = frames(client.post(root + f'/assistant/tasks/{task_id}/confirm-plan',
+                                       json={'planRevision': task['planRevision']}))[-1]
+        assert completed['error'] is None
+        assert next(item for item in completed['conversation']['tasks'] if item['taskId'] == task_id)['stage'] == 'completed'
+        users = [item for item in completed['conversation']['messages'] if item['role'] == 'user']
+        assert [item['id'] for item in users] == [earlier_id, task_id, followup_id, unrelated_id]
+        selected_turn_id = followup_id if followup_has_reference else task_id
+        expected_earlier = tuple(TurnReference.model_validate(ref) for item in users
+                                 if item['id'] != selected_turn_id for ref in item.get('turnReferences', []))
+        assert [run.task_stage for run in runs[-2:]] == ['resuming', 'executing']
+        for run in runs[-2:]:
+            assert str(run.task_id) == task_id
+            assert run.turn_references == expected_refs
+            assert run.earlier_references == expected_earlier
 
 
 @pytest.mark.parametrize(('runtime', 'mode', 'plan_only', 'expected_code'), [
