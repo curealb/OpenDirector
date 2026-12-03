@@ -16,7 +16,10 @@ from opendirector.domain.creation.commands import CommandReceipt
 from opendirector.domain.capabilities import Capability
 from opendirector.domain.capability_messages import english_capability_message, missing_tool_model_message
 
+from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
+
 ENGLISH_BY_CODE = {
+    **ASSET_DOWNLOAD_ENGLISH,
     'keyframe_unsupported': 'This model or mode does not support keyframes. Clear the keyframe times or choose another model.',
     'keyframe_mode': 'Keyframes work in Universal reference mode only, not with first/last frames, continuation or structure control.',
     'keyframe_kind': 'A keyframe must be an image.',
@@ -211,6 +214,21 @@ def localized_error_for_language(
         translated = english_capability_message(chinese)
         if translated:
             return translated
+    if code == 'invalid_input' and chinese == '聊天引用超过数量上限，请移除部分引用。':
+        return 'The chat reference limit was exceeded. Remove some references and retry.'
+    if code == 'invalid_input' and chinese == '视频裁切需要视频来源节点。':
+        return 'Select a video canvas node as the source for this trim.'
+    if code == 'invalid_input' and chinese == '裁切结束时间超出来源视频时长。':
+        return 'The trim ends after the source video. Choose an end time within the source duration.'
+    if status == 409 and chinese == '此视频裁切正在进行，请等待结果。':
+        return 'This trim is already running. Wait for its result.'
+    if code == 'reference_invalid':
+        chat = re.fullmatch(r'聊天引用 ([0-9a-f-]+) 的来源或素材版本已失效，请重新选择此引用。', chinese)
+        if chat:
+            return f'Chat reference {chat[1]} has a stale source or asset version. Select it again and retry.'
+        unknown = re.fullmatch(r'聊天引用 ([0-9a-f-]+) 不属于当前对话。', chinese)
+        if unknown:
+            return f'Chat reference {unknown[1]} does not belong to the current conversation.'
     # A generic operation code must not hide a more specific HTTP status.
     generic = code in {"operation_rejected", "invalid_input"}
     if generic and status in {413, 502, 504}:

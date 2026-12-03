@@ -200,9 +200,11 @@ def splice(workspace: Workspace, source: Path, start: float, end: float, insert:
     return out.read_bytes()
 
 
-def trim(source: Path, seconds: float, out: Path) -> Path:
-    _run(['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-t', f'{seconds:.3f}', '-c:v', 'libx264', '-preset', 'veryfast',
-          '-crf', '18', '-c:a', 'aac', str(out)])
+def trim(source: Path, seconds: float, out: Path, *, start: float = 0) -> Path:
+    _run(['ffmpeg', '-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file,pipe',
+          '-ss', f'{start:.9f}', '-i', str(source), '-t', f'{seconds:.9f}', '-map', '0:v:0', '-map', '0:a:0?',
+          '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast',
+          '-crf', '18', '-c:a', 'aac', '-movflags', '+faststart', str(out)])
     return out
 
 

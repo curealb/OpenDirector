@@ -666,7 +666,8 @@ def test_project_show_summary_keeps_every_identity_without_record_bodies(monkeyp
                 "jobs": [{"id": str(uuid4()), "revision": 2, "status": "succeeded", "phase": "complete"}],
                 "results": [{"id": str(uuid4()), "jobId": str(uuid4()), "asset": {"assetId": str(uuid4())}}],
                 "references": [], "editorDocuments": []}
-    context = SimpleNamespace(command_path="project show", obj=SimpleNamespace(command="", snapshot=lambda: snapshot))
+    client = SimpleNamespace(command="", live=False, snapshot=lambda: snapshot)
+    context = SimpleNamespace(command_path="project show", obj=client)
     cli.project_show(context, True)
     summary = json.loads(capsys.readouterr().out)
     assert len(summary["assets"]) == 40 and summary["assets"][0]["width"] == 2048
@@ -686,7 +687,8 @@ def test_project_show_summary_keeps_reference_and_editor_identities(monkeypatch,
                                  "source": {"assetId": str(uuid4()), "fingerprint": "sha256:" + "b" * 64}}],
                 "editorDocuments": [{"id": document, "revision": 9, "kind": "timeline", "title": "Main",
                                       "data": {"tracks": [1, 2, 3]}}]}
-    context = SimpleNamespace(command_path="project show", obj=SimpleNamespace(command="", snapshot=lambda: snapshot))
+    client = SimpleNamespace(command="", live=False, snapshot=lambda: snapshot)
+    context = SimpleNamespace(command_path="project show", obj=client)
     cli.project_show(context, True)
     summary = json.loads(capsys.readouterr().out)
     assert summary["references"] == [{"id": reference, "revision": 4, "targetSpecId": snapshot["references"][0]["targetSpecId"],

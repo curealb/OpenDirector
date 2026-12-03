@@ -57,6 +57,34 @@
             "maxItems": 100,
             "title": "Sources",
             "type": "array"
+          },
+          "sourceItemId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Canvas node holding the source asset, when the derivation should appear on the canvas.",
+            "title": "Sourceitemid"
+          },
+          "sourceAssetId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Asset read from the source canvas node when preparing the artifact.",
+            "title": "Sourceassetid"
           }
         },
         "required": [
@@ -283,6 +311,90 @@
           "payload"
         ],
         "title": "AssetDeleteCommand",
+        "type": "object"
+      },
+      "AssetDownloadFile": {
+        "additionalProperties": false,
+        "properties": {
+          "assetId": {
+            "description": "Registered asset ID in the active project.",
+            "format": "uuid",
+            "title": "Assetid",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Exact saved asset revision to read.",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "path": {
+            "description": "New output file under the active execution directory.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assetId",
+          "revision",
+          "path"
+        ],
+        "title": "AssetDownloadFile",
+        "type": "object"
+      },
+      "AssetDownloadReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "assetId": {
+            "description": "Registered asset ID in the active project.",
+            "format": "uuid",
+            "title": "Assetid",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Exact saved asset revision to read.",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "path": {
+            "description": "New output file under the active execution directory.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Verified SHA-256 of the downloaded original.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "mimeType": {
+            "description": "MIME type of the original asset.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Mimetype",
+            "type": "string"
+          },
+          "size": {
+            "description": "Verified size in bytes.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assetId",
+          "revision",
+          "path",
+          "fingerprint",
+          "mimeType",
+          "size"
+        ],
+        "title": "AssetDownloadReceipt",
         "type": "object"
       },
       "AssetImport": {
@@ -4710,7 +4822,8 @@
                 "reference.restore": "#/$defs/ReferenceRestoreCommand",
                 "reference.update": "#/$defs/ReferenceUpdateCommand",
                 "result.select": "#/$defs/ResultSelectCommand",
-                "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand"
+                "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand",
+                "video.trim": "#/$defs/VideoTrimCommand"
               },
               "propertyName": "type"
             },
@@ -4774,6 +4887,9 @@
               },
               {
                 "$ref": "#/$defs/CanvasApplyEditCommand"
+              },
+              {
+                "$ref": "#/$defs/VideoTrimCommand"
               },
               {
                 "$ref": "#/$defs/CanvasPublishMediaCommand"
@@ -17451,6 +17567,117 @@
         "title": "VideoParameters",
         "type": "object"
       },
+      "VideoTrim": {
+        "additionalProperties": false,
+        "properties": {
+          "sourceItemId": {
+            "description": "Stable canvas video node ID from the plan or project snapshot.",
+            "format": "uuid",
+            "title": "Sourceitemid",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/AssetRef",
+            "description": "Exact video asset version observed on the source node when planning the trim.",
+            "examples": [
+              {
+                "assetId": "00000000-0000-0000-0000-000000000000",
+                "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "kind": "video",
+                "revision": 1
+              }
+            ]
+          },
+          "startSeconds": {
+            "description": "Start of the retained range in the source video, in seconds.",
+            "minimum": 0,
+            "title": "Startseconds",
+            "type": "number"
+          },
+          "endSeconds": {
+            "description": "End of the retained range in the source video, in seconds.",
+            "exclusiveMinimum": 0,
+            "title": "Endseconds",
+            "type": "number"
+          },
+          "name": {
+            "description": "User-visible name of the new video asset and node.",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceItemId",
+          "source",
+          "startSeconds",
+          "endSeconds",
+          "name"
+        ],
+        "title": "VideoTrim",
+        "type": "object"
+      },
+      "VideoTrimCommand": {
+        "additionalProperties": false,
+        "description": "Trim a source canvas video using its exact asset version, then publish a new video node and its edit snapshot.",
+        "properties": {
+          "commandId": {
+            "description": "Stable command ID for idempotent replay.",
+            "format": "uuid",
+            "title": "Commandid",
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Owning project ID.",
+            "format": "uuid",
+            "title": "Projectid",
+            "type": "string"
+          },
+          "type": {
+            "const": "video.trim",
+            "description": "Command discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "default": [],
+            "description": "Current versions of mutated existing objects; payload revision fields do not replace these.",
+            "items": {
+              "$ref": "#/$defs/ObjectVersion"
+            },
+            "title": "Expectedversions",
+            "type": "array"
+          },
+          "expectedPreview": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the confirmed impact preview.",
+            "title": "Expectedpreview"
+          },
+          "payload": {
+            "$ref": "#/$defs/VideoTrim",
+            "description": "Trim a source canvas video using its exact asset version, then publish a new video node and its edit snapshot."
+          }
+        },
+        "required": [
+          "commandId",
+          "projectId",
+          "type",
+          "payload"
+        ],
+        "title": "VideoTrimCommand",
+        "type": "object"
+      },
       "ViewState": {
         "additionalProperties": false,
         "properties": {
@@ -18003,7 +18230,8 @@
             "reference.restore": "#/$defs/ReferenceRestoreCommand",
             "reference.update": "#/$defs/ReferenceUpdateCommand",
             "result.select": "#/$defs/ResultSelectCommand",
-            "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand"
+            "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand",
+            "video.trim": "#/$defs/VideoTrimCommand"
           },
           "propertyName": "type"
         },
@@ -18067,6 +18295,9 @@
           },
           {
             "$ref": "#/$defs/CanvasApplyEditCommand"
+          },
+          {
+            "$ref": "#/$defs/VideoTrimCommand"
           },
           {
             "$ref": "#/$defs/CanvasPublishMediaCommand"
@@ -18399,6 +18630,34 @@
             "maxItems": 100,
             "title": "Sources",
             "type": "array"
+          },
+          "sourceItemId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Canvas node holding the source asset, when the derivation should appear on the canvas.",
+            "title": "Sourceitemid"
+          },
+          "sourceAssetId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Asset read from the source canvas node when preparing the artifact.",
+            "title": "Sourceassetid"
           }
         },
         "required": [
@@ -18633,6 +18892,90 @@
           "payload"
         ],
         "title": "AssetDeleteCommand",
+        "type": "object"
+      },
+      "AssetDownloadFile": {
+        "additionalProperties": false,
+        "properties": {
+          "assetId": {
+            "description": "Registered asset ID in the active project.",
+            "format": "uuid",
+            "title": "Assetid",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Exact saved asset revision to read.",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "path": {
+            "description": "New output file under the active execution directory.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assetId",
+          "revision",
+          "path"
+        ],
+        "title": "AssetDownloadFile",
+        "type": "object"
+      },
+      "AssetDownloadReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "assetId": {
+            "description": "Registered asset ID in the active project.",
+            "format": "uuid",
+            "title": "Assetid",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Exact saved asset revision to read.",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "path": {
+            "description": "New output file under the active execution directory.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "Verified SHA-256 of the downloaded original.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "mimeType": {
+            "description": "MIME type of the original asset.",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Mimetype",
+            "type": "string"
+          },
+          "size": {
+            "description": "Verified size in bytes.",
+            "minimum": 0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assetId",
+          "revision",
+          "path",
+          "fingerprint",
+          "mimeType",
+          "size"
+        ],
+        "title": "AssetDownloadReceipt",
         "type": "object"
       },
       "AssetImport": {
@@ -23184,7 +23527,8 @@
                 "reference.restore": "#/$defs/ReferenceRestoreCommand",
                 "reference.update": "#/$defs/ReferenceUpdateCommand",
                 "result.select": "#/$defs/ResultSelectCommand",
-                "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand"
+                "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand",
+                "video.trim": "#/$defs/VideoTrimCommand"
               },
               "propertyName": "type"
             },
@@ -23248,6 +23592,9 @@
               },
               {
                 "$ref": "#/$defs/CanvasApplyEditCommand"
+              },
+              {
+                "$ref": "#/$defs/VideoTrimCommand"
               },
               {
                 "$ref": "#/$defs/CanvasPublishMediaCommand"
@@ -36395,6 +36742,119 @@
         "title": "VideoParameters",
         "type": "object"
       },
+      "VideoTrim": {
+        "additionalProperties": false,
+        "properties": {
+          "sourceItemId": {
+            "description": "Stable canvas video node ID from the plan or project snapshot.",
+            "format": "uuid",
+            "title": "Sourceitemid",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/AssetRef",
+            "description": "Exact video asset version observed on the source node when planning the trim.",
+            "examples": [
+              {
+                "assetId": "00000000-0000-0000-0000-000000000000",
+                "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "kind": "video",
+                "revision": 1
+              }
+            ]
+          },
+          "startSeconds": {
+            "description": "Start of the retained range in the source video, in seconds.",
+            "minimum": 0,
+            "title": "Startseconds",
+            "type": "number"
+          },
+          "endSeconds": {
+            "description": "End of the retained range in the source video, in seconds.",
+            "exclusiveMinimum": 0,
+            "title": "Endseconds",
+            "type": "number"
+          },
+          "name": {
+            "description": "User-visible name of the new video asset and node.",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceItemId",
+          "source",
+          "startSeconds",
+          "endSeconds",
+          "name"
+        ],
+        "title": "VideoTrim",
+        "type": "object"
+      },
+      "VideoTrimCommand": {
+        "additionalProperties": false,
+        "description": "Trim a source canvas video using its exact asset version, then publish a new video node and its edit snapshot.",
+        "properties": {
+          "commandId": {
+            "description": "Stable command ID for idempotent replay.",
+            "format": "uuid",
+            "title": "Commandid",
+            "type": "string"
+          },
+          "projectId": {
+            "description": "Owning project ID.",
+            "format": "uuid",
+            "title": "Projectid",
+            "type": "string"
+          },
+          "type": {
+            "const": "video.trim",
+            "description": "Command discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "expectedVersions": {
+            "default": [],
+            "description": "Current versions of mutated existing objects; payload revision fields do not replace these.",
+            "items": {
+              "$ref": "#/$defs/ObjectVersion"
+            },
+            "title": "Expectedversions",
+            "type": "array"
+          },
+          "expectedPreview": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the confirmed impact preview.",
+            "title": "Expectedpreview"
+          },
+          "payload": {
+            "$ref": "#/$defs/VideoTrim",
+            "description": "Trim a source canvas video using its exact asset version, then publish a new video node and its edit snapshot."
+          }
+        },
+        "required": [
+          "commandId",
+          "projectId",
+          "type",
+          "expectedVersions",
+          "expectedPreview",
+          "payload"
+        ],
+        "title": "VideoTrimCommand",
+        "type": "object"
+      },
       "ViewState": {
         "additionalProperties": false,
         "properties": {
@@ -36964,7 +37424,8 @@
             "reference.restore": "#/$defs/ReferenceRestoreCommand",
             "reference.update": "#/$defs/ReferenceUpdateCommand",
             "result.select": "#/$defs/ResultSelectCommand",
-            "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand"
+            "timeline.publishRender": "#/$defs/TimelinePublishRenderCommand",
+            "video.trim": "#/$defs/VideoTrimCommand"
           },
           "propertyName": "type"
         },
@@ -37028,6 +37489,9 @@
           },
           {
             "$ref": "#/$defs/CanvasApplyEditCommand"
+          },
+          {
+            "$ref": "#/$defs/VideoTrimCommand"
           },
           {
             "$ref": "#/$defs/CanvasPublishMediaCommand"

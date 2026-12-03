@@ -5,13 +5,18 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from typing import Annotated
+from uuid import UUID
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from opendirector.agent.context import AgentEvent, RunContext
 from opendirector.agent.tools import AgentTools, tools
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.creation.commands import COMMAND_MODELS
+from opendirector.domain.rule_facts import MAX_REFERENCES
+
+REFERENCE_IDS = TypeAdapter(Annotated[list[UUID], Field(min_length=1, max_length=MAX_REFERENCES)])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,6 +112,16 @@ class ToolGateway:
                                 self.run.edited_documents[changed['id']] = changed['revision']
                 if name == 'read_project':
                     value['modelSelections'] = dict(self.model_selections)
+                    references = self.run.turn_references
+                    if 'referenceIds' in arguments:
+                        ids = REFERENCE_IDS.validate_python(arguments['referenceIds'])
+                        known = {ref.id: ref for ref in (*self.run.earlier_references, *references)}
+                        unknown = next((identity for identity in ids if identity not in known), None)
+                        if unknown is not None:
+                            raise ProjectError(f'聊天引用 {unknown} 不属于当前对话。', 409, code='reference_invalid')
+                        references = tuple(known[identity] for identity in dict.fromkeys(ids))
+                    if references:
+                        value['turnReferences'] = [ref.observation() for ref in references]
                 error = None
                 if isinstance(value, dict):
                     if value.get('status') == 'rejected':
