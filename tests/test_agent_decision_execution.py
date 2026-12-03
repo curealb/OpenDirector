@@ -271,6 +271,73 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
 
 
 @pytest.mark.anyio
+@pytest.mark.requires_ffmpeg
+async def test_planning_downloads_originals_but_gates_video_trim(tmp_path, project):
+    import subprocess
+    from dataclasses import replace
+    from opendirector.agent.references import resolve_turn_references
+    from test_creation_assets import import_asset, ref
+
+    projects, pid, session = project
+    source_file = tmp_path / 'source.mp4'
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x48:r=24',
+                    '-t', '1', '-c:v', 'mpeg4', '-threads', '1', str(source_file)], check=True, timeout=15)
+    original = source_file.read_bytes()
+    asset, _, _ = import_asset(project, source_file.name, original)
+    node = uuid4()
+    assert send(projects, pid, 'canvas.show', session=session, item=dict(
+        id=node, projectId=pid, kind='video', binding=dict(role='material', objectRef=ref(asset)),
+    )).status == 'applied'
+    before = projects.snapshot(pid)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    tid = uuid4()
+    business.decisions.begin_task(pid, uuid5(pid, 'assistant'), tid,
+        mode='ask', runtime='codex', referenced_asset_ids=[asset.id])
+    run = RunContext(runtime='codex', project_id=pid, turn_id=tid, session=session, directory=tmp_path,
+        config=None, messages=[], selected_skills=[], mode='ask', task_id=tid, task_stage='planning',
+        turn_references=resolve_turn_references(before, tid,
+            [{'type': 'reference', 'assetId': str(asset.id), 'nodeId': str(node)}], []))
+    work = tmp_path / 'work'
+    work.mkdir()
+    gateway = ToolGateway(business, run)
+    gateway.execution_directory = work
+    download = {'assetId': str(asset.id), 'revision': asset.revision, 'path': 'inspection.mp4'}
+    try:
+        observed = await gateway.call('read-sources', 'read_project', {})
+        assert observed.error is None
+        assert observed.value['turnReferences'] == [run.turn_references[0].observation()]
+        result = await gateway.call('inspect-source', 'asset_download', download)
+        assert result.error is None
+        assert (work / 'inspection.mp4').read_bytes() == original
+        blocked = await gateway.call('trim-before-confirmation', 'execute_command', {
+            'type': 'video.trim', 'payload': dict(sourceItemId=str(node), source=ref(asset).model_dump(mode='json'),
+                startSeconds=0, endSeconds=0.5, name='Trimmed clip.mp4'),
+        })
+        assert blocked.error is not None and blocked.value['code'] == 'plan_confirmation_required'
+        assert projects.snapshot(pid) == before
+    finally:
+        await gateway.close()
+
+    task = business.decisions.save_plan(pid, tid, UpdatePlanInput(
+        summary='Inspect the source', steps=[{'content': 'Download the source', 'kind': 'read'}],
+    ))['task']
+    turn = claim_execution(business.decisions, pid, tid, session)
+    gateway = ToolGateway(business, replace(run, turn_id=turn, task_stage='executing'))
+    gateway.execution_directory = work
+    call_id = f"cli:{step_operation_id(task, task['plan']['steps'][0])}"
+    try:
+        invalid = await gateway.call(call_id, 'asset_download', {**download, 'revision': 0})
+        assert invalid.error is not None and invalid.release_id
+        completed = await gateway.call(call_id, 'asset_download', {**download, 'path': 'confirmed.mp4'})
+        assert completed.error is None
+        assert (work / 'confirmed.mp4').read_bytes() == original
+        assert business.decisions.get_task(pid, tid)['plan']['steps'][0]['status'] == 'completed'
+        assert projects.snapshot(pid) == before
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
 async def test_gateway_rechecks_stage_for_queued_writes_and_planning_boundary(tmp_path, project, monkeypatch):
     projects, pid, session = project
     business = AgentTools(projects, None, ModelConfigs(tmp_path))

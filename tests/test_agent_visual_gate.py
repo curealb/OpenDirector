@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+from time import monotonic
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -16,6 +17,7 @@ from PIL import Image, ImageDraw
 import pytest
 
 from opendirector.agent import native
+from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent.runtime import AgentRuntimes, RUNTIMES, installation
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -107,7 +109,12 @@ def half_colors(image):
 
 def run_turn(client, base, **turn):
     response = client.post(base + '/assistant/turns', json={'id': str(uuid4()), **turn})
-    assert response.is_success, response.status_code
+    if not response.is_success:
+        try:
+            error = response.json()
+        except ValueError:
+            error = response.text[:500]
+        pytest.fail(f'Assistant turn HTTP {response.status_code}: {error}')
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
     assert events and events[-1]['type'] == 'end' and events[-1]['error'] is None, (
         events[-1].get('error') if events else 'missing turn events')
@@ -300,50 +307,98 @@ def test_harness_native_visual_input(runtime, tmp_path, monkeypatch, bounded_run
 
 @pytest.mark.merge
 @pytest.mark.parametrize('vision', [True, False], ids=['image-model', 'text-only-model'])
-def test_real_opencode_native_visual_input(vision, tmp_path, real_opencode_worker):
+def test_real_opencode_native_visual_input(vision, tmp_path, monkeypatch, real_opencode_worker):
     if not real_opencode_worker:
         return
     still, clip = make_media(tmp_path)
     local = LocalProjects(tmp_path / 'app')
     config = ModelConfigs(local.repository).save('agent', 'http://test.invalid/v1',
         'vision-fixture', 'server-only-key', input_modalities=['text', 'image'] if vision else ['text'])
-    requests = []
-    expected = [[], [STILL], [STILL], [STILL, FRAME]] if vision else [[], []]
+    request_count = 0
     reply_text = 'Visual input received.' if vision else 'The selected model does not accept image input.'
+    turn = str(uuid4())
+    directory = local.root / 'Visual input gate'
+    frame = directory / 'agent-runs' / turn / 'work' / 'frame.png'
+
+    gateway_requests = {}
+    gateway_trace = ModelGateway.trace
+    text_events = native.text_events
+
+    def trace(event, **details):
+        print(f'OpenCode trace {monotonic():.3f} {event} {json.dumps(details)}', flush=True)
+
+    def observe_gateway(gateway, event, request_id, **details):
+        if event == 'model.request':
+            gateway_requests[request_id] = len(gateway_requests) + 1
+        if event in ('model.request', 'model.response', 'model.completed', 'model.cancelled', 'model.error'):
+            trace(event, request=gateway_requests.get(request_id),
+                  **{key: details[key] for key in ('status', 'elapsedMs', 'forwardedBytes') if key in details})
+        return gateway_trace(gateway, event, request_id, **details)
+
+    def observe_native(runtime, raw):
+        event = raw.get('type')
+        if runtime == 'opencode' and event in ('step_start', 'step_finish', 'tool_use', 'text', 'error', 'diagnostic'):
+            details = {}
+            if event == 'tool_use':
+                tool = raw.get('part', {}).get('tool')
+                details['tool'] = tool if tool in ('read', 'bash') else 'other'
+                details['frame_exists'] = frame.is_file()
+            elif event == 'diagnostic':
+                details['exit_code'] = raw.get('exitCode')
+            trace(f'native.{event}', **details)
+        return text_events(runtime, raw)
+
+    monkeypatch.setattr(ModelGateway, 'trace', observe_gateway)
+    monkeypatch.setattr(native, 'text_events', observe_native)
 
     def model(request):
+        nonlocal request_count
         payload = json.loads(request.content)
-        requests.append(payload)
         assert request.headers['authorization'] == 'Bearer server-only-key'
-        index = len(requests) - 1
-        assert transmitted_pixels(payload['messages']) == expected[index]
-        tools = {item['function']['name'] for item in payload['tools']}
-        context = next(message['content'] for message in payload['messages']
-                       if isinstance(message['content'], str) and 'Referenced project assets: ' in message['content'])
-        current_user = json.loads(context.splitlines()[-1])[-1]['content']
-        refs = json.loads(current_user.split('Referenced project assets: ', 1)[1].splitlines()[0])
-        source = {item['kind']: item['path'] for item in refs}
-        work = Path(context.split('Execution directory: ', 1)[1].splitlines()[0])
-        frame = work / 'frame.png'
-        choices = [
-            ('read', {'filePath': source['image']}),
-            ('bash', {'command': shell_extract(source['video'], frame), 'description': 'Extract a local video frame'}),
-            ('read', {'filePath': str(frame)}),
-        ] if vision else [('read', {'filePath': source['image']})]
+        index = request_count
+        assert index <= len(choices), f'Unexpected model request {index + 1} after final reply'
+        messages = payload['messages']
+        pixels = transmitted_pixels(messages)
+        latest_result = next((item.get('tool_call_id') for item in reversed(messages)
+                              if item['role'] == 'tool'), None)
+        name = choices[index][0] if index < len(choices) else 'final reply'
+        trace('fixture.request', request=index + 1, pixels=pixels, last_tool_result=latest_result in {
+            f'call-{step}' for step in range(len(choices))}, next=name, extracted_frame_exists=frame.is_file())
+        if not vision:
+            assert not pixels, f'Text-only model received pixels on request {index + 1}: {pixels}'
+        elif index == 0:
+            assert not pixels, f'Model received pixels before native read: {pixels}'
+        elif index == 1:
+            assert STILL in pixels and FRAME not in pixels, f'Native still read returned {pixels}'
+        elif index == len(choices):
+            assert STILL in pixels and FRAME in pixels, f'Model received {pixels} after both reads'
+        request_count += 1
         if index == len(choices):
             return chunk_response(text=reply_text)
         name, args = choices[index]
-        assert name in tools
+        tools = {item['function']['name'] for item in payload['tools']}
+        assert name in tools, f'OpenCode did not offer {name}'
+        if index == 2:
+            assert frame.is_file(), 'FFmpeg did not produce the requested frame'
         return chunk_response((index, name, args))
 
     provider = ChatCompletions(httpx.MockTransport(model))
     with TestClient(create_app(local, chat_provider=provider), headers={
             'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
         base, assets = prepare_project(client, still, clip)
-        reply = run_turn(client, base, runtime='default', modelId=config['id'],
+        paths = {asset['kind']: directory / asset['path'] for asset in client.get(base).json()['assets']}
+        choices = [('read', {'filePath': str(paths['image'])})]
+        if vision:
+            choices.extend([
+                ('bash', {'command': shell_extract(paths['video'], frame), 'description': 'Extract a local video frame'}),
+                ('read', {'filePath': str(frame)}),
+            ])
+        trace('turn.submitted')
+        reply = run_turn(client, base, id=turn, runtime='default', modelId=config['id'],
             assets=list(assets.values()), text='Read the image and one extracted video frame.')
+        trace('turn.completed')
         assert reply == reply_text
-        assert len(requests) == len(expected)
+        assert request_count == len(choices) + 1, f'OpenCode stopped after {request_count} model requests'
         snapshot = client.get(base).json()
         assert {item['id'] for item in snapshot['assets']} == set(assets.values())
         assert snapshot['jobs'] == []

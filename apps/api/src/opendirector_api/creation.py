@@ -25,7 +25,7 @@ from opendirector.application.creation_history import CreationHistory
 from opendirector.application.creation_timeline_packages import CreationTimelinePackages
 from opendirector.application.creation_video_compatibility import CreationVideoCompatibility, VideoConversionTask
 from opendirector.domain.creation.timeline_packages import TimelinePackageImportRequest, TimelinePackageImportReceipt
-from opendirector.domain.creation.assets import Asset, UploadInfo
+from opendirector.domain.creation.assets import ASSET_REVISION_HEADER, Asset, UploadInfo
 from opendirector.domain.creation.base import MediaKind
 from opendirector.domain.creation.commands import Command, CommandReceipt, Query as CreationQuery
 from opendirector.domain.creation.project import ProjectSnapshot, ViewState
@@ -466,12 +466,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             'X-Content-Type-Options': 'nosniff'})
 
     @router.get('/projects/{project_id}/assets/{asset_id}/content')
-    def content(project_id: UUID, asset_id: UUID, range_header: str | None = Header(default=None, alias='Range'),
+    def content(project_id: UUID, asset_id: UUID, revision: int | None = Query(default=None, ge=1),
+                range_header: str | None = Header(default=None, alias='Range'),
                 if_none_match: str | None = Header(default=None, alias='If-None-Match')):
-        stream, asset = assets.open_media(project_id, asset_id)
+        stream, asset = assets.open_media(project_id, asset_id, revision=revision)
         size, etag = asset.metadata.size, '"' + asset.fingerprint + '"'
         headers = {'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, no-cache',
-                   'X-Content-Type-Options': 'nosniff',
+                   'X-Content-Type-Options': 'nosniff', ASSET_REVISION_HEADER: str(asset.revision),
                    'Content-Disposition': ('attachment' if asset.kind == 'file' else 'inline')
                        + "; filename*=utf-8''" + quote(asset.name, safe='')}
         if range_header is None and if_none_match == etag:

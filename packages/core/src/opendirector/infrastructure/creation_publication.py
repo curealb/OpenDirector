@@ -67,6 +67,13 @@ class CommitPublication:
             raise ProjectError('该 commandId 已用于不同输入，请使用新的命令标识。', 409, code='command_conflict')
         return record.receipt.model_copy(deep=True)
 
+    def discard_uncommitted_files(self, project_id, writes):
+        """Release trusted staging after a definite failure before publication."""
+        try:
+            cleanup_staging(project_id, writes, self.state_dir)
+        except (OSError, ProjectError):
+            pass
+
     def replay(self, command):
         """Resolve an already committed command before reading upload handles."""
         self._await_current_warm(command.projectId)
