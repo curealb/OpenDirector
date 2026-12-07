@@ -55,7 +55,9 @@ const KNOWN_LANES = new Set(["gate", "extended", ...FIXTURE_LANES, "production",
 // These scenarios exercise the welcome dialog itself.
 const welcomeExempt = new Set([
   "assistant_activity.mjs",
+  "assistant_wait_outcome.mjs",
   "bilingual_defaults.mjs",
+  "canvas_clipboard_order.mjs",
   "first_run.mjs",
   "model_editor_hosts.mjs",
 ]);

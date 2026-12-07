@@ -348,6 +348,8 @@ try {
   assert.equal(await options.count(), 3);
 
   const resize = panel.getByRole("separator", { name: "调整 AI 对话宽度" });
+  const dock = await page.locator(".cw-workspace").getAttribute("data-chat-dock");
+  const widen = dock === "right" ? -1 : 1;
   const bounds = await resize.boundingBox();
   const x = bounds.x + bounds.width / 2;
   const y = bounds.y + bounds.height / 2;
@@ -356,13 +358,13 @@ try {
   );
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + 240, y, { steps: 5 });
+  await page.mouse.move(x + widen * 240, y, { steps: 5 });
   await page.mouse.up();
   const wideRows = await rows();
   const wideBounds = await resize.boundingBox();
   await page.mouse.move(wideBounds.x + wideBounds.width / 2, y);
   await page.mouse.down();
-  await page.mouse.move(x - 170, y, { steps: 5 });
+  await page.mouse.move(x - widen * 170, y, { steps: 5 });
   await page.mouse.up();
   assert.ok(await rows() > wideRows, "Suggested reply buttons should wrap as the panel narrows");
   await resize.press("End");

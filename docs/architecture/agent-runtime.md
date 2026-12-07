@@ -21,7 +21,7 @@ Default 与 OpenCode CLI 分别配置。外部 CLI 不读取 OpenDirector 保存
 
 Pi 沿用用户自己的 `~/.pi` 认证与设置，因此命令行里不传模型凭证。它以 `--mode json --print` 在一次运行中输出 JSONL 事件，适配层读取 `session`、`message_update`、`message_end` 和 `agent_end`：增量只用于显示，完成的助手消息是正文依据，被重试的失败尝试不结束本轮，只有 `agent_end` 最后一条助手消息的错误才作为失败原因返回。pi 在 print/json 模式下不询问信任，启动时显式传 `--approve`；否则本工程的 `.agents/skills`、`AGENTS.md` 与 `.pi` 设置会被静默跳过。会话写入工程内的 `agent-runs/pi-sessions/native/`，续聊用 `--session-id` 复用同一执行目录，不写入用户全局会话列表。
 
-Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。`-p` 不读 stdin，而完整的对话回放会超过 Windows 命令行长度上限，所以提示以一条 `{"event":"user"}` 的 stream-json 消息写入 stdin。CLI 没有系统提示参数，新会话把运行说明放在第一条消息里，续聊时不再重复。适配层把 `agent_response` 步骤的 `text_delta` 作为显示增量，以 `result.response` 为正文依据，只补出流里没有显示的部分。`result.status` 不是 `SUCCESS` 时本轮失败；headless 模式下被拒绝的工具会让 CLI 返回 `SUCCESS` 但 `response` 为空，并附带 `denied_actions`，这种情况同样判为失败并列出被拒绝的动作。续聊用 `--conversation` 复用同一执行目录；原生会话固定写在 `~/.gemini/antigravity-cli/conversations/`，被截断的工具输出写在 `~/.gemini/antigravity-cli/brain/<会话>/`；CLI 不提供改到工程目录的参数，因此会出现在用户的 agy 会话列表和全局历史中。续接前检查该会话文件，缺失时保留执行目录并以完整历史重新开始。agy 还会加载用户全局的 Skill、插件与 MCP 配置，CLI 没有按次关闭的参数。
+Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。`-p` 不读 stdin，而完整的对话回放会超过 Windows 命令行长度上限，所以提示以一条 `{"event":"user"}` 的 stream-json 消息写入 stdin。CLI 没有系统提示参数，新会话把运行说明放在第一条消息里，续聊时不再重复。适配层把 `agent_response` 步骤的 `text_delta` 作为显示增量，以 `result.response` 为正文依据，只补出流里没有显示的部分。`result.status` 不是 `SUCCESS` 时本轮失败；headless 模式下被拒绝的工具会让 CLI 返回 `SUCCESS` 但 `response` 为空，并附带 `denied_actions`，这种情况同样判为失败并列出被拒绝的动作。续聊用 `--conversation` 复用同一执行目录；原生会话固定写在 `~/.gemini/antigravity-cli/conversations/`，被截断的工具输出写在 `~/.gemini/antigravity-cli/brain/<会话>/`；CLI 不提供改到工程目录的参数，因此会出现在用户的 agy 会话列表和全局历史中。续接前检查该会话文件，缺失时保留执行目录并以完整历史重新开始。agy 还会加载用户全局的 Skill、插件与 MCP 配置，CLI 没有按次关闭的参数。`agy models` 返回的均为自带推理档位后缀的具体模型 ID（含 `xhigh`）或不支持 `--effort` 的编排模型；对这类具体 ID 追加 `--effort` 会导致 `agy` 直接报错退出，因此适配层原样暴露模型列表并返回空 `efforts`，启动时不传 `--effort`。
 
 会话保存 runtime、模型和推理强度，浏览器偏好用于辅助恢复选择。适配层不指定固定迭代轮数，沿用 harness 的预算和停止机制。
 
@@ -43,7 +43,9 @@ Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。
 
 适配层为每轮创建 `agent-runs/<turn-id>/work/`，启动 harness 并注入本轮 CLI 执行入口。子进程 cwd、PWD 和 ACP 工作区始终指向本轮执行目录；会话身份单独持久化。原生工具以此目录为工作目录，通过继承的 PATH 查找 FFmpeg、ffprobe 等程序。
 
-业务入口使用 Typer CLI，通过 `opendirector --help` 和子命令的 `--help` 渐进发现操作。查询、编辑及生成命令调用共用业务服务。Agent 通过受令牌保护的本轮连接继承工程范围、编辑会话、执行目录和操作回执；CLI 子进程退出不终止已接受的后台任务。普通终端通过现有 HTTP API 连接服务，写入申请独立编辑会话并遵守工程锁，查询不申请租约。`--session` 可使用已有授权会话。`--operation-id` 提供稳定修改身份，同身份相同输入重放返回原回执，不同输入拒绝。
+业务入口使用 Typer CLI。Agent 每轮先运行一次 `opendirector capabilities`，取得全部业务命令及其必填字段，只有某个字段的结构不明确时才用 `opendirector COMMAND --help-field payload` 查看；系统提示和各 runtime 的本轮执行上下文共用同一句发现规则（`CLI_DISCOVERY`），不再提示逐个命令运行 `--help`。人在终端里仍可用 `opendirector --help` 和子命令的 `--help`。
+
+工具记录的 `status` 表示这次调用本身的结果：一次状态查询或等待窗口在 job 仍未结束时正常返回，也是 `complete`。`job.status` 和 `canvas.status` 另外记录 `waitOutcome`（`kind`、`settled`、`satisfied`、`waitSeconds`、`until` 以及各 job 状态计数或画布项状态），用来区分等待窗口超时未满足（`waitSeconds > 0` 且未满足 `all`/`any` 条件）与已满足条件或零时长查询但返回时仍有任务在运行的情况。执行记录的进度"已完成"按工具调用本身是否成功返回计数；等待窗口未满足的记录显示为"未结束"并附标"N 次等待未结束"，已满足条件（如 `until=any` 已有任务终态）或 `waitSeconds=0` 查询但仍有任务运行的记录显示为"仍有任务运行"并附标"N 次返回时仍有任务运行"；没有 `waitOutcome` 的旧记录照常显示。查询、编辑及生成命令调用共用业务服务。Agent 通过受令牌保护的本轮连接继承工程范围、编辑会话、执行目录和操作回执；CLI 子进程退出不终止已接受的后台任务。普通终端通过现有 HTTP API 连接服务，写入申请独立编辑会话并遵守工程锁，查询不申请租约。`--session` 可使用已有授权会话。`--operation-id` 提供稳定修改身份，同身份相同输入重放返回原回执，不同输入拒绝。
 
 接受轮次时，服务端校验画布的工程会话，并为本轮签发独立的工程写入租约。运行期间服务端负责续租，画布关闭或断线后仍可执行本轮已授权的写入。运行结束或停止后释放租约。工程路径、对象锁和预期版本仍由共享业务服务校验，重新打开画布后用户可以继续编辑。
 
@@ -66,6 +68,10 @@ Search citations keep their native markers in the original reply and trace. Comp
 Default 的模型网关在 `agent-runs/<turn-id>.model.jsonl` 记录实际转发的请求体，包括生效的系统消息、会话上下文、工具 Schema 与模型参数。请求 ID 关联上游 HTTP 状态、响应头等待耗时和传输错误。该文件仅供本地调试，创建权限为 `0600`，不记录 HTTP 鉴权头。回复片段、工具结果和 token 用量仍见原生轨迹。
 
 停止或流连接断开时，适配层终止进程组，Gateway 关闭新调用入口并等待已接受操作结束；API 保存部分回复并释放运行占用。业务操作以各自回执确认，远端生成任务仍通过任务取消命令处理。
+
+原生 CLI 的 stdout 不保证每行都是事件：它会在事件之间输出警告、横幅、纯文本错误或结构化日志。事件按各运行时自己的类型集合与必需字段识别，其余行按诊断记入本轮轨迹（截断到 2000 字符，并替换本轮任务令牌与 provider 密钥），本轮继续；失败信息里保留它的首行，按 200 字符截断；只有整轮没有任何可读事件才判为失败。失败的一轮在助手消息上同时保存解释文字和稳定的 `errorCode`：`agent_cli_login` 表示命令行凭据被拒绝，`agent_cli_exit` 表示进程退出并附带它自己的首行输出，`agent_cli_output_invalid` 表示只有不可读输出而没有事件。界面按当前显示语言重新渲染该代码，事后切换语言仍是同一句解释；原始输出留在轨迹与错误文本里供排查。
+
+English summary: a native CLI line is not guaranteed to be an event. Events are recognized by each runtime's own type set and required fields; other lines are kept as diagnostics in the turn's trace, truncated to 2000 characters with the turn token and provider key redacted, and the turn continues; only a turn whose output holds no readable event fails. A failed turn stores both an explanatory text and a stable `errorCode` (`agent_cli_login` for a rejected CLI credential, `agent_cli_exit` for a process that exited, carrying its own first output line, and `agent_cli_output_invalid` for unreadable output only), so reopening the project still explains the failure. The UI renders that code in the language currently shown, and the raw output stays in the trace.
 
 ## Agent 来源追溯
 

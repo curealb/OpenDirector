@@ -10,6 +10,7 @@ import {
   type ToolParameters,
 } from "../src/canvas/toolCatalog.ts";
 import { setActiveLocale } from "../src/i18n/messages.ts";
+import { translateTool, translateToolText } from "../src/canvas/toolText.ts";
 const source: ToolSource = {
   nodeId: "image-1",
   kind: "image",
@@ -351,6 +352,37 @@ test("video edit uses actual 4–30 second source metadata and rejects invented 
       confirmed,
     ).some((error) => error.includes("可用选项")),
   );
+  for (const resolution of ["480P", "720P"])
+    assert.deepEqual(
+      validateToolTask(
+        createCanvasToolTask("video-structure-reference", [video.nodeId], {
+          resolution,
+          prompt: "人物，狗",
+        }),
+        [video],
+        confirmed,
+      ),
+      [],
+    );
+  assert.ok(
+    validateToolTask(
+      createCanvasToolTask("video-structure-reference", [video.nodeId], {
+        resolution: "1080P",
+      }),
+      [video],
+      confirmed,
+    ).some((error) => error.includes("可用选项")),
+  );
+  const blockout = CANVAS_TOOLS.find((tool) => tool.id === "video-blockout")!;
+  assert.deepEqual(initialToolParameters(blockout), {});
+  assert.deepEqual(
+    validateToolTask(
+      createCanvasToolTask("video-blockout", [video.nodeId], {}),
+      [video],
+      confirmed,
+    ),
+    [],
+  );
   const noExtra = CANVAS_TOOLS.find(
     (tool) => tool.id === "video-subtitle-erasure",
   )!;
@@ -463,4 +495,17 @@ test("mask composite takes two video sources: the content, then its mask", () =>
     ).background !== undefined,
     true,
   );
+});
+
+test("every tool's title and description read in English in the English interface", () => {
+  const cjk = /[\u3400-\u9fff]/;
+  for (const tool of CANVAS_TOOLS) {
+    const shown = translateTool("en-US", tool);
+    assert.ok(!cjk.test(shown.title), `${tool.id} title: ${shown.title}`);
+    assert.ok(!cjk.test(shown.description), `${tool.id} description`);
+    assert.ok(!cjk.test(translateToolText("en-US", tool.title)), `${tool.id} result node title`);
+  }
+  const blockout = CANVAS_TOOLS.find((tool) => tool.id === "video-blockout")!;
+  assert.equal(translateToolText("en-US", blockout.title), "Video Blockout");
+  assert.equal(translateToolText("zh-CN", blockout.title), "视频脱模");
 });

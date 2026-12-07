@@ -15,6 +15,14 @@ test("tool progress messages are localized, including counters", () => {
   );
   assert.equal(toolTaskPhase("正在补帧到 60 fps"), "Interpolating to 60 fps");
   assert.equal(toolTaskPhase("正在识别并跟踪「猫、狗」"), 'Detecting and tracking "猫、狗"');
+  assert.equal(
+    toolTaskPhase("正在渲染结构参考"),
+    "Rendering the structure reference",
+  );
+  assert.equal(toolTaskPhase("正在跟踪人物"), "Tracking people");
+  assert.equal(toolTaskPhase("正在估计相机和场景"), "Estimating the camera and scene");
+  assert.equal(toolTaskPhase("正在重建三维人体"), "Reconstructing 3D bodies");
+  assert.equal(toolTaskPhase("正在渲染白模"), "Rendering the blockout");
   assert.equal(toolTaskPhase("provider custom text"), "provider custom text");
   assert.equal(toolTaskPhase(null), undefined);
   assert.equal(toolTaskPhase("正在生成人物三视图（1/1）"), "Generating Character three-view (1/1)");
@@ -37,6 +45,32 @@ test("tool task errors never leak persisted Chinese", () => {
     toolTaskError("工具执行出错，请检查素材和参数后重试。"),
     "The tool failed. Check the media and parameters and try again.",
   );
+  for (const [code, english, chinese] of [
+    [
+      "tool_structure_reference_duration",
+      /no longer than 30 seconds/,
+      /不超过 30 秒/,
+    ],
+    [
+      "tool_structure_reference_frames",
+      /at most 2048 frames/,
+      /最多处理 2048 帧/,
+    ],
+    [
+      "tool_structure_reference_misaligned",
+      /different number of frames than the video/,
+      /帧数与视频不一致/,
+    ],
+    ["tool_blockout_duration", /no longer than 30 seconds/, /不超过 30 秒/],
+    ["tool_blockout_frames", /at most 2048 frames/, /最多处理 2048 帧/],
+    ["tool_blockout_misaligned", /cannot be aligned/, /无法逐帧对齐/],
+    ["tool_blockout_people", /8,192 person-frames/, /8192 个人物帧/],
+  ] as const) {
+    assert.match(toolTaskError("后端文案已更新", undefined, { code })!, english);
+    setActiveLocale("zh-CN");
+    assert.match(toolTaskError("后端文案已更新", undefined, { code })!, chinese);
+    setActiveLocale("en-US");
+  }
   assert.equal(
     toolTaskError("unexpected provider exception"),
     "unexpected provider exception",

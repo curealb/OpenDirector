@@ -9,6 +9,17 @@ import subprocess
 
 ROOT_DOCUMENTS = {'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md', 'CHANGELOG.md'}
 DOCUMENT_SUFFIXES = {'.md', '.png', '.jpg', '.jpeg', '.gif', '.webp'}
+DESKTOP_INPUT_DIRS = (
+    'apps/', 'packages/', 'src/', 'public/', 'scripts/', '.github/actions/',
+    'tests/fixtures/timeline-text/',
+)
+DESKTOP_INPUT_FILES = {
+    '.github/workflows/ci.yml', '.github/workflows/release-checks.yml',
+    '.github/workflows/desktop-release.yml', '.github/workflows/desktop-installers.yml',
+    '.nvmrc', '.npmrc', 'MANIFEST.in', 'build_backend.py', 'index.html',
+    'package.json', 'package-lock.json', 'pyproject.toml', 'requirements.txt',
+    'setup.py', 'vite.config.ts', 'tsconfig.json',
+}
 REASONS = {
     'docs_only': 'Documentation only; heavy checks skipped / 纯文档，跳过重检查',
     'non_documentation': 'Code, configuration or other inputs changed / 代码、配置或其他输入有变更',
@@ -57,8 +68,9 @@ def changed_paths(event, base, *, head=None, repository=None):
 
 
 def select(event, base, *, head=None, repository=None):
-    result = {'run-heavy': 'true', 'scope-reason': 'event_requires_full', 'changed-files': '0'}
-    if event not in {'pull_request', 'merge_group'}:
+    result = {'run-heavy': 'true', 'run-desktop': 'true',
+              'scope-reason': 'event_requires_full', 'changed-files': '0'}
+    if event not in {'pull_request', 'merge_group', 'push'}:
         return result
     result['scope-reason'] = 'comparison_unavailable'
     paths = changed_paths(event, base, head=head, repository=repository)
@@ -67,10 +79,13 @@ def select(event, base, *, head=None, repository=None):
     result['changed-files'] = str(len(paths))
     if not paths:
         result['scope-reason'] = 'empty_diff'
-    elif all(documentation(path) for path in paths):
-        result.update({'run-heavy': 'false', 'scope-reason': 'docs_only'})
     else:
-        result['scope-reason'] = 'non_documentation'
+        if not any(path.startswith(DESKTOP_INPUT_DIRS) or path in DESKTOP_INPUT_FILES for path in paths):
+            result['run-desktop'] = 'false'
+        if event != 'push' and all(documentation(path) for path in paths):
+            result.update({'run-heavy': 'false', 'scope-reason': 'docs_only'})
+        else:
+            result['scope-reason'] = 'event_requires_full' if event == 'push' else 'non_documentation'
     return result
 
 

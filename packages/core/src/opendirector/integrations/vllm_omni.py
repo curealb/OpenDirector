@@ -18,7 +18,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.reference_inputs import generation_references
-from opendirector.integrations.volcengine import bounded, endpoint
+from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, bounded, endpoint, retry_poll
 from opendirector.media.probe import require_ffprobe
 
 FPS = 24
@@ -108,8 +108,9 @@ async def continuation_rejection(response, stage, secrets):
 
 
 class VllmOmniGeneration:
-    def __init__(self, store, transport=None, poll_interval=3):
+    def __init__(self, store, transport=None, poll_interval=3, retry_delays=DEFAULT_POLL_RETRY_DELAYS):
         self.store, self.transport, self.poll_interval = store, transport, poll_interval
+        self.retry_delays = retry_delays
 
     def validate(self, kind, config):
         if kind != 'video':
@@ -163,9 +164,11 @@ class VllmOmniGeneration:
                     await submitted(external_id)
                 stage = 'poll'
                 url = base + '/' + quote(external_id, safe='')
-                while True:
+                async def read_status():
                     async with client.stream('GET', url, headers=headers) as response:
-                        value = json.loads(await bounded(response, stage=stage, secrets=secrets))
+                        return json.loads(await bounded(response, stage=stage, secrets=secrets)), response.status_code
+                while True:
+                    value, status_code = await retry_poll(read_status, self.retry_delays)
                     status = value.get('status')
                     if status == 'completed':
                         stage = 'download'
@@ -175,7 +178,7 @@ class VllmOmniGeneration:
                     if status in {'failed', 'cancelled', 'expired'}:
                         if status == 'failed' and _missing_latents(value):
                             raise _continuation_failure(stage)
-                        raise provider_failure(value, stage=stage, http_status=response.status_code, secrets=secrets)
+                        raise provider_failure(value, stage=stage, http_status=status_code, secrets=secrets)
                     if status not in {'queued', 'in_progress'}:
                         raise protocol_failure(stage)
                     await asyncio.sleep(self.poll_interval)

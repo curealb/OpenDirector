@@ -45,6 +45,38 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "生成服务连接超时或中断。": "errors.generationFailure.temporary",
   "生成服务返回了无法识别或不完整的结果。":
     "errors.generationFailure.protocol",
+  "字幕文件需使用 UTF-8 编码。":
+    "errors.generationFailure.audioSubtitleEncoding",
+  "字幕文件需为有效的 SRT，每条字幕需包含“开始 --> 结束”时间行。":
+    "errors.generationFailure.audioSubtitleFormat",
+  "字幕条目的开始时间必须按顺序递增。":
+    "errors.generationFailure.audioSubtitleOrder",
+  "字幕条目的结束时间不能早于开始时间。":
+    "errors.generationFailure.audioSubtitleRange",
+  "字幕时间轴超出视频时长，请改用与该视频对应的 SRT。":
+    "errors.generationFailure.audioSubtitleRange",
+  "字幕文件只在翻配视频时使用。":
+    "errors.generationFailure.audioSubtitleScope",
+  "字幕文件需要可拉取的地址，请先配置对象存储后再提交翻配。":
+    "errors.generationFailure.audioSubtitleTransport",
+  "该任务需要先配置对象存储，方舟只能拉取可访问的地址。":
+    "errors.generationFailure.audioStorageRequired",
+  "素材上传失败，请检查对象存储配置后重试。":
+    "errors.generationFailure.audioStorageUpload",
+  "字幕上传失败，请检查对象存储配置后重试。":
+    "errors.generationFailure.audioStorageUpload",
+  "视频上传失败，请检查对象存储配置后重试。":
+    "errors.generationFailure.audioStorageUpload",
+  "翻配需要引用一段视频。":
+    "errors.generationFailure.audioDubbingSource",
+  "音色选择只用于文生音频或参考生音频；翻配沿用原片音色，分轨不选择音色。":
+    "errors.generationFailure.audioVoiceScope",
+  "可播放配音成片需要引用一段视频，并选择文生音频或参考生音频。":
+    "errors.generationFailure.audioOutputVideoScope",
+  "可播放配音成片需要引用一段视频。":
+    "errors.generationFailure.audioOutputVideoScope",
+  "分轨只接收一段音频，不支持视频。":
+    "errors.generationFailure.audioSeparationVideo",
 };
 
 const BY_CATEGORY: Record<string, MessageKey> = {

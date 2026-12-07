@@ -271,6 +271,41 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(('name', 'action', 'allowed'), [
+    ('motion_skills', None, True),
+    ('motion_inspect', None, True),
+    *[(name, action, action == 'get')
+      for name in ('compression_task', 'structure_reference_task', 'blockout_task')
+      for action in ('get', 'cancel', 'publish')],
+    ('video_compress', None, False),
+    ('video_structure_reference', None, False),
+    ('video_blockout', None, False),
+    ('motion_render', None, False),
+])
+async def test_planning_admits_motion_and_task_inspection_only(tmp_path, name, action, allowed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    execute = AsyncMock(return_value={'status': 'observed'})
+    business = SimpleNamespace(execute=execute)
+    run = RunContext(runtime='codex', project_id=uuid4(), turn_id=uuid4(), session='test', directory=tmp_path,
+        config=None, messages=[], selected_skills=[], mode='ask', task_stage='planning')
+    arguments = ({'taskId': str(uuid4()), 'action': action} if action is not None
+                 else {'editorId': str(uuid4())} if name == 'motion_inspect' else {})
+    gateway = ToolGateway(business, run)
+    try:
+        result = await gateway.call('inspect-or-write', name, arguments)
+        if allowed:
+            assert result.error is None
+            execute.assert_awaited_once()
+        else:
+            assert result.value['code'] == 'plan_confirmation_required'
+            execute.assert_not_awaited()
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
 @pytest.mark.requires_ffmpeg
 async def test_planning_downloads_originals_but_gates_video_trim(tmp_path, project):
     import subprocess
@@ -947,7 +982,7 @@ async def test_pre_write_validation_failure_retries_only_original_input(draft_pl
         conflict = await gateway.call(call, 'execute_command', {
             **arguments, 'payload': {'spec': {**arguments['payload']['spec'], 'prompt': 'changed'}},
         })
-        assert conflict.error == '工具调用标识被用于不同输入。'
+        assert conflict.error and conflict.value['code'] == 'command_conflict'
         accepted = await gateway.call(call, 'execute_command', arguments)
         assert accepted.error is None and accepted.value['status'] == 'applied'
         assert len(projects.snapshot(pid).generationSpecs) == 1

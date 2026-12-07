@@ -3,6 +3,7 @@ import { canSourceReference } from "./connectionPolicy.ts";
 import { assetDisplayName } from "./assetNames.ts";
 import { tNow } from "../i18n/messages.ts";
 import type { MessageKey } from "../i18n/types.ts";
+import { parseAssetSource } from "../backend/assetSource.ts";
 
 export const REFERENCE_CATEGORIES = [
   { id: "all", label: "errors.stats.all" },
@@ -20,6 +21,7 @@ export interface MentionOption {
   title: string;
   detail: string;
   thumbnail?: string;
+  videoPreview?: string;
   disabledReason?: string | null;
 }
 export interface MentionRange {
@@ -83,7 +85,9 @@ export function nodeMentionOptions(
   return nodes.flatMap((node) => {
     const category = REFERENCE_CATEGORIES.find((item) => item.id === node.type);
     if (!category || !canSourceReference(node)) return [];
-    const image = node.type === "subject" ? node.data.subject?.main : undefined;
+    const main = node.type === "subject" ? node.data.subject?.main : undefined;
+    const video =
+      node.type === "video" ? node.data.src : main?.kind === "video" ? main.src : undefined;
     return [
       {
         id: node.id,
@@ -93,9 +97,10 @@ export function nodeMentionOptions(
         thumbnail:
           node.type === "image"
             ? node.data.src
-            : image?.kind === "image"
-              ? image.src
+            : main?.kind === "image"
+              ? main.src
               : undefined,
+        videoPreview: parseAssetSource(video) ? video : undefined,
         disabledReason: issue(node),
       },
     ];

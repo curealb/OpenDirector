@@ -96,8 +96,8 @@ export class Host {
 }
 
 export function ownedURL(value) {
-  const url = new URL(value);
-  return url.protocol === 'opendirector:' && url.hostname === 'app' && !url.port && !url.username && !url.password;
+  const url = URL.parse(value);
+  return url?.protocol === 'opendirector:' && url.hostname === 'app' && !url.port && !url.username && !url.password;
 }
 
 export async function proxyRequest(request, host, fetcher) {

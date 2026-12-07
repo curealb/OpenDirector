@@ -83,7 +83,7 @@ const names = {
 };
 const expected = {
   image: ["text", "image", "video", "audio", "timeline", "subject"],
-  video: ["text", "video", "timeline", "subject"],
+  video: ["text", "video", "audio", "timeline", "subject"],
   audio: ["text", "video", "audio", "timeline"],
   "subject-video": ["video"],
   "subject-image": ["image", "video", "audio"],
@@ -321,6 +321,7 @@ try {
           path: `.opendirector/node-ports-${theme}-active.png`,
         });
         const bounds = await port.boundingBox();
+        await page.locator("#canvas-assistant [contenteditable=true]").focus();
         await page.mouse.move(
           bounds.x + bounds.width / 2,
           bounds.y + bounds.height / 2,
@@ -413,13 +414,25 @@ try {
       assert.equal(await page.locator(".react-flow__edge").count(), 1);
     }
     if (!accepted) await page.locator(".cw-toast").waitFor();
-    await page.waitForTimeout(900);
-    const response = await page.request.get(
-      base + "/api/" + ("creation/projects/" + f.id),
-      { headers: { "X-OpenDirector-Request": "1" } },
-    );
-    assert.equal(response.status(), 200);
-    const saved = await response.json();
+    let saved;
+    const deadline = Date.now() + 15000;
+    do {
+      const response = await page.request.get(
+        base + "/api/" + ("creation/projects/" + f.id),
+        { headers: { "X-OpenDirector-Request": "1" } },
+      );
+      assert.equal(response.status(), 200);
+      saved = await response.json();
+      const targetItem = saved.canvasItems.find((item) => item.id === f.target);
+      const editor = saved.editorDocuments.find(
+        (item) => item.id === targetItem.binding.objectRef?.id,
+      );
+      const persisted = ["subject", "timeline"].includes(targetKind)
+        ? editor?.inputConnections.length === count
+        : saved.references.length === count;
+      if (!accepted || persisted) break;
+      await page.waitForTimeout(80);
+    } while (Date.now() < deadline);
     {
       const doc = saved.editorDocuments.find(
         (d) =>
@@ -466,9 +479,12 @@ try {
       );
       await page.reload();
       await page.getByText("已保存到本机", { exact: true }).waitFor();
-      await source.locator(".cw-node-placeholder").waitFor();
+      await source.getByText("素材加载失败", { exact: true }).waitFor();
       await source.hover();
-      await page.waitForTimeout(100);
+      await page.waitForFunction((sourceId) =>
+        document.querySelectorAll(
+          `.cw-node-reference-port[data-reference-source="${sourceId}"]`,
+        ).length === 0, f.source);
       assert.equal(
         await page
           .locator(

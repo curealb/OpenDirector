@@ -6,6 +6,7 @@ from opendirector.domain.projects import ProjectError
 
 from .canvas import GroupCanvasItem, MediaCanvasItem, role_after
 from .commands import Command, ContractIssue, IssueCode
+from .contract_messages import contract_text
 from .project import ProjectSnapshot
 
 
@@ -36,12 +37,16 @@ def validate_command(command: Command, project: ProjectSnapshot):
         ('editor_document', project.editorDocuments), ('job', project.jobs), ('result', project.results)]:
         index.update({(kind, obj.id): obj for obj in collection})
     expected = {(version.objectType, version.id): version.revision for version in command.expectedVersions}
+    missing = [key for key in command.required_versions() if key not in expected]
+    if missing:
+        raise ContractError('version_required', command.missing_versions_message(expected), missing[0][1])
     for key, version in expected.items():
         obj = index.get(key)
         if obj is None:
             raise ContractError('missing_object', 'Expected object does not exist', key[1])
         if obj.revision != version:
-            raise ContractError('revision_conflict', 'Object changed; reread before modifying', key[1])
+            raise ContractError('revision_conflict', contract_text(
+                'revision_conflict', current=obj.revision, expected=version), key[1])
     payload = command.payload
     def get(kind, object_id):
         obj = index.get((kind, object_id))
@@ -54,8 +59,6 @@ def validate_command(command: Command, project: ProjectSnapshot):
             item = get('canvas_item', item_id)
             if not isinstance(item, MediaCanvasItem):
                 raise ContractError('role_restricted', 'Editor nodes do not accept media generation/material writes', item_id)
-            if ('canvas_item', item_id) not in expected:
-                raise ContractError('revision_conflict', 'Node operation requires its current version', item_id)
             try:
                 if command.type == 'canvas.materialize' and item.kind == 'text' and item.binding.role == 'generation' and payload.discardGenerationDraft:
                     pass

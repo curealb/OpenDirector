@@ -136,7 +136,7 @@ async function checkTextNode(resizeZoom) {
     panStart.y + canvas.y + 140 - fitBox.y, { steps: 8 });
   await page.mouse.up({ button: "middle" });
   const beforeFit = await page.locator(".react-flow__viewport").evaluate((element) => element.style.transform);
-  await node.click({ position: { x: 30, y: 40 } });
+  await node.click({ position: { x: Math.floor(fitBox.width * 0.75), y: 40 } });
   await page.waitForFunction((transform) => document.querySelector(".react-flow__viewport").style.transform !== transform, beforeFit);
 
   for (const interruption of ["Escape", "pointercancel"]) {

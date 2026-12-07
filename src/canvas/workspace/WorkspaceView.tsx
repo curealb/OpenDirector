@@ -66,7 +66,7 @@ import { CreationAssetList } from "../CreationAssetList.tsx";
 import { CANVAS_CREATION_TOOLS } from "../creationTools";
 import { EditorModal } from "../EditorModal";
 import { GenerationHistoryPanel } from "../GenerationHistoryPanel";
-import { arrangeNodes } from "../geometry";
+import { absolutePosition, arrangeNodes } from "../geometry";
 
 import { ImageActionEditor, isImageActionTool } from "../ImageActionEditor";
 import { ImageEditor } from "../ImageEditor";
@@ -113,6 +113,7 @@ import { imagePresetsFromFields } from "../promptSkill.ts";
 
 import { translateToolText } from "../toolText.ts";
 import { ToolEditor } from "../ToolEditor";
+import { MotionEditor } from "../motion/MotionEditor";
 import { TooltipButton } from "../TooltipButton";
 
 import { VideoActionEditor } from "../VideoActionEditor";
@@ -164,12 +165,13 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     center,
     change,
     changeTool,
-    clipboard,
     closeAction,
     closeEditor,
     command,
     commitCanvasCommand,
     commitEditorData,
+    commitNodeMotion,
+    publishNodeMotionResult,
     composerElement,
     composerExpanded,
     composerIncoming,
@@ -182,6 +184,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     contextItems,
     copy,
     cut,
+    duplicate,
     deleteProject,
     dismiss,
     doc,
@@ -529,7 +532,6 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   }, [doc.id, doc.nodes]);
 
   const desktop = !!window.opendirectorDesktop;
-  const showDesktopNavigation = desktop && workspaceMode === "canvas";
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => {
     try { return desktop && localStorage.getItem("opendirector.desktop.sidebar.v1") === "open"; }
     catch { return false; }
@@ -636,7 +638,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       ref={root}
       data-testid="canvas-workspace"
       data-edit-mode={readOnly ? "preview" : "edit"}
-      data-desktop-sidebar={showDesktopNavigation && desktopSidebarOpen ? "open" : "closed"}
+      data-desktop-sidebar={desktop && desktopSidebarOpen ? "open" : "closed"}
       data-edge-motion={pageVisible && canvasVisible}
       data-assistant-open={assistantVisible}
       data-chat-dock={workspaceMode === "canvas" && !assistantLayout.mobile ? assistantLayout.side : undefined}
@@ -822,7 +824,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             {editSession.error && <span role="alert">{editSession.error}</span>}
           </> : <span className="cw-save-status" title={saveStatusText}>
             <i className={saveStatus.state === "saved" ? "saved" : ""} />
-            {showDesktopNavigation && desktopSidebarOpen ? saveStatusText : switchingStatus || saveStatusText}
+            {desktop && desktopSidebarOpen ? saveStatusText : switchingStatus || saveStatusText}
           </span>}
           {saveStatus.state === "failed" && (
             <div className="cw-save-conflict-actions">
@@ -935,7 +937,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           {!editing && modeSwitch}
         </div>
       </header>
-      {showDesktopNavigation && <DesktopSidebar open={desktopSidebarOpen} currentId={doc.id}
+      {desktop && <DesktopSidebar open={desktopSidebarOpen} currentId={doc.id}
         switchingStatus={switchingStatus}
         disabled={!ready || switching || projectRenaming}
         onToggle={() => setDesktopSidebarOpen(value => !value)}
@@ -1061,6 +1063,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
               }
               if (node.type === "text" && !lockedIds.has(node.id)) {
                 setTextEditingId(node.id);
+                return;
+              }
+              if (node.type === "motion" && !lockedIds.has(node.id)) {
+                void openEditor(node);
                 return;
               }
               focusSelection(node.id);
@@ -1302,10 +1308,36 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           key={`${doc.id}:${versionHistory.itemId}`}
           projectId={doc.id}
           itemId={versionHistory.itemId}
+          kind={doc.nodes.find((node) => node.id === versionHistory.itemId)?.data.kind}
           readOnly={readOnly}
           anchor={versionHistory.anchor}
           preparation={versionHistory.preparation}
           onClose={() => setVersionHistory(null)}
+          exportPosition={() => {
+            const nodes = historyRef.current.present.nodes;
+            const source = nodes.find((node) => node.id === versionHistory.itemId);
+            if (!source) return center();
+            const position = absolutePosition(source, nodes);
+            let x = position.x + source.width + 40;
+            const siblings = nodes.filter((node) => !node.parentId &&
+              node.position.y < position.y + source.height + 24 &&
+              node.position.y + node.height + 24 > position.y)
+              .sort((a, b) => a.position.x - b.position.x);
+            for (const sibling of siblings) {
+              if (sibling.position.x < x + source.width + 24 &&
+                  sibling.position.x + sibling.width + 24 > x)
+                x = sibling.position.x + sibling.width + 40;
+            }
+            return { x, y: position.y };
+          }}
+          onExported={(id) => {
+            setVersionHistory(null);
+            setSelected([id]);
+            requestAnimationFrame(() => void flow.fitView({
+              nodes: [{ id }], padding: 0.7, maxZoom: 1, duration: 200,
+            }));
+            notify(t("canvasNodes.version.exported"));
+          }}
           onApplied={(referencesChanged) => {
             setVersionHistory(null);
             notify(
@@ -1316,34 +1348,29 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           }}
         />
       )}
-      <CanvasToolRail
-        menuOpen={Boolean(menu?.trigger)}
-        libraryOpen={libraryOpen}
-        onToggleMenu={(trigger) => {
-          if (menu?.trigger === trigger) {
-            setMenu(null);
-            return;
-          }
-          const { right, top } = trigger.getBoundingClientRect();
-          setMenu({ mode: "create", trigger, x: right, y: top, world: center() });
-        }}
-        onAssets={() => setLibraryOpen(true)}
-        onUpload={() => openFilePicker()}
-      />
-      {!doc.nodes.length && ready && (
-        <div className="cw-empty">
-          <h1>{t("canvas.workspace.empty.title")}</h1>
-          <p>{t("canvas.workspace.empty.hint")}</p>
-          <button
-            type="button"
-            disabled={readOnly || exampleLoading}
-            onClick={() => void openExamplePicker()}
-          >
-            {t("canvas.workspace.empty.browseExamples")}
-            <CanvasIcon name="chevronRight" size={14} />
-          </button>
-        </div>
-      )}
+      <div className="cw-canvas-tools">
+        <CanvasToolRail
+          readOnly={readOnly}
+          libraryOpen={libraryOpen}
+          onCreate={(kind) => addNode(kind)}
+          onAssets={() => setLibraryOpen(true)}
+          onUpload={() => openFilePicker()}
+        />
+        {!doc.nodes.length && ready && (
+          <div className="cw-empty">
+            <h1>{t("canvas.workspace.empty.title")}</h1>
+            <p>{t("canvas.workspace.empty.hint")}</p>
+            <button
+              type="button"
+              disabled={readOnly || exampleLoading}
+              onClick={() => void openExamplePicker()}
+            >
+              {t("canvas.workspace.empty.browseExamples")}
+              <CanvasIcon name="chevronRight" size={14} />
+            </button>
+          </div>
+        )}
+      </div>
       {!ready && <div className="cw-loading canvas-loading-message"><span className="canvas-loading-spinner" aria-hidden="true" />{t("canvas.workspace.loading.opening")}</div>}
 
       <div className="cw-bottom-left">
@@ -1579,7 +1606,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             name="copy"
             disabled={readOnly}
             label={t("canvas.workspace.selection.duplicate")}
-            onClick={() => paste(true)}
+            onClick={() => duplicate()}
           />
           <IconButton disabled={readOnly} name="trash" label={t("canvas.workspace.selection.deleteSelected")} onClick={removeSelected} />
         </SelectionBarAnchor>
@@ -1722,7 +1749,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 ? () => setTextWindowId(single.id)
                 : undefined
             }
-            onDuplicate={() => { if (!readOnly) paste(true); }}
+            onDuplicate={() => { if (!readOnly) duplicate(); }}
           />
         </div>
       )}
@@ -1862,6 +1889,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 key={activeAction.token}
                 node={actionNode}
                 tool={activeAction.tool}
+                fields={toolCatalog.capabilities[activeAction.tool]?.fields}
                 nodes={doc.nodes}
                 draft={actionNode.data.taskDraft}
                 mediaContainer={actionMedia}
@@ -1911,7 +1939,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           blocked={timelineOutput.busy && timelineOutput.state?.itemId !== single.id || !!(timelineOutput.blockedItemId && timelineOutput.blockedItemId !== single.id)}
           onRun={() => void timelineOutput.run(single, () => persist(doc, false))} />
       )}
-      {hasComposer && composerNode && composerNode.type !== "timeline" && (
+      {hasComposer && composerNode && composerNode.type !== "timeline" && composerNode.type !== "motion" && (
         <>
           {composerExpanded && (
             <div
@@ -2060,6 +2088,14 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 imagePresets={imagePresetsFromFields(
                   toolCatalog.capabilities["image-presets"]?.fields,
                 )}
+                projectAssets={creationClient(doc.id).snapshot.assets.map(
+                  (asset) => ({
+                    id: asset.id,
+                    name: asset.name,
+                    kind: asset.kind,
+                    mimeType: asset.metadata.mimeType,
+                  }),
+                )}
                 pinnedPrecheck={pinnedPrecheckNodes({
                   node: composerNode,
                   incoming: composerIncoming,
@@ -2150,8 +2186,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           x={menu.x}
           y={menu.y}
           mode={menu.mode ?? "context"}
-          anchor={menu.trigger}
-          canPaste={Boolean(clipboard.current?.nodes.length)}
+          canPaste={!readOnly}
           canUndo={businessHistory.undo && !historyReplaying}
           canRedo={businessHistory.redo && !historyReplaying}
           onCreate={(kind) => addNode(kind, menu.world)}
@@ -2162,7 +2197,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           }}
           onUpload={() => openFilePicker()}
           onImportUrl={readOnly ? undefined : () => setLinkImportPoint(menu.world)}
-          onPaste={() => paste()}
+          onPaste={() => void paste(menu.world)}
           onUndo={() => replayHistory()}
           onRedo={() => replayHistory(true)}
           onOrganizeRuns={hasManagedRuns ? () => void applyRunLayout({ kind: "organize" }) : undefined}
@@ -2192,8 +2227,8 @@ export function WorkspaceView({ rt, editingState, editSession }: {
               </button>
               {menuButton(t("canvas.workspace.menu.copy"), "copy", copy, "⌘ C")}
               {menuButton(t("canvas.workspace.menu.cut"), "copy", cut, "⌘ X")}
-              {menuButton(t("canvas.workspace.menu.paste"), "copy", () => paste(), "⌘ V")}
-              {menuButton(t("canvas.workspace.selection.duplicate"), "copy", () => paste(true), "⌘ D")}
+              {menuButton(t("canvas.workspace.menu.paste"), "copy", () => void paste(menu.world), "⌘ V")}
+              {menuButton(t("canvas.workspace.selection.duplicate"), "copy", () => duplicate(), "⌘ D")}
               <hr />
               {menuButton(t("canvas.workspace.selection.group"), "group", group, "⌘ G")}
               {selected.length > 1 && menuButton(t("canvas.workspace.kind.stack"), "stack", stack)}
@@ -2250,7 +2285,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 single.data.src &&
                 menuButton(t("canvas.workspace.menu.editImage"), "crop", () => openEditor(single))}
               {single &&
-                ["timeline", "stack", "tool", "external"].includes(
+                ["timeline", "stack", "tool", "external", "motion"].includes(
                   single.type,
                 ) &&
                 menuButton(t("canvas.workspace.menu.openEditor"), single.type, () => openEditor(single))}
@@ -2682,6 +2717,15 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         </button>
       )}
 
+      {assistantLayout.dockPreview && (
+        <div className="cw-assistant-dock-preview" data-dock-preview={assistantLayout.dockPreview}
+          style={{
+            top: assistantLayout.surface.top + 14,
+            left: assistantLayout.dockPreview === "left" ? assistantLayout.surface.left + 14 : undefined,
+          }}>
+          <span>{t(assistantLayout.dockPreview === "left" ? "assistant.panel.releaseDockLeft" : "assistant.panel.releaseDockRight")}</span>
+        </div>
+      )}
       {ready && !welcomeOpen && (
         <AssistantPanel
           key={doc.id}
@@ -2993,6 +3037,52 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           onClose={closeEditor}
         />
       )}
+      {editing && editorMode === "default" && editing.type === "motion" && (() => {
+        const motionProjectId = doc.id;
+        const motionNodeId = editing.id;
+        return (
+        <MotionEditor
+          key={`${motionProjectId}:${motionNodeId}`}
+          node={editing}
+          projectId={motionProjectId}
+          liveTextOverrides={Object.fromEntries(
+            doc.edges
+              .filter(
+                (edge) =>
+                  edge.target === editing.id &&
+                  edge.intent === "assembly_input" &&
+                  edge.assemblySlotId,
+              )
+              .map((edge) => {
+                const srcNode = doc.nodes.find((n) => n.id === edge.source);
+                return srcNode?.type === "text" && srcNode.data.text !== undefined
+                  ? [
+                      edge.assemblySlotId!,
+                      { title: srcNode.data.title, content: srcNode.data.text },
+                    ]
+                  : null;
+              })
+              .filter(
+                (entry): entry is [string, { title: string; content: string }] =>
+                  entry !== null,
+              ),
+          )}
+          onApply={(motion, opts) =>
+            commitNodeMotion(motionProjectId, motionNodeId, motion, opts)
+          }
+          onPrepareRender={async (motion) => {
+            if ((await commitNodeMotion(motionProjectId, motionNodeId, motion, { silent: true })) === false)
+              throw new Error(t("motion.editor.saveFailed"));
+            return async (result) =>
+              publishNodeMotionResult(
+                { documentId: motionProjectId, nodeId: motionNodeId, kind: "motion" },
+                result,
+              );
+          }}
+          onClose={closeEditor}
+        />
+        );
+      })()}
       {editing && editorMode === "default" && editing.type === "external" && (
         <Suspense
           fallback={

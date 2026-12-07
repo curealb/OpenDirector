@@ -1,4 +1,12 @@
 export const tools = {
+  "tools.compression.title": "Compress Video",
+  "tools.compression.preset": "Compression preset",
+  "tools.compression.hint": "Compress to MP4 (H.264 + AAC) in the background, preserving duration, aspect ratio and frame rate without upscaling. Save a new result and keep the original; retain the first audio track. Size depends on content; already compressed videos may not become smaller.",
+  "tools.compression.start": "Start compression",
+  "errors.tools.phase.compressVideo": "Compressing video",
+  "errors.tools.error.compressionPreset": "Choose a valid compression preset.",
+  "errors.tools.error.compressionSource": "Select one video to compress.",
+
   "tools.nodeTask.presetNote":
     "The result connects to this node.",
   "tools.nodeTask.panelAria": "{title} panel",
@@ -226,6 +234,9 @@ export const tools = {
   "tools.videoEditor.prompt.mattingLabel": "Subjects to matte",
   "tools.videoEditor.prompt.mattingPlaceholder":
     "People are matted by default; list several subjects separated by commas, e.g. person, dog",
+  "tools.videoEditor.prompt.structureReferenceLabel": "Colored subjects",
+  "tools.videoEditor.prompt.structureReferencePlaceholder":
+    "People are colored by default; list several subjects separated by commas, e.g. person, dog",
   "tools.videoEditor.prompt.soundLabel": "Sound description",
   "tools.videoEditor.prompt.soundPlaceholder":
     "e.g. rain, footsteps, or voices in the scene…",
@@ -270,6 +281,14 @@ export const tools = {
     "The box covers the lower subtitle band by default; drag it to the actual subtitle position. Sound is unchanged.",
   "tools.videoEditor.upscale.resolution": "Output resolution",
   "tools.videoEditor.depth.resolution": "Output resolution",
+  "tools.videoEditor.structureReference.resolution": "Output resolution",
+  "tools.videoEditor.structureReference.hint":
+    "Outputs a silent structure reference video aligned frame by frame with the source: the scene as gray relief and each tracked subject in one fixed color, with none of the source's appearance. Use it as a reference video to regenerate the clip with the source's motion, pacing and camera.",
+  "tools.blockout.title": "Video Blockout",
+  "tools.blockout.description":
+    "Rebuilds the source's camera, scene structure and people's motion as a 3D blockout: the scene as gray geometry and each person as a body model in one fixed color, rendered frame by frame from the source camera. Outputs a silent video with the source's frame rate and size, aligned with it by time (a constant-frame-rate clip keeps its frame count), plus a layout file with the cameras, scale and body parameters; up to 30 seconds; requires video tracking, Depth Anything 3 and SAM 3D Body models.",
+  "tools.videoEditor.blockout.hint":
+    "Rebuilds the scene and people from the source camera: the scene as gray geometry and each person as a body model in one fixed color. Outputs a silent video on the source's timeline (a constant-frame-rate clip keeps its frame count), and saves a layout file with the cameras and body parameters on the canvas. Use it as a reference video so generation follows the source's motion, pacing and camera.",
   "tools.videoEditor.interpolation.fps": "Target frame rate",
   "tools.videoEditor.matting.mask": "Mask (white object on black)",
   "tools.videoEditor.composite.mask": "Mask video",

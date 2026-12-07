@@ -1,24 +1,31 @@
 import { useState, type KeyboardEvent } from "react";
 import { useT } from "../i18n/I18nProvider";
 import { CanvasIcon } from "./CanvasIcon";
+import { CANVAS_CREATION_TOOLS } from "./creationTools";
+import type { CanvasNodeKind } from "./model";
+import { TooltipButton } from "./TooltipButton";
+
+const nodeTools = CANVAS_CREATION_TOOLS.filter((tool) => !tool.unavailable);
 
 export function CanvasToolRail({
-  menuOpen,
+  readOnly,
   libraryOpen,
-  onToggleMenu,
+  onCreate,
   onAssets,
   onUpload,
 }: {
-  menuOpen: boolean;
+  readOnly: boolean;
   libraryOpen: boolean;
-  onToggleMenu: (trigger: HTMLButtonElement) => void;
+  onCreate: (kind: CanvasNodeKind) => void;
   onAssets: () => void;
   onUpload: () => void;
 }) {
   const t = useT();
   const [tabStop, setTabStop] = useState(0);
   const navigate = (event: KeyboardEvent<HTMLElement>) => {
-    const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"),
+    );
     const index = buttons.indexOf(event.target as HTMLButtonElement);
     let next: number;
     switch (event.key) {
@@ -39,7 +46,7 @@ export function CanvasToolRail({
     }
     event.preventDefault();
     event.stopPropagation();
-    buttons[next].focus({ preventScroll: true });
+    buttons[next].focus();
   };
   return (
     <div
@@ -49,26 +56,32 @@ export function CanvasToolRail({
       aria-orientation="vertical"
       onKeyDown={navigate}
     >
-      <button
-        type="button"
-        className="cw-rail-button cw-rail-add"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        tabIndex={tabStop === 0 ? 0 : -1}
-        onFocus={() => setTabStop(0)}
-        onClick={(event) => onToggleMenu(event.currentTarget)}
-      >
-        <CanvasIcon name="plus" size={20} />
-        <span className="cw-rail-label">{t("canvas.rail.addNode")}</span>
-      </button>
+      {nodeTools.map((tool, index) => (
+        <TooltipButton
+          key={tool.kind}
+          data-node-kind={tool.kind}
+          className="cw-rail-button"
+          label={t("canvas.rail.add", { label: t(tool.labelKey) })}
+          tooltipSide="right"
+          shortcut={tool.kind === "text" ? "T" : undefined}
+          aria-keyshortcuts={tool.kind === "text" ? "T" : undefined}
+          tabIndex={tabStop === index ? 0 : -1}
+          disabled={readOnly}
+          onFocus={() => setTabStop(index)}
+          onClick={() => onCreate(tool.kind)}
+        >
+          <CanvasIcon name={tool.icon} size={18} />
+          <span className="cw-rail-label">{t(tool.labelKey)}</span>
+        </TooltipButton>
+      ))}
       <span className="cw-divider" aria-hidden="true" />
       <button
         type="button"
         className="cw-rail-button"
         aria-haspopup="dialog"
         aria-expanded={libraryOpen}
-        tabIndex={tabStop === 1 ? 0 : -1}
-        onFocus={() => setTabStop(1)}
+        tabIndex={readOnly || tabStop === nodeTools.length ? 0 : -1}
+        onFocus={() => setTabStop(nodeTools.length)}
         onClick={onAssets}
       >
         <CanvasIcon name="rail-folder" size={18} />
@@ -81,8 +94,9 @@ export function CanvasToolRail({
         aria-keyshortcuts={
           navigator.platform.includes("Mac") ? "Meta+O" : "Control+O"
         }
-        tabIndex={tabStop === 2 ? 0 : -1}
-        onFocus={() => setTabStop(2)}
+        disabled={readOnly}
+        tabIndex={tabStop === nodeTools.length + 1 ? 0 : -1}
+        onFocus={() => setTabStop(nodeTools.length + 1)}
         onClick={onUpload}
       >
         <CanvasIcon name="rail-upload" size={18} />

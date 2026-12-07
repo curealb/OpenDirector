@@ -154,6 +154,7 @@ try {
       await editor.press("Backspace");
       assert.equal(await editor.inputValue(), "AB");
       assert.equal(await page.locator(".react-flow__node").count(), 3);
+      await page.locator("[data-pending-references]").waitFor();
       await editor.press("Escape");
       await editor.waitFor({ state: "detached" });
       assert.equal(

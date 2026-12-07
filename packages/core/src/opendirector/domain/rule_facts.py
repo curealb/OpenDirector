@@ -10,6 +10,15 @@ Browser-only checks are described in `docs/architecture/unified-project.md`.
 """
 import json
 
+SEED_AUDIO_MODEL_PREFIX = 'doubao-seed-audio-1-5'
+SEED_AUDIO_REFERENCE_BYTES = 15 * 1024 * 1024
+SEED_AUDIO_REFERENCE_MS = (2000, 30000)
+SEED_AUDIO_REFERENCE_TOTAL_MS = 180000
+SEED_AUDIO_DUBBING_MS = (4000, 360000)
+SEED_AUDIO_SUBTITLE_BYTES = 2 * 1024 * 1024
+SEED_AUDIO_SEPARATION_MS = (1000, 360000)
+SEED_AUDIO_SEPARATION_TOTAL_MS = 2160000
+
 # Storage/structure guard. Provider budgets are checked separately.
 MAX_REFERENCES = 64
 TEXT_REFERENCE_BYTES = 64 * 1024

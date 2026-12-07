@@ -585,6 +585,21 @@ function remapDataReferences(
           },
         }
       : {}),
+    ...(data.motion
+      ? {
+          motion: {
+            ...data.motion,
+            ...(data.motion.inputs
+              ? {
+                  inputs: data.motion.inputs.map((entry) => ({
+                    ...entry,
+                    resource: remapResource(entry.resource),
+                  })),
+                }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 

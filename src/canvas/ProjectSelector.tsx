@@ -496,7 +496,7 @@ export function ProjectSelector({
                       title={t("canvas.project.openInNewTab")}
                       onClick={() => openProjectInNewTab(project)}
                     >
-                      <CanvasIcon name="arrowUpRight" size={18} />
+                      <CanvasIcon name="openInNewTab" size={18} />
                     </button>
                   )}
                 </div>

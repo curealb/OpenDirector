@@ -58,6 +58,11 @@ export const assistant = {
   "assistant.panel.connecting": "Connecting to the conversation service…",
   "assistant.panel.refreshCatalog": "Read again",
   "assistant.panel.stopped": "Reply stopped",
+  "assistant.panel.editResend": "Edit and resend",
+  "assistant.panel.editingNotice": "Editing a stopped message. Sending it starts a new attempt.",
+  "assistant.panel.cancelEdit": "Cancel editing",
+  "assistant.panel.inheritedJobs": "Tasks already submitted ({{count}})",
+  "assistant.panel.inheritedJobNotSubmitted": "not submitted",
   "assistant.panel.interrupted": "Reply interrupted",
   "assistant.panel.send": "Send message",
   "assistant.panel.stop": "Stop reply",
@@ -77,9 +82,11 @@ export const assistant = {
   "assistant.panel.pendingHint": "Click the message to insert; click outside or press Esc to cancel",
   "assistant.panel.resize": "Resize AI chat",
   "assistant.panel.float": "Float chat",
+  "assistant.panel.releaseDockLeft": "Release to dock on the left",
+  "assistant.panel.releaseDockRight": "Release to dock on the right",
   "assistant.panel.dockRight": "Dock chat to the right",
   "assistant.panel.dock": "Dock chat to the left",
-  "assistant.panel.moveHint": "Drag to move chat, or use the arrow keys. Hold Shift to move farther.",
+  "assistant.panel.moveHint": "Drag the title to move chat. Release at the left or right edge to dock. Arrow keys move chat, and Shift increases the step.",
   "assistant.panel.resizeValue": "{width} pixels; shrink to 200 pixels to collapse",
   "assistant.panel.resizeHint": "Drag to resize; double-click to restore the default width",
 
@@ -99,6 +106,8 @@ export const assistant = {
   "assistant.reply.status.complete": "Complete",
   "assistant.reply.status.failed": "Failed",
   "assistant.reply.status.interrupted": "Interrupted",
+  "assistant.reply.status.unsettled": "Not finished",
+  "assistant.reply.status.jobsRunning": "Jobs running",
   "assistant.reply.tools": {
     one: "Activity · {count} call",
     other: "Activity · {count} calls",
@@ -106,6 +115,11 @@ export const assistant = {
   "assistant.reply.progress": "{done}/{total} complete",
   "assistant.reply.failedCount": "{count} failed",
   "assistant.reply.interruptedCount": "{count} interrupted",
+  "assistant.reply.unsettledCount": {
+    one: "{count} wait not finished",
+    other: "{count} waits not finished",
+  },
+  "assistant.reply.jobsRunningCount": "{count} with jobs still running",
   "assistant.reply.showEarlier": {
     one: "Show {count} earlier call",
     other: "Show {count} earlier calls",
@@ -134,6 +148,12 @@ export const assistant = {
   "assistant.reply.task": "Task: ",
   "assistant.reply.plan": "Execution plan",
   "assistant.reply.empty": "This reply produced no content.",
+  "assistant.failure.login":
+    "The Agent CLI is not signed in, or its credential was rejected. Sign in with that CLI, or choose another runtime in the Agent panel.",
+  "assistant.failure.exit":
+    "The Agent CLI exited before this turn finished. Check its sign-in and configuration; this turn keeps its output in the trace.",
+  "assistant.failure.output":
+    "The Agent CLI returned output this app cannot read, so this turn has no reply. Check its version and this turn's trace, or choose another runtime.",
   "assistant.reply.copy": "Copy",
   "assistant.reply.suggestions": "Suggested replies",
   "assistant.reply.useSuggestion": "Use this suggestion as the draft text",
@@ -143,7 +163,9 @@ export const assistant = {
   "assistant.reply.toolError": "The tool failed. Expand the details.",
   "assistant.reply.toolClosed": "The tool entry point is closed for this turn.",
   "assistant.reply.toolIdConflict":
-    "The tool call id was reused with different input.",
+    "The tool call ID was reused with different input. Use a new operation ID for changed input, or inspect the original receipt.",
+  "assistant.reply.missingReceipt":
+    "No committed receipt was found for this command or operation ID.",
   "assistant.reply.toolHostScope":
     "The host provides the query identity and project scope.",
   "assistant.reply.toolTextLimit":

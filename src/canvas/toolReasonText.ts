@@ -21,6 +21,8 @@ const CAPABILITY: Record<string, string> = {
   视频抠像: "video matting",
   音轨分离: "audio separation",
   深度动作捕捉: "depth motion capture",
+  相机与场景估计: "camera and scene estimation",
+  三维人体重建: "3D body reconstruction",
 };
 
 const NEED = /^需要接入具备「(.+)」能力的模型。$/;

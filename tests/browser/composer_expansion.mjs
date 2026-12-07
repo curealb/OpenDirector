@@ -1,5 +1,5 @@
 /** Isolated fixture only: compact spacing and an expanded editor keep one draft. */
-import { addCanvasNode } from "./canvas_creation.mjs";
+import { addCanvasNode, collapseCanvasAssistant } from "./canvas_creation.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { chooseGenerationModel } from "./model_picker.mjs";
@@ -54,6 +54,7 @@ try {
     waitUntil: "domcontentloaded",
   });
   await page.getByText("已保存到本机", { exact: true }).waitFor();
+  await collapseCanvasAssistant(page);
   const checked = [];
   for (const kind of ["视频", "图片"]) {
     await addCanvasNode(page, kind);

@@ -1,13 +1,16 @@
 """Video recipes over local media steps and video-model capabilities."""
 import math
+from pathlib import PurePath
 
 from PIL import Image, ImageChops, ImageFilter
 
 from opendirector.application.tool_context import Output, Source, ToolContext, ToolInputError
 from opendirector.domain.capabilities import EditMask, Tracks
 from opendirector.domain.projects import ProjectError
+from opendirector.media import blockout
 from opendirector.media import processing as media
 from opendirector.media.async_work import blocking
+from opendirector.media.structure_reference import write_structure_reference
 
 
 def _source_video(ctx: ToolContext) -> Source:
@@ -241,6 +244,116 @@ async def depth_capture(ctx: ToolContext):
         await ctx.progress('正在估计每一帧的深度')
         data = await ctx.depth(clip.read_bytes())
     return [Output('video', data, 'mp4', f'深度动作捕捉 {resolution}')]
+
+STRUCTURE_REFERENCE_CRF = 20
+
+STRUCTURE_REFERENCE_MAX_MEGABITS = 8
+
+STRUCTURE_REFERENCE_FRAMES = f'结构参考单次最多处理 {DEPTH_MAX_FRAMES} 帧，请先裁剪视频或降低帧率。'
+
+STRUCTURE_REFERENCE_MISALIGNED = '跟踪或深度结果的帧数与视频不一致，无法逐帧对齐，请重试。'
+
+async def structure_reference(ctx: ToolContext):
+    source = _source_video(ctx)
+    resolution = ctx.choice('resolution', tuple(DEPTH_SHORT_EDGES), '480P')
+    with media.Workspace() as work:
+        raw = work.write('source', source.data)
+        info = await blocking(media.video_info, raw)
+        if not 0 < info['duration'] <= DEPTH_MAX_SECONDS + 0.05:
+            raise ProjectError(f'结构参考需要不超过 {DEPTH_MAX_SECONDS} 秒的素材，请先裁剪视频。', 422, code='tool_structure_reference_duration')
+        if info['duration'] * info['fps'] > DEPTH_MAX_FRAMES:
+            raise ProjectError(STRUCTURE_REFERENCE_FRAMES, 422, code='tool_structure_reference_frames')
+        await ctx.progress('正在整理视频')
+        width, height = _depth_size(info['width'], info['height'], DEPTH_SHORT_EDGES[resolution])
+        clip = await blocking(media.constant_rate_picture, raw, work.path / 'clip.mp4', width=width, height=height, fps=info['fps'])
+        count = await blocking(media.frame_count, clip)
+        if count > DEPTH_MAX_FRAMES:
+            raise ProjectError(STRUCTURE_REFERENCE_FRAMES, 422, code='tool_structure_reference_frames')
+        named = await ctx.concepts(ctx.text('prompt'), ())
+        pairs = named or await ctx.concepts('', ('人物',))
+        label = '、'.join(label for _, label in pairs)
+        await ctx.progress(f'正在识别并跟踪「{label}」')
+        tracks = await ctx.track(clip.read_bytes(), tuple(concept for concept, _ in pairs))
+        if len(tracks.frames) != count:
+            raise ProjectError(STRUCTURE_REFERENCE_MISALIGNED, 502, code='tool_structure_reference_misaligned')
+        if named and not any(tracks.frames):
+            raise ToolInputError(f'视频中没有识别到「{label}」，请换一种描述后重试。', code='tool_no_video_match', label=label)
+        await ctx.progress('正在估计每一帧的深度')
+        depth = work.write('depth.mp4', await ctx.depth(clip.read_bytes()))
+        await ctx.progress('正在渲染结构参考')
+        frames = await blocking(media.frames_of, depth, work.path / 'depth-frames', gray=True)
+        if len(frames) != count:
+            raise ProjectError(STRUCTURE_REFERENCE_MISALIGNED, 502, code='tool_structure_reference_misaligned')
+        await blocking(write_structure_reference, frames, tracks, work.path / 'reference')
+        data = await blocking(media.encode_frames, str(work.path / 'reference' / '%05d.png'), info['fps'], work.path / 'reference.mp4',
+                              crf=STRUCTURE_REFERENCE_CRF, max_megabits=STRUCTURE_REFERENCE_MAX_MEGABITS)
+    return [Output('video', data, 'mp4', f'结构参考 {resolution}')]
+
+BLOCKOUT_SHORT_EDGE = 720
+
+BLOCKOUT_CRF = 20
+
+BLOCKOUT_MAX_MEGABITS = 8
+
+BLOCKOUT_MAX_PEOPLE_FRAMES = 8192
+
+BLOCKOUT_BODIES_PER_REQUEST = 256
+
+BLOCKOUT_FRAMES = f'视频脱模单次最多处理 {DEPTH_MAX_FRAMES} 帧，请先裁剪视频或降低帧率。'
+
+BLOCKOUT_MISALIGNED = '跟踪结果与视频的帧数或画面尺寸不一致，无法逐帧对齐。请将视频重新导出为恒定帧率的 H.264 MP4 后再处理。'
+
+async def video_blockout(ctx: ToolContext):
+    source = _source_video(ctx)
+    with media.Workspace() as work:
+        raw = work.write('source', source.data)
+        info = await blocking(media.video_info, raw)
+        if not 0 < info['duration'] <= DEPTH_MAX_SECONDS + 0.05:
+            raise ProjectError(f'视频脱模需要不超过 {DEPTH_MAX_SECONDS} 秒的素材，请先裁剪视频。', 422, code='tool_blockout_duration')
+        times = await blocking(media.frame_times, raw)
+        rate, regular = media.nominal_rate(times, info['fps'])
+        if info['duration'] * rate > DEPTH_MAX_FRAMES:
+            raise ProjectError(BLOCKOUT_FRAMES, 422, code='tool_blockout_frames')
+        await ctx.progress('正在整理视频')
+        width, height = _depth_size(info['width'], info['height'], BLOCKOUT_SHORT_EDGE)
+        path = await blocking(media.constant_rate_picture, raw, work.path / 'clip.mp4', width=width, height=height, fps=rate,
+                              regular=regular)
+        clip, frames = path.read_bytes(), await blocking(media.frame_count, path)
+        if frames > DEPTH_MAX_FRAMES:
+            raise ProjectError(BLOCKOUT_FRAMES, 422, code='tool_blockout_frames')
+        source_frames = len(times)
+        shown = list(range(source_frames)) if regular else await blocking(media.source_frame_map, raw, fps=rate)
+        if len(shown) != frames:
+            raise ProjectError(BLOCKOUT_MISALIGNED, 502, code='tool_blockout_misaligned')
+        await ctx.progress('正在跟踪人物')
+        tracks = await blocking(blockout.people_tracks, await ctx.track(clip, ('person',)))
+        if sum(len(people) for people in tracks.frames) > BLOCKOUT_MAX_PEOPLE_FRAMES:
+            raise ProjectError(f'视频脱模单次最多处理 {BLOCKOUT_MAX_PEOPLE_FRAMES} 个人物帧（每帧每人计一次），请缩短视频或换用人物更少的镜头。',
+                               422, code='tool_blockout_people')
+        if (tracks.width, tracks.height) != (width, height) or len(tracks.frames) != frames:
+            raise ProjectError(BLOCKOUT_MISALIGNED, 502, code='tool_blockout_misaligned')
+        await ctx.progress('正在估计相机和场景')
+        camera = await ctx.camera(clip, frames)
+        render = await blocking(blockout.BlockoutRender, tracks, camera, work.path / 'frames', fps=rate, source_frames=source_frames,
+                                shown=shown)
+        camera, intrinsics = render.capture, render.intrinsics
+        await ctx.progress('正在重建三维人体')
+        for part in blockout.body_chunks(tracks, camera.frame_indices, BLOCKOUT_BODIES_PER_REQUEST):
+            if any(tracks.frames[frame] for frame in part):
+                await blocking(render.measure, await ctx.bodies(clip, blockout.only_frames(tracks, part), intrinsics))
+        await blocking(render.settle)
+        await ctx.progress('正在渲染白模')
+        for part in blockout.body_chunks(tracks, range(frames), BLOCKOUT_BODIES_PER_REQUEST):
+            bodies = (await ctx.bodies(clip, blockout.only_frames(tracks, part), intrinsics)
+                      if any(tracks.frames[frame] for frame in part) else None)
+            await blocking(render.draw, bodies, part)
+            del bodies
+        layout = await blocking(render.layout)
+        size = (info['width'] - info['width'] % 2, info['height'] - info['height'] % 2)
+        data = await blocking(media.encode_frames, str(work.path / 'frames' / '%05d.png'), rate, work.path / 'blockout.mp4',
+                              crf=BLOCKOUT_CRF, max_megabits=BLOCKOUT_MAX_MEGABITS, size=size)
+    stem = PurePath(source.name).stem
+    return [Output('video', data, 'mp4', f'{stem}-blockout'), Output('file', layout, 'json', f'{stem}-blockout-layout')]
 
 async def video_edit(ctx: ToolContext):
     source = _source_video(ctx)

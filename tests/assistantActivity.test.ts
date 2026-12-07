@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatMessage, ChatTool } from "../src/backend/chat.ts";
-import { activityProgress, replyParts, replySections } from "../src/canvas/assistantActivity.ts";
+import { activityProgress, replyParts, replySections, toolCounts, toolDisplayStatus } from "../src/canvas/assistantActivity.ts";
 
 const tool = (id: string, offset: number, status: ChatTool["status"] = "complete"): ChatTool => ({
   id, textOffset: offset, name: "web_fetch", status,
@@ -63,4 +63,85 @@ test("folds intermediate narration and calls while keeping final reply outside",
   assert.deepEqual(done.reply, [{ type: "text", id: "tail", text: "完成" }]);
   assert.equal(done.activity.length, 4);
   assert.equal(replySections({ ...message([], "直接回复"), status: "complete" }).activity.length, 0);
+});
+
+test("completed waits count by tool completion and separate expired windows from satisfied or zero-duration queries", () => {
+  const allExpired: ChatTool = {
+    ...tool("all-expired", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 60, until: "all" },
+    waitOutcome: {
+      kind: "job.status",
+      settled: false,
+      satisfied: false,
+      until: "all",
+      waitSeconds: 60,
+      statuses: { running: 2 },
+    },
+  };
+  const anySatisfied: ChatTool = {
+    ...tool("any-satisfied", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 60, until: "any" },
+    waitOutcome: {
+      kind: "job.status",
+      settled: false,
+      satisfied: true,
+      until: "any",
+      waitSeconds: 60,
+      statuses: { succeeded: 1, running: 1 },
+    },
+  };
+  const zeroDuration: ChatTool = {
+    ...tool("zero-duration", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 0 },
+    waitOutcome: {
+      kind: "job.status",
+      settled: false,
+      satisfied: true,
+      until: "all",
+      waitSeconds: 0,
+      statuses: { running: 1 },
+    },
+  };
+  const settled: ChatTool = {
+    ...tool("settled", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 60, until: "all" },
+    waitOutcome: {
+      kind: "job.status",
+      settled: true,
+      satisfied: true,
+      until: "all",
+      waitSeconds: 60,
+      statuses: { succeeded: 2 },
+    },
+  };
+  const legacyZero: ChatTool = {
+    ...tool("legacy-zero", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 0 },
+    waitOutcome: { kind: "job.status", settled: false, statuses: { running: 1 } },
+  };
+  const legacyAny: ChatTool = {
+    ...tool("legacy-any", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 60, until: "any" },
+    waitOutcome: { kind: "job.status", settled: false, statuses: { succeeded: 1, running: 1 } },
+  };
+  const failedWait: ChatTool = { ...allExpired, id: "failed-wait", status: "failed" };
+
+  assert.equal(toolDisplayStatus(allExpired), "unsettled");
+  assert.equal(toolDisplayStatus(anySatisfied), "jobsRunning");
+  assert.equal(toolDisplayStatus(zeroDuration), "jobsRunning");
+  assert.equal(toolDisplayStatus(settled), "complete");
+  assert.equal(toolDisplayStatus(tool("old", 0)), "complete");
+  assert.equal(toolDisplayStatus(legacyZero), "jobsRunning");
+  assert.equal(toolDisplayStatus(legacyAny), "jobsRunning");
+  assert.equal(toolDisplayStatus(failedWait), "failed");
+  assert.deepEqual(
+    toolCounts([allExpired, anySatisfied, zeroDuration, settled, tool("a", 0), tool("b", 0, "interrupted")]),
+    { running: 0, complete: 5, unsettled: 1, jobsRunning: 2, failed: 0, interrupted: 1 },
+  );
 });

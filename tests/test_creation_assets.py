@@ -1,6 +1,7 @@
 """C04 real bytes, scoped staging and recoverable asset registration."""
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -578,6 +579,14 @@ def test_empty_text_and_generic_files_have_safe_content_access(api):
     assert response.headers['content-disposition'].startswith('attachment;')
 
 
+def test_an_srt_upload_becomes_a_subtitle_asset(api):
+    client, base, _, project_id = api
+    lines = '1\n00:00:00,000 --> 00:00:02,000\n你好\n\n'.encode()
+    info, _, asset_id = api_upload(client, base, data=lines, name='lines.srt')
+    assert info['kind'] == 'text' and info['metadata']['mimeType'] == 'application/x-subrip'
+    assert client.get(base + '/assets/' + asset_id + '/content').content == lines
+
+
 def test_clipboard_image_without_suffix_is_inspected_from_its_bytes(api):
     client, base, _, _ = api
     info, _, asset_id = api_upload(client, base, name='clipboard')
@@ -627,6 +636,34 @@ def test_thumbnail_is_bounded_cached_and_revalidates_source(storage):
     (projects.root / 'Assets' / asset.path).write_bytes(b'tampered')
     with pytest.raises(ProjectError, match='内容已变化'):
         service.thumbnail(pid, asset.id)
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_cold_large_video_thumbnail_seeks_without_a_temporary_copy(storage, tmp_path, monkeypatch):
+    if os.name == 'nt':
+        protocols = subprocess.check_output(['ffmpeg', '-hide_banner', '-protocols'], text=True)
+        if 'fd' not in protocols.split():
+            pytest.skip('seekable FFmpeg descriptors are unavailable on this Windows build')
+    source = tmp_path / 'sample.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=10',
+                    '-t', '0.5', '-c:v', 'mpeg4', '-an', str(source)], check=True)
+    content = source.read_bytes()
+    moov = content.rfind(b'moov') - 4
+    assert content.index(b'mdat') < moov
+    padding = 32 * 1024 * 1024
+    free_box = padding.to_bytes(4, 'big') + b'free' + bytes(padding - 8)
+    asset, _, _ = import_asset(storage, 'large.mp4', content[:moov] + free_box + content[moov:])
+    projects, pid, _ = storage
+
+    def no_temporary_copy(*args, **kwargs):
+        pytest.fail('first poster must not create a temporary video copy')
+
+    monkeypatch.setattr('opendirector.application.creation_assets.TemporaryDirectory', no_temporary_copy)
+    preview, returned = CreationAssets(projects).thumbnail(pid, asset.id)
+    assert returned == asset
+    with Image.open(BytesIO(preview)) as image:
+        image.load()
+        assert image.format == 'WEBP' and image.size == (64, 48)
 
 
 def test_media_read_basis_cannot_cross_projects(storage):

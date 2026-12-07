@@ -17,6 +17,9 @@ type PiEvent = {
   partialResult?: { content?: ContentBlock[] };
   isError?: boolean;
   durationMs?: number;
+  reason?: string;
+  willRetry?: boolean;
+  errorMessage?: string;
 };
 type PiRecord = { timestamp?: number; native?: PiEvent; [key: string]: unknown };
 type Part = { text?: string; tool?: string; state?: { status: string; input?: unknown; output?: unknown } };
@@ -84,9 +87,14 @@ export function createPiTraceProjection() {
       }
       if (event.type === "agent_end") {
         const assistant = (event.messages ?? []).filter((message) => message?.role === "assistant");
-        const settled = assistant.at(-1)?.errorMessage;
+        const last = assistant.at(-1);
+        const settled = last?.errorMessage;
         if (settled) addRow({ text: settled }, "error");
-        else if (assistant.at(-1)?.stopReason === "error") rows.push(record);
+        else if (last?.stopReason === "error" || (last?.stopReason === "length" && !contentText(last.content).trim())) rows.push(record);
+        continue;
+      }
+      if (event.type === "compaction_end" && event.errorMessage) {
+        addRow({ text: event.errorMessage }, "error");
         continue;
       }
       if (event.type === "tool_execution_start") {

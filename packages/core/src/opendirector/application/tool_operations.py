@@ -13,10 +13,11 @@ from opendirector.application.tool_image_edits import (
     outpaint, panorama, product_replacement, smart_edit, view_control,
 )
 from opendirector.application.tool_image_segments import cutout, layer_decompose, select_image_objects
+from opendirector.application.tool_video_compression import PRESETS as COMPRESSION_PRESETS, video_compress
 from opendirector.domain.image_presets import PRESETS, preset_instructions
 from opendirector.application.tool_video_recipes import (
     AUDIO_MODES, audio_separation, depth_capture, mask_composite, frame_interpolation, partial_reshoot,
-    subtitle_erasure, video_edit, video_matting, video_upscale,
+    structure_reference, subtitle_erasure, video_blockout, video_edit, video_matting, video_upscale,
 )
 
 # Editor previews and tool tasks import this helper from the catalog module.
@@ -92,6 +93,8 @@ TOOLS: dict[str, ToolSpec] = {item.id: item for item in [
              lambda parameters: ('audio.separate',) if parameters.get('mode') in {'soundEffects', 'description'} else (),
              audio_separation, (_select('mode', '分离方式', list(AUDIO_MODES.items()), 'all'),),
              note='本地处理：完整音轨直接分离；人声/背景声为滤波近似，干净分轨需接入音轨分离模型。'),
+    ToolSpec('video-compress', ('video',), _needs(), video_compress,
+             (_select('preset', '压缩档位', [(key, value.label) for key, value in COMPRESSION_PRESETS.items()], 'balanced'),)),
     ToolSpec('video-upscale', ('video',), _needs(), video_upscale, note='本地 Lanczos 插值放大，不调用模型。'),
     ToolSpec('video-frame-interpolation', ('video',), _needs(), frame_interpolation,
              (_select('fps', '输出帧率', [(30, '30 fps'), (60, '60 fps')], 60),), note='本地运动补偿插帧，不调用模型。'),
@@ -108,4 +111,10 @@ TOOLS: dict[str, ToolSpec] = {item.id: item for item in [
              note='本地处理：保留内容视频在遮罩白色区域内的画面，其余变黑；可把遮罩内的明暗拉伸到完整范围（适合人物深度控制视频）。'),
     ToolSpec('video-depth-capture', ('video',), _needs('video.motion_capture'), depth_capture,
              note='逐帧估计景深，输出灰度深度视频（近处亮、远处暗），可作为视频生成的动作与结构参考；最长 30 秒。'),
+    ToolSpec('video-structure-reference', ('video',), _needs('video.matting', 'video.motion_capture'), structure_reference,
+             note='去除外观，只保留原片的动作、时序、机位和场景结构，作为以相同动作、节奏和机位重新生成视频的参考：'
+                  '场景渲染为灰色浮雕，跟踪到的对象（默认人物）各用一种纯色；输出与原片逐帧对齐的无声结构参考视频，最长 30 秒。'),
+    ToolSpec('video-blockout', ('video',), _needs('video.matting', 'video.camera', 'video.body_capture'), video_blockout,
+             note='在三维中重建原片的机位、场景和人物：场景为灰色白模，每个人物为一个固定颜色的人体模型，按原机位逐帧渲染；'
+                  '输出与原片帧率和尺寸一致、按时间对齐的无声视频（恒定帧率素材帧数也一致），并保存相机、尺度和人体参数布局；最长 30 秒。'),
 ]}

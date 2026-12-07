@@ -16,6 +16,19 @@ from opendirector.domain.video_capabilities import check_video_config
 from opendirector.infrastructure.local_projects import child, read_json, write_json
 
 MODEL_KINDS = ("agent", "image", "video", "audio", "vision")
+STORAGE_KEYS = ("accessKey", "secretKey", "bucket", "region")
+
+
+def storage_settings(storage, *, existing=None):
+    if not isinstance(storage, dict) or set(storage) - set(STORAGE_KEYS):
+        raise ProjectError("对象存储设置无效，请检查 Access Key、Secret Key、Bucket 和 Region。", 409,
+                           code="model_storage_invalid")
+    merged = {**(existing or {}), **{key: value.strip() for key, value in storage.items()
+                                     if isinstance(value, str) and value.strip()}}
+    if set(merged) != set(STORAGE_KEYS):
+        raise ProjectError("对象存储需要同时填写 Access Key、Secret Key、Bucket 和 Region。", 409,
+                           code="model_storage_incomplete")
+    return merged
 
 
 class ModelConfigs:
@@ -40,7 +53,7 @@ class ModelConfigs:
                 raise ValueError()
             services = value.get('services', {})
             if not isinstance(services, dict) or any(not {'url', 'apiKey', 'connectionType', 'authMode'} <= set(service)
-                    or set(service) - {'url', 'apiKey', 'connectionType', 'authMode', 'capabilityAutoCheck'} for service in services.values()):
+                    or set(service) - {'url', 'apiKey', 'connectionType', 'authMode', 'capabilityAutoCheck', 'storage'} for service in services.values()):
                 raise ValueError()
             for item in value['models']:
                 if 'providerId' in item:
@@ -48,11 +61,13 @@ class ModelConfigs:
                     item.update(services[item['providerId']])
             seen = set()
             for item in value["models"]:
-                if not {'id', 'kind', 'url', 'modelId', 'apiKey'} <= set(item) or set(item) - {'id', 'kind', 'url', 'modelId', 'apiKey', 'connectionType', 'protocol', 'authMode', 'proxyMode', 'videoAdapter', 'videoCapabilities', 'providerId', 'inputModalities', 'capabilityAutoCheck'}:
+                if not {'id', 'kind', 'url', 'modelId', 'apiKey'} <= set(item) or set(item) - {'id', 'kind', 'url', 'modelId', 'apiKey', 'connectionType', 'protocol', 'authMode', 'proxyMode', 'videoAdapter', 'videoCapabilities', 'providerId', 'inputModalities', 'capabilityAutoCheck', 'storage'}:
                     raise ValueError()
                 if 'capabilityAutoCheck' in item and type(item['capabilityAutoCheck']) is not bool:
                     raise ValueError()
                 identifier(item["id"])
+                if 'storage' in item:
+                    storage_settings(item['storage'])
                 if item["id"] in seen or item["kind"] not in MODEL_KINDS:
                     raise ValueError()
                 seen.add(item["id"])
@@ -133,6 +148,8 @@ class ModelConfigs:
             item['inputModalities'] = agent_input_modalities(kind, input_modalities if input_modalities is not None else (existing or {}).get('inputModalities'))
             item['videoAdapter'] = video_adapter if video_adapter is not None else (existing or {}).get('videoAdapter', 'auto')
             raw = video_capabilities if capabilities_supplied or video_capabilities is not None else (existing or {}).get('videoCapabilities')
+            if existing and 'storage' in existing:
+                item['storage'] = existing['storage']
             item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], raw)
             profile = input_rules(item)['profile']
             if item['videoCapabilities'] is not None and profile in {'fasth3-omni', 'vllm-omni-h3'}:
@@ -146,10 +163,35 @@ class ModelConfigs:
                 for peer in models:
                     if peer.get('providerId') == item['providerId']:
                         peer.update({key: item[key] for key in ('url', 'apiKey', 'connectionType', 'authMode', 'proxyMode')})
+                        if 'storage' in item:
+                            peer['storage'] = item['storage']
                         if auto_check is not None:
                             peer['capabilityAutoCheck'] = auto_check
             self._write(models)
             return self._public(item)
+
+    def storage(self, config_id: str) -> dict:
+        with self.lock:
+            item = next((item for item in self._read() if item["id"] == config_id), None)
+            if item is None:
+                raise ProjectError("模型配置已被删除，请重新加载。", 404)
+            values = item.get("storage") or {}
+            return {'bucket': values.get('bucket'), 'region': values.get('region'),
+                    'configured': set(values) == set(STORAGE_KEYS)}
+
+    def save_storage(self, config_id: str, storage: dict) -> dict:
+        with self.lock:
+            models = self._read()
+            existing = next((item for item in models if item["id"] == config_id), None)
+            if existing is None:
+                raise ProjectError("模型配置已被删除，请重新加载。", 404)
+            values = storage_settings(storage, existing=existing.get('storage'))
+            provider = existing.get('providerId')
+            for item in models:
+                if item is existing or (provider and item.get('providerId') == provider):
+                    item['storage'] = dict(values)
+            self._write(models)
+            return {'bucket': values['bucket'], 'region': values['region'], 'configured': True}
 
     def delete(self, config_id: str) -> None:
         with self.lock:
@@ -165,7 +207,8 @@ class ModelConfigs:
         for model in models:
             item = dict(model)
             if 'providerId' in item:
-                services[item['providerId']] = {key: item.pop(key) for key in ('url', 'apiKey', 'connectionType', 'authMode')}
+                keys = ('url', 'apiKey', 'connectionType', 'authMode') + (('storage',) if 'storage' in item else ())
+                services[item['providerId']] = {key: item.pop(key) for key in keys}
                 if 'capabilityAutoCheck' in item:
                     services[item['providerId']]['capabilityAutoCheck'] = item.pop('capabilityAutoCheck')
             stored.append(item)
@@ -173,7 +216,7 @@ class ModelConfigs:
 
     def save_many(self, kind: str, url: str, model_ids: list[str], api_key: str,
                   config_id: str | None = None, *, connection_type='api', protocol=None,
-                  auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, input_modalities=None, model_options=None, capabilities_supplied=False, capability_auto_check=None) -> list[dict]:
+                  auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, input_modalities=None, model_options=None, capabilities_supplied=False, capability_auto_check=None, storage=None) -> list[dict]:
         if capability_auto_check is not None and type(capability_auto_check) is not bool:
             raise ProjectError('自动能力检查设置必须为布尔值。')
         if kind not in MODEL_KINDS or not 1 <= len(model_ids) <= 200:
@@ -205,6 +248,11 @@ class ModelConfigs:
             provider_id = existing.get('providerId', existing['id']) if existing else str(uuid4())
             auto_check = capability_auto_check if capability_auto_check is not None else (existing or {}).get('capabilityAutoCheck')
             previous = [item for item in models if item.get('providerId') == provider_id or item['id'] == config_id]
+            # Storage belongs to the provider account, so rebuilding the model
+            # rows must carry it forward. A partial update (the UI never reads
+            # the keys back) merges into the stored account in this same write.
+            inherited_storage = next((item['storage'] for item in previous if item.get('storage')), None)
+            storage_values = storage_settings(storage, existing=inherited_storage) if storage is not None else inherited_storage
             peers = {item['modelId']: item for item in previous}
             saved = []
             for field in fields:
@@ -215,6 +263,8 @@ class ModelConfigs:
                         'apiKey': key, 'providerId': provider_id, 'videoAdapter': video_adapter or 'auto'}
                 if auto_check is not None:
                     item['capabilityAutoCheck'] = auto_check
+                if storage_values is not None:
+                    item['storage'] = dict(storage_values)
                 options = model_options.get(field['modelId'], {})
                 item['videoAdapter'] = options.get('videoAdapter') or video_adapter or (old or {}).get('videoAdapter', 'auto')
                 modalities = options.get('inputModalities', input_modalities if input_modalities is not None else (old or {}).get('inputModalities'))
@@ -231,6 +281,8 @@ class ModelConfigs:
                     item.update(url=fields[0]['url'], apiKey=key, connectionType=connection['connectionType'], authMode=connection['authMode'], proxyMode=connection['proxyMode'])
                     if auto_check is not None:
                         item['capabilityAutoCheck'] = auto_check
+                    if storage_values is not None:
+                        item['storage'] = dict(storage_values)
             self._write(remaining + saved)
             return [self._public(item) for item in saved]
 

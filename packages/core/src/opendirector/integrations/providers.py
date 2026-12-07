@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -29,16 +30,34 @@ from opendirector.domain.capabilities import ImageRequest, MusicRequest, ScoreRe
 from opendirector.media.probe import require_ffprobe
 
 
+class GeneratedArtifact(NamedTuple):
+
+    suffix: str
+    data: bytes
+    role: str = 'primary'
+    variant: str | None = None
+    track: str | None = None
+
+
+ARTIFACT_KINDS = {'mp4': 'video', 'mov': 'video', 'webm': 'video',
+                  'mp3': 'audio', 'wav': 'audio', 'm4a': 'audio', 'ogg': 'audio', 'flac': 'audio',
+                  'srt': 'text', 'jsonl': 'text'}
+
+
+def artifact_kind(suffix):
+    return ARTIFACT_KINDS.get(suffix)
+
+
 class GenerationProviders(VolcengineGeneration):
     """Protocol adapters, plus dedicated adapters for vLLM-Omni MiniMax-H3 and Z-Image-Turbo profiles."""
 
     def __init__(self, store, transport=None, poll_interval=3, retry_delays=(0.5, 1.0)):
         super().__init__(store, transport, poll_interval, retry_delays)
-        self.minimax_video = MinimaxVideoGeneration(store, transport, poll_interval)
+        self.minimax_video = MinimaxVideoGeneration(store, transport, poll_interval, retry_delays)
         self.bigmodel_video = BigModelVideoGeneration(store, transport, poll_interval, retry_delays)
         self.kling_video = KlingVideoGeneration(store, transport, poll_interval, retry_delays)
         self.higgsfield_open = HiggsfieldOpenGeneration(store, transport, poll_interval, retry_delays)
-        self.vllm_omni = VllmOmniGeneration(store, transport, poll_interval)
+        self.vllm_omni = VllmOmniGeneration(store, transport, poll_interval, retry_delays)
         self.vllm_omni_image = VllmOmniImageGeneration(store, transport, poll_interval)
         self.minimax_image = MinimaxH3Images(transport, poll_interval)
         self.moss_image = MossImages(transport, poll_interval)
@@ -71,6 +90,8 @@ class GenerationProviders(VolcengineGeneration):
             raise ProjectError('视觉分割模型仅用于选区、分割和抠像，请选择生成模型。')
         if input_rules(config)['profile'] == 'vllm-omni-depth':
             raise ProjectError('视频深度模型仅用于深度动作捕捉，请选择生成模型。')
+        if input_rules(config)['profile'] == 'vllm-omni-bodies':
+            raise ProjectError('三维人体模型仅用于视频脱模，请选择生成模型。')
         if input_rules(config)['profile'] == 'vllm-omni-score':
             raise ProjectError('扒谱模型仅用于参照音乐生成，请选择音乐生成模型。')
         adapter = self._profile_adapter(config)
@@ -132,7 +153,15 @@ class GenerationProviders(VolcengineGeneration):
         except (httpx.InvalidURL, ValueError, TypeError, KeyError, AttributeError):
             raise protocol_failure('download') from None
 
-    async def generate(self, config, task, submitted, *, result_ready=None, recovery_cache=None):
+    async def generate_all(self, config, task, submitted, *, result_ready=None, recovery_cache=None):
+        if not config or config.get('protocol') in {None, 'volcengine'}:
+            return await super().generate_all(config, task, submitted, result_ready=result_ready,
+                                              recovery_cache=recovery_cache)
+        suffix, data = await self.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
+        return (GeneratedArtifact(suffix, data),)
+
+    async def generate(self, config, task, submitted, *, result_ready=None, recovery_cache=None,
+                       extra_ready=None):
         if config.get('protocol') == 'higgsfield_open':
             return await self.higgsfield_open.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
         if input_rules(config)['profile'] == 'bigmodel-glm-image':
@@ -171,7 +200,8 @@ class GenerationProviders(VolcengineGeneration):
                 watermark=task['parameters'].get('watermark_enabled', True))
             return result.suffix, result.data
         if config.get('protocol') in {None, 'volcengine'} or task['kind'] == 'text':
-            return await super().generate(config, task, submitted, result_ready=result_ready)
+            return await super().generate(config, task, submitted, result_ready=result_ready,
+                                          extra_ready=extra_ready)
         kind, stage = task['kind'], 'submit'
         secrets = (config.get('apiKey', ''),)
         try:

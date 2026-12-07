@@ -5,6 +5,7 @@ operations never write configuration.
 """
 import asyncio
 import time
+from urllib.parse import urlsplit
 
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.model_connection import connection_fields, model_fields
@@ -16,6 +17,8 @@ from opendirector.application.model_availability import ModelAvailability, reque
 
 _SAVED_KEY = '请填写该服务的 API Key；新地址不能复用原地址的密钥。'
 AGENT_TEST_TIMEOUT_SECONDS = 30
+MINIMAX_CHAT_TEST_HOSTS = {'api.minimax.cn', 'api.minimax.io'}
+MINIMAX_CHAT_TEST_MODELS = {'MiniMax-M4', 'MiniMax-M3.1-Flash'}
 
 
 def _draft(kind, url, model_id, api_key, connection_type, protocol, auth_mode, proxy_mode, **extra):
@@ -93,8 +96,10 @@ class ModelCatalog:
         config = await self._with_saved_key(config, config_id, 'agent', require_key=True, threaded=True)
         await asyncio.to_thread(self.availability.prepare, config)
         self.availability.require(config, requests_for(config, inputs={'text'})[0])
-        payload = chat_payload(config, [{'role': 'user', 'content': 'Reply with OK only.'}], 'auto')
-        payload['max_tokens'] = 1024
+        uses_minimax = (config['modelId'] in MINIMAX_CHAT_TEST_MODELS
+                        and urlsplit(config['url']).hostname in MINIMAX_CHAT_TEST_HOSTS)
+        thinking = 'low' if uses_minimax else 'auto'
+        payload = chat_payload(config, [{'role': 'user', 'content': 'Reply with OK only.'}], thinking, max_tokens=1024)
         started = time.monotonic()
         received = False
         try:

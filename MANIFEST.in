@@ -2,9 +2,11 @@ include build_backend.py setup.py pyproject.toml README.md README.zh-CN.md
 include package.json package-lock.json index.html tsconfig.json vite.config.ts .nvmrc
 recursive-include src *
 recursive-include packages/core/src *.py
+recursive-include packages/core/src/opendirector/application/motion_runtime *
 recursive-include apps/api/src *.py
 include apps/api/src/opendirector_api/example-canvases.json
 recursive-include packages/agent/skills *
+recursive-include packages/agent/motion-skills *
 prune packages/core/src/opendirector/_bundled
 prune node_modules
 prune dist

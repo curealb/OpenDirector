@@ -35,6 +35,52 @@ export function toolLabel(
   return typeof operation === "string" ? `${name} ${operation}` : name;
 }
 
+export type ToolDisplayStatus = ChatTool["status"] | "unsettled" | "jobsRunning";
+
+const TERMINAL_JOB_STATES = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+
+function waitSatisfied(tool: ChatTool): boolean {
+  const outcome = tool.waitOutcome;
+  if (!outcome) return true;
+  if (typeof outcome.satisfied === "boolean") return outcome.satisfied;
+  if (outcome.settled) return true;
+  const waitSeconds =
+    outcome.waitSeconds ??
+    (typeof tool.arguments?.waitSeconds === "number" ? tool.arguments.waitSeconds : undefined);
+  if (waitSeconds === 0) return true;
+  const until = outcome.until ?? tool.arguments?.until;
+  if (outcome.kind === "job.status" && until === "any" && outcome.statuses) {
+    return Object.entries(outcome.statuses).some(([state, count]) => count > 0 && TERMINAL_JOB_STATES.has(state));
+  }
+  return false;
+}
+
+export function toolDisplayStatus(tool: ChatTool): ToolDisplayStatus {
+  if (tool.status !== "complete" || !tool.waitOutcome || tool.waitOutcome.settled) return tool.status;
+  return waitSatisfied(tool) ? "jobsRunning" : "unsettled";
+}
+
+export function toolCounts(tools: readonly ChatTool[]): Record<ToolDisplayStatus, number> {
+  const counts: Record<ToolDisplayStatus, number> = {
+    running: 0,
+    complete: 0,
+    unsettled: 0,
+    jobsRunning: 0,
+    failed: 0,
+    interrupted: 0,
+  };
+  for (const tool of tools) {
+    const display = toolDisplayStatus(tool);
+    if (tool.status === "complete") {
+      counts.complete += 1;
+      if (display !== "complete") counts[display] += 1;
+    } else {
+      counts[display] += 1;
+    }
+  }
+  return counts;
+}
+
 export type ReplyPart =
   | { type: "text"; id: string; text: string }
   | { type: "tools"; id: string; tools: ChatTool[] };

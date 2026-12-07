@@ -13,9 +13,9 @@ from opendirector.application.creation_assets import CreationAssets
 
 from opendirector.domain.creation.assets import AssetRef
 from opendirector.domain.creation.base import CanvasItemVersion, ObjectVersion, Point
-from opendirector.domain.creation.commands import CanvasShow, Query, ReferenceWrite, SpecWrite
+from opendirector.domain.creation.commands import CanvasShow, EditorWrite, Query, ReferenceWrite, SpecWrite
 from opendirector.domain.creation.generation import FollowingSource, ResolvedReference
-from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, VideoCanvasItem
+from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, TimelineCanvasItem, VideoCanvasItem
 from opendirector.domain.creation.models import ModelConfigPublic
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
 from opendirector.domain.creation.index import object_index
@@ -31,8 +31,8 @@ DELIVERY_GUIDANCE = ('Inspect this existing asset directly. Local copies and ext
 COLLECTIONS = {'canvas_item': 'canvasItems', 'generation_spec': 'generationSpecs',
                'reference': 'references', 'editor_document': 'editorDocuments',
                'asset': 'assets', 'job': 'jobs', 'result': 'results'}
-DOWNSTREAM = {'text': {'text', 'image', 'video'}, 'image': {'text', 'image', 'video', 'audio', 'timeline', 'subject'},
-              'video': {'text', 'video', 'timeline', 'subject'}, 'audio': {'text', 'video', 'audio', 'timeline'},
+DOWNSTREAM = {'text': {'text', 'image', 'video', 'motion'}, 'image': {'text', 'image', 'video', 'audio', 'timeline', 'subject', 'motion'},
+              'video': {'text', 'video', 'audio', 'timeline', 'subject', 'motion'}, 'audio': {'text', 'video', 'audio', 'timeline', 'motion'},
               'subject': {'image', 'video', 'audio'}}
 
 
@@ -144,9 +144,10 @@ def reference_policy(spec, values, rules=None, *, selected_frame=False):
     frame_roles = set(rules.frameRoles) if rules and rules.frameRoles else {'first_frame'}
     for value in values:
         kind = value.asset.kind
-        # Speech reads its own text; only a music model that follows a recording takes one.
-        ignored = spec.kind == 'audio' and not (kind == 'audio' and spec.parameters.creationType == 'music'
-                                                and rules is not None and 'audio' in rules.allowedKinds)
+        accepted = rules is not None and kind in rules.allowedKinds and not (
+            (kind == 'image' and not rules.maxImages) or (kind == 'video' and not rules.maxVideos)
+            or (kind == 'audio' and not rules.maxAudios))
+        ignored = spec.kind == 'audio' and not (kind in {'image', 'video', 'audio'} and accepted)
         if spec.kind == 'video' and spec.parameters.videoMode == 'first_frame':
             ignored = kind not in {'text', 'image'} or kind == 'image' and (value.subjectRole is not None or not selected_frame or value.role not in frame_roles)
             if selected_frame and value.role in {'first_frame', 'last_frame'} and ignored:
@@ -519,6 +520,14 @@ class CreationCanvas:
         if kind == 'canvas.publishMedia':
             from .creation_media_publication import publish_media
             publish_media(self, data, payload)
+        elif kind == 'timeline.create':
+            if any(item['id'] == str(payload.itemId) for item in data['canvasItems']):
+                raise ContractError('invalid_input', '对象标识已存在。', payload.itemId)
+            self._mutate(data, 'editor.create', EditorWrite(document=payload.document))
+            item = TimelineCanvasItem(id=payload.itemId, projectId=payload.document.projectId,
+                kind='timeline', title=payload.title, position=payload.position,
+                binding=dict(role='editor', objectRef=dict(id=payload.document.id, kind='timeline')))
+            self._mutate(data, 'canvas.show', CanvasShow(item=item))
         elif kind == 'timeline.publishRender':
             self._publish_render(data, payload)
         elif kind == 'canvas.createGeneration':
@@ -774,6 +783,8 @@ class CreationCanvas:
             result = self._get(data, 'result', payload.resultId)
             if result['specId'] != spec['id']:
                 raise ContractError('invalid_input', '结果不属于该生成配置。', payload.resultId)
+            if result.get('role', 'primary') != 'primary':
+                raise ContractError('result_not_adoptable', '附加产物（音轨、字幕）不能替代主结果采用。', payload.resultId)
             stream, _ = self.assets.open_media(data['project']['id'], result['asset']['assetId'])
             stream.close()
             spec['currentResultId'] = result['id']
@@ -785,7 +796,10 @@ class CreationCanvas:
             raise ContractError('capability_unsupported', '未实现该业务命令。')
 
     def item_status(self, project_id: UUID, item_id: UUID) -> dict:
-        snapshot = self.projects.snapshot(project_id)
+        return self._item_view(self.projects.snapshot(project_id), item_id)
+
+    @staticmethod
+    def _item_view(snapshot, item_id: UUID) -> dict:
         item = next((item for item in snapshot.canvasItems if item.id == item_id), None)
         if item is None:
             raise ProjectError('画布组件不在当前工程中。', 404)
@@ -814,7 +828,9 @@ class CreationCanvas:
 
     def job_states(self, project_id: UUID, object_ids: tuple[UUID, ...] = ()) -> dict:
         """Read the requested jobs and their deliveries from one snapshot; unfinished jobs when none are named."""
-        snapshot = self.projects.snapshot(project_id)
+        return self._job_views(self.projects.snapshot(project_id), object_ids)
+
+    def _job_views(self, snapshot, object_ids: tuple[UUID, ...] = ()) -> dict:
         jobs = {job.id: job for job in snapshot.jobs}
         if object_ids:
             missing = [str(identity) for identity in object_ids if identity not in jobs]
@@ -824,8 +840,11 @@ class CreationCanvas:
         else:
             selected = [job for job in snapshot.jobs if job.status not in self.TERMINAL_JOB_STATES]
         results_by_asset = {}
+        extras_by_job = {}
         for result in snapshot.results:
             results_by_asset.setdefault(result.asset.assetId, []).append(result)
+            if result.role != 'primary':
+                extras_by_job.setdefault(result.jobId, []).append(result)
         adopted_results = {spec.currentResultId for spec in snapshot.generationSpecs if spec.currentResultId}
         views = []
         for job in selected:
@@ -840,6 +859,9 @@ class CreationCanvas:
                      and not item.binding.materialOverride) or
                     (item.binding.role == 'material' and item.binding.objectRef.assetId == job.asset.assetId)]
                 view['delivery'] = {'registered': True, 'asset': view['asset'],
+                    'artifacts': [{'id': str(result.id), 'role': result.role, 'variant': result.variant,
+                        'track': result.track, 'asset': result.asset.model_dump(mode='json')}
+                        for result in extras_by_job.get(job.id, ())],
                     'adopted': any(result.id in adopted_results for result in results),
                     'canvasItems': [item.model_dump(mode='json', include={'id', 'revision', 'visible',
                         'position', 'width', 'height'}) for item in items], 'guidance': DELIVERY_GUIDANCE}
@@ -856,13 +878,26 @@ class CreationCanvas:
         return tuple(job.id for job in self.projects.snapshot(project_id).jobs
                      if job.status not in self.TERMINAL_JOB_STATES)
 
+    def _refresh(self, project_id: UUID, head, view, build):
+        """One project read per poll tick; copy and rebuild only after a commit.
+
+        Every job, result and canvas change is a commit with a new head, and the
+        views read nothing but the snapshot, so an unchanged head leaves the
+        previous view current. The head and snapshot come from the same record,
+        so a commit landing between them cannot be missed.
+        """
+        head, snapshot = self.projects.snapshot_if_changed(project_id, head)
+        return head, view if snapshot is None else build(snapshot)
+
     async def wait_jobs(self, project_id: UUID, object_ids: tuple[UUID, ...] = (), wait_seconds: float = 0,
                         until: str = 'all') -> dict:
-        """Answer for a whole set of jobs with at most one snapshot read per poll tick."""
+        """Answer for a whole set of jobs, copying the snapshot only when the project changed."""
         group = object_ids or await asyncio.to_thread(self.unfinished_jobs, project_id)
         deadline = asyncio.get_running_loop().time() + wait_seconds
+        head, state = None, None
         while True:
-            state = await asyncio.to_thread(self.job_states, project_id, group)
+            head, state = await asyncio.to_thread(self._refresh, project_id, head, state,
+                                                  lambda snapshot: self._job_views(snapshot, group))
             jobs = state['jobs']
             settled = state['terminal'] or (bool(jobs) and until == 'any' and any(
                 job['status'] in self.TERMINAL_JOB_STATES for job in jobs))
@@ -872,14 +907,16 @@ class CreationCanvas:
             await asyncio.sleep(min(0.5, remaining))
 
     async def wait_item_status(self, project_id: UUID, item_id: UUID, wait_seconds: float = 0) -> dict:
-        current = await asyncio.to_thread(self.item_status, project_id, item_id)
+        def build(snapshot):
+            return self._item_view(snapshot, item_id)
+        head, current = await asyncio.to_thread(self._refresh, project_id, None, None, build)
         deadline = asyncio.get_running_loop().time() + wait_seconds
         while current['status'] in {'queued', 'running'}:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(0.5, remaining))
-            updated = await asyncio.to_thread(self.item_status, project_id, item_id)
+            head, updated = await asyncio.to_thread(self._refresh, project_id, head, current, build)
             if updated != current:
                 return updated
         return current
@@ -976,7 +1013,7 @@ class CreationCanvas:
                     key = (str(spec.modelConfigId), spec.kind)
                     if key not in public_models:
                         config = models.resolve(str(spec.modelConfigId), 'agent' if spec.kind == 'text' else spec.kind)
-                        public_models[key] = ModelConfigPublic.model_validate({k: v for k, v in config.items() if k != 'apiKey'} | {'inputRules': input_rules(config)})
+                        public_models[key] = ModelConfigPublic.from_service(config, input_rules(config))
                     model = public_models[key]
                     spec, references = current_generation_inputs(snapshot, spec, model.inputRules, visible)
                     for reference in references:
@@ -1009,22 +1046,205 @@ class CreationCanvas:
         return dict(snapshot=snapshot, visibleItemIds=[i.id for i in snapshot.canvasItems if i.id in visible],
                     hiddenItemIds=[i.id for i in snapshot.canvasItems if i.id not in visible], edges=edges, capabilities=capabilities)
 
-    async def query(self, query: Query) -> JsonValue:
+    def project_view(self, snapshot: ProjectSnapshot, *, view: str = 'full', item_ids: tuple[UUID, ...] = (), availability=None):
+        if view == 'full' and not item_ids:
+            return snapshot
+        items_by_id = {item.id: item for item in snapshot.canvasItems}
+        for requested in item_ids:
+            if requested not in items_by_id:
+                raise ContractError('missing_object', '业务对象不存在。', requested)
+        selected_items = [items_by_id[requested] for requested in item_ids] if item_ids else list(snapshot.canvasItems)
+        selected_item_ids = {item.id for item in selected_items}
+        specs_by_id = {spec.id: spec for spec in snapshot.generationSpecs}
+        docs_by_id = {doc.id: doc for doc in snapshot.editorDocuments}
+
+        spec_ids = set()
+        doc_ids = set()
+        for item in selected_items:
+            if item.binding.role == 'generation':
+                spec_ids.add(item.binding.objectRef.id)
+            elif item.binding.role == 'empty' and item.binding.draftSpec:
+                spec_ids.add(item.binding.draftSpec.id)
+            elif item.binding.role == 'editor':
+                doc_ids.add(item.binding.objectRef.id)
+            for editor_ref in getattr(item, 'editors', ()):
+                doc_ids.add(editor_ref.id)
+        if not item_ids:
+            spec_ids = set(specs_by_id)
+            doc_ids = set(docs_by_id)
+
+        selected_specs = [spec for spec in snapshot.generationSpecs if spec.id in spec_ids]
+        selected_refs = [ref for ref in snapshot.references if ref.active and ref.targetSpecId in spec_ids]
+        for ref in selected_refs:
+            if ref.binding == 'follow_current' and ref.source.id in items_by_id:
+                source_item = items_by_id[ref.source.id]
+                if source_item.kind == 'subject':
+                    doc_ids.add(source_item.binding.objectRef.id)
+        selected_docs = [doc for doc in snapshot.editorDocuments if doc.id in doc_ids]
+        selected_results = [result for result in snapshot.results if result.specId in spec_ids]
+        selected_jobs = [job for job in snapshot.jobs if not item_ids or job.originItemId in selected_item_ids
+                         or job.inputSnapshot.spec.id in spec_ids]
+
+        if item_ids:
+            linked_asset_ids = {ref.assetId for ref in asset_references(
+                (selected_items, selected_specs, selected_refs, selected_docs, selected_results, selected_jobs))}
+            for item in selected_items:
+                current = current_asset(snapshot, item)
+                if current is not None:
+                    linked_asset_ids.add(current.id)
+            for ref in selected_refs:
+                if ref.binding == 'follow_current' and ref.source.id in items_by_id:
+                    source_asset = current_asset(snapshot, items_by_id[ref.source.id])
+                    if source_asset is not None:
+                        linked_asset_ids.add(source_asset.id)
+            selected_assets = [asset for asset in snapshot.assets if asset.id in linked_asset_ids]
+        else:
+            selected_assets = list(snapshot.assets)
+
+        if view == 'full':
+            return {
+                'format': snapshot.format,
+                'formatVersion': snapshot.formatVersion,
+                'project': snapshot.project.model_dump(mode='json'),
+                'scopedItemIds': [str(item_id) for item_id in item_ids],
+                'assets': [asset.model_dump(mode='json') for asset in selected_assets],
+                'generationSpecs': [spec.model_dump(mode='json') for spec in selected_specs],
+                'references': [ref.model_dump(mode='json') for ref in selected_refs],
+                'canvasItems': [item.model_dump(mode='json') for item in selected_items],
+                'editorDocuments': [doc.model_dump(mode='json') for doc in selected_docs],
+                'jobs': [job.model_dump(mode='json') for job in selected_jobs],
+                'results': [result.model_dump(mode='json') for result in selected_results],
+                'eventCursor': snapshot.eventCursor,
+                'undoClearedThrough': snapshot.undoClearedThrough,
+            }
+
+        visible = visible_item_ids(snapshot)
+        active_jobs = [job for job in selected_jobs if job.status in {'queued', 'running', 'interrupted'}]
+        active_ref_counts: dict[UUID, int] = {}
+        for ref in snapshot.references:
+            if ref.active:
+                active_ref_counts[ref.targetSpecId] = active_ref_counts.get(ref.targetSpecId, 0) + 1
+        canvas_summary = []
+        for item in selected_items:
+            owner_spec_id = (item.binding.objectRef.id if item.binding.role == 'generation' else
+                             item.binding.draftSpec.id if item.binding.role == 'empty' and item.binding.draftSpec else None)
+            spec = specs_by_id.get(owner_spec_id) if owner_spec_id else None
+            related_jobs = [job for job in reversed(snapshot.jobs) if job.originItemId == item.id
+                            or (owner_spec_id is not None and job.inputSnapshot.spec.id == owner_spec_id)]
+            running_job = next((job for job in related_jobs if job.status in {'queued', 'running'}), None)
+            status_job = running_job or (related_jobs[0] if related_jobs else None)
+            asset = current_asset(snapshot, item)
+            canvas_summary.append({
+                'id': str(item.id),
+                'kind': item.kind,
+                'title': item.title,
+                'revision': item.revision,
+                'visible': item.id in visible,
+                'locked': item.locked,
+                'parentId': str(item.parentId) if item.parentId else None,
+                'position': item.position.model_dump(mode='json'),
+                'width': item.width,
+                'height': item.height,
+                'bindingRole': item.binding.role,
+                'specId': str(spec.id) if spec else None,
+                'specRevision': spec.revision if spec else None,
+                'modelConfigId': str(spec.modelConfigId) if spec and spec.modelConfigId else None,
+                'currentResultId': str(spec.currentResultId) if spec and spec.currentResultId else None,
+                'activeReferenceCount': active_ref_counts.get(spec.id, 0) if spec else 0,
+                'promptPreview': (spec.prompt or '')[:120] if spec else None,
+                'currentAssetId': str(asset.id) if asset else None,
+                'editorId': str(item.binding.objectRef.id) if item.binding.role == 'editor' else None,
+                'status': status_job.status if status_job else 'idle',
+            })
+        model_entries = (
+            availability.catalog() if availability is not None
+            else gateway().models(self.projects.local.repository).list()
+        )
+        result = {
+            'view': 'summary',
+            'project': snapshot.project.model_dump(mode='json'),
+            'eventCursor': snapshot.eventCursor,
+            'counts': {
+                'canvasItems': len(snapshot.canvasItems),
+                'visibleCanvasItems': len(visible),
+                'generationSpecs': len(snapshot.generationSpecs),
+                'activeReferences': sum(1 for ref in snapshot.references if ref.active),
+                'assets': len(snapshot.assets),
+                'editorDocuments': len(snapshot.editorDocuments),
+                'jobs': len(snapshot.jobs),
+                'activeJobs': sum(1 for job in snapshot.jobs if job.status in {'queued', 'running', 'interrupted'}),
+                'results': len(snapshot.results),
+            },
+            'canvasItems': canvas_summary,
+            'assets': [{
+                'id': str(asset.id),
+                'name': asset.name,
+                'kind': asset.kind,
+                'revision': asset.revision,
+                'fingerprint': asset.fingerprint,
+                'size': asset.metadata.size,
+                'durationSeconds': asset.metadata.durationSeconds,
+                'width': asset.metadata.width,
+                'height': asset.metadata.height,
+                'hasAudio': asset.metadata.hasAudio,
+            } for asset in selected_assets],
+            'editorDocuments': [{
+                'id': str(doc.id),
+                'kind': doc.kind,
+                'revision': doc.revision,
+            } for doc in selected_docs],
+            'activeJobs': [{
+                'id': str(job.id),
+                'revision': job.revision,
+                'status': job.status,
+                'phase': job.phase,
+                'specId': str(job.inputSnapshot.spec.id),
+                'originItemId': str(job.originItemId) if job.originItemId else None,
+            } for job in active_jobs],
+            'models': [{
+                'id': model['id'],
+                'kind': model['kind'],
+                'modelId': model['modelId'],
+                'protocol': model.get('protocol'),
+                'connectionType': model.get('connectionType'),
+                'videoAdapter': model.get('videoAdapter'),
+                **({'availabilityStatus': model['availability']['status']}
+                   if isinstance(model.get('availability'), dict) else {}),
+            } for model in model_entries],
+        }
+        if item_ids:
+            result['scopedItemIds'] = [str(item_id) for item_id in item_ids]
+        return result
+
+    def generation_precheck(self, snapshot: ProjectSnapshot, spec_ids: tuple[UUID, ...], *, generation=None) -> dict:
+        if generation is None:
+            from opendirector.application.creation_generation import CreationGeneration
+            generation = CreationGeneration(self.projects, gateway().models(self.projects.local.repository))
+        return generation.precheck(snapshot, spec_ids)
+
+    async def query(self, query: Query, *, generation=None, availability=None) -> JsonValue:
         if query.type == 'canvas.status':
             return await self.wait_item_status(query.projectId, query.objectId, query.waitSeconds)
         if query.type == 'job.status':
             return await self.wait_jobs(query.projectId, query.objectIds, query.waitSeconds, query.until)
+        if query.type == 'receipt.get':
+            return to_jsonable_python(await asyncio.to_thread(self.projects.receipt, query.projectId, query.objectId))
         if query.type == 'asset.preview':
             target = self.projects.local.state_dir / 'previews' / str(query.projectId)
             return await asyncio.to_thread(CreationAssets(self.projects).preview, query.projectId, query.objectId, target)
-        return to_jsonable_python(await asyncio.to_thread(self.query_snapshot, query))
+        return to_jsonable_python(await asyncio.to_thread(
+            self.query_snapshot, query, generation=generation, availability=availability,
+        ))
 
-    def query_snapshot(self, query):
+    def query_snapshot(self, query, *, generation=None, availability=None):
         from opendirector.application.creation_history import CreationHistory
         snapshot = self.projects.snapshot(query.projectId)
         history = CreationHistory(self.projects)
         if query.type == 'project.get':
-            return snapshot
+            resolved_availability = availability or getattr(generation, 'availability', None)
+            return self.project_view(snapshot, view=query.view, item_ids=query.itemIds, availability=resolved_availability)
+        if query.type == 'generation.precheck':
+            return self.generation_precheck(snapshot, query.specIds, generation=generation)
         if query.type == 'generationSpec.versions':
             return history.versions(query.projectId, query.objectId)
         if query.type == 'canvas.versions':
@@ -1034,9 +1254,20 @@ class CreationCanvas:
         if query.type == 'asset.usage':
             assets = [a for a in snapshot.assets if query.objectId is None or a.id == query.objectId]
             return [history.usage(snapshot, a.id) for a in assets[query.offset:query.offset+query.limit]]
-        snapshots = [snapshot] if query.revision is None else [record.snapshot for record in self.projects.history(query.projectId)]
-        for state in snapshots:
+        def find(state):
             for (kind, object_id), value in object_index(state).items():
-                if object_id == query.objectId and (query.type != 'job.get' or kind == 'job') and (query.revision is None or value.revision == query.revision):
+                if (object_id == query.objectId
+                        and (query.type != 'job.get' or kind == 'job')
+                        and (query.revision is None or value.revision == query.revision)):
                     return value
+            return None
+
+        found = find(snapshot)
+        if found is not None:
+            return found
+        if query.revision is not None:
+            for record in self.projects.records(query.projectId):
+                found = find(record.snapshot)
+                if found is not None:
+                    return found.model_copy(deep=True)
         raise ContractError('missing_object', '未找到该对象或历史版本。', query.objectId)

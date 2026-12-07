@@ -26,8 +26,10 @@ test("unknown 429 includes service load without diagnosing account quota", () =>
     const value = failure({ category: "rate_limit", httpStatus: 429, message });
     setActiveLocale("en-US");
     assert.match(generationFailureMessage(value), /busy|overload/i);
+    assert.doesNotMatch(generationFailureMessage(value), /quota|balance/i);
     setActiveLocale("zh-CN");
     assert.match(generationFailureMessage(value), /服务繁忙/);
+    assert.doesNotMatch(generationFailureMessage(value), /额度|余额/);
   }
 });
 
@@ -112,6 +114,35 @@ test("Kling content-policy rejection remains explicit in both languages", () => 
   assert.match(generationFailureMessage(value), /content policy/);
   setActiveLocale("zh-CN");
   assert.match(generationFailureMessage(value), /内容政策/);
+});
+
+test("local subtitle refusals keep their specific guidance in both languages", () => {
+  const value = failure({
+    category: "input",
+    message: "字幕时间轴超出视频时长，请改用与该视频对应的 SRT。",
+  });
+  setActiveLocale("en-US");
+  assert.match(generationFailureMessage(value), /subtitle timeline/i);
+  assert.match(generationFailureMessage(value), /referenced video/i);
+  setActiveLocale("zh-CN");
+  assert.match(generationFailureMessage(value), /字幕时间轴/);
+  assert.match(generationFailureMessage(value), /对应的 SRT/);
+});
+
+test("a stored object-storage failure keeps its storage guidance in both languages", () => {
+  for (const message of [
+    "该任务需要先配置对象存储，方舟只能拉取可访问的地址。",
+    "素材上传失败，请检查对象存储配置后重试。",
+    "字幕上传失败，请检查对象存储配置后重试。",
+    "视频上传失败，请检查对象存储配置后重试。",
+  ]) {
+    const value = failure({ category: "input", httpStatus: 422, message });
+    setActiveLocale("en-US");
+    assert.match(generationFailureMessage(value), /object storage/i);
+    assert.doesNotMatch(generationFailureMessage(value), /[㐀-鿿]/);
+    setActiveLocale("zh-CN");
+    assert.match(generationFailureMessage(value), /对象存储/);
+  }
 });
 
 test("submission unknown failures remain explicit", () => {

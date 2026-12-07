@@ -87,7 +87,7 @@ export const canvasWorkspace = {
 
   "canvas.workspace.empty.title": "Empty canvas",
   "canvas.workspace.empty.hint":
-    "Choose Add node on the left, or drag your files onto the canvas.",
+    "Choose a node type in the toolbar, or drag files onto the canvas.",
   "canvas.workspace.empty.browseExamples": "Browse example canvases",
 
   "canvas.workspace.loading.opening": "Opening canvas…",
@@ -233,6 +233,13 @@ export const canvasWorkspace = {
     other: "Copied {count} nodes",
   },
   "canvas.workspace.toast.selectEditable": "Select an editable node first.",
+  "canvas.workspace.toast.clipboardWriteFailed": "Could not write to the system clipboard.",
+  "canvas.workspace.toast.clipboardPasteShortcut": "Use {shortcut} to paste from the clipboard.",
+  "canvas.workspace.toast.clipboardImageFailed": "Could not paste this image. Copy it as an image or save it and upload the file.",
+  "canvas.workspace.toast.clipboardTextTooLong": "The clipboard text exceeds the text node size limit.",
+  "canvas.workspace.clipboard.imageName": "Pasted image",
+  "canvas.workspace.toast.clipboardLocalOnly": "Paste these nodes in this tab. Clipboard sharing is unavailable.",
+  "canvas.workspace.toast.preparingClipboard": "Preparing nodes for cross-tab paste…",
   "canvas.workspace.toast.cutLocked":
     "The node or its members are protected by a locked reference; nothing was cut.",
   "canvas.workspace.toast.cut": {

@@ -85,6 +85,81 @@ class Turn(BaseModel):
     skills: list[str] = Field(default_factory=list, max_length=1)
     mode: InteractionMode = 'auto'
     planOnly: bool = False
+    revisionOf: UUID | None = None
+    expectedRevision: int | None = None
+
+
+def superseded_turn_ids(messages):
+    """Turn ids a revision replaced; they stay in history but leave the active path.
+
+    The link is one field per turn, so the active path is derived from the chain
+    instead of from message positions.
+    """
+    return {str(message['revisionOf']) for message in messages if message.get('revisionOf')}
+
+
+def active_messages(messages):
+    """Messages of the surviving attempt, in order.
+
+    A revised turn keeps the replaced request and its reply in history for
+    traceability, but neither may reach the next attempt's context. The reply id
+    repeats the rule used when a turn is accepted.
+    """
+    gone = superseded_turn_ids(messages)
+    reply_ids = {str(uuid5(UUID(turn_id), 'assistant')) for turn_id in gone}
+    return [message for message in messages
+            if str(message.get('id')) not in gone and str(message.get('id')) not in reply_ids]
+
+
+def revision_error(messages, revision_of):
+    """Why a turn may not be revised, or None when it may.
+
+    Only the newest turn can be revised, and only once: a second revision would
+    have to pick between competing successors.
+    """
+    if revision_of in superseded_turn_ids(messages):
+        return '这条消息已经修订过，请编辑最新一条。'
+    if revision_of not in {message['id'] for message in messages}:
+        return '找不到要修订的消息，请刷新后重试。'
+    turns = [message['id'] for message in messages if message.get('role') == 'user']
+    if not turns or turns[-1] != revision_of:
+        return '只能修订刚才停止的那条消息。'
+    reply = next((message for message in messages
+                  if message['id'] == str(uuid5(UUID(revision_of), 'assistant'))), None)
+    if reply is None or reply.get('status') not in {'stopped', 'interrupted'}:
+        return '只能修订已停止的消息。'
+    return None
+
+
+def inherited_jobs(messages, revision_of, jobs=()):
+    """Jobs the replaced turn already had accepted, so a retry does not repeat them.
+
+    The command id is the idempotency key the host derives from the turn and call,
+    so it is always present. The job record only exists when the submission was
+    accepted; ``jobId`` stays None for a call that never produced one, which is
+    what tells the new attempt to submit rather than reuse.
+
+    Only the identity of the inherited calls is written here, because only that
+    cannot change. Job status, its asset and its error belong to the job record:
+    a copy taken at the moment the new turn is written goes stale as soon as the
+    job progresses, and an expanded view that reads it would report a state that
+    is no longer true. Readers that want the current state query the job by the
+    ids kept here; a missing or failed lookup must not be read as proof that
+    resubmitting a side-effectful call is safe.
+    """
+    reply = next((message for message in messages
+                  if message['id'] == str(uuid5(UUID(revision_of), 'assistant'))), None)
+    if not reply:
+        return []
+    turn = UUID(revision_of)
+    by_call = {str(job.agentCallId): job for job in jobs if str(job.agentRunId) == revision_of}
+    snapshot = []
+    for tool in reply.get('tools', []):
+        job = by_call.get(str(tool.get('id')))
+        snapshot.append({'commandId': str(agent_command_id(turn, tool.get('id'))),
+                         'callId': tool.get('id'), 'name': tool.get('name'),
+                         'jobId': str(job.id) if job else None})
+    return snapshot
 
 
 def draft_content_is_empty(content):
@@ -175,7 +250,8 @@ class Conversations:
                begin: dict | None = None, begin_segment: dict | None = None,
                finish: dict | None = None, conversation_id: UUID | None = None,
                finish_turn_id: UUID | None = None, edited_documents: dict[str, int] | None = None,
-               before_begin=None, agent_session: str | None = None) -> dict:
+               before_begin=None, expected_revision: int | None = None,
+               agent_session: str | None = None) -> dict:
         finish_mono, finish_at = (_monotonic(), _utc_now()) if finish is not None else (None, None)
         mutating = draft is not None or begin is not None or begin_segment is not None or finish is not None
         with self.projects.local.transaction() as db:
@@ -203,6 +279,16 @@ class Conversations:
                        for conversation in [value, *value.get('archivedConversations', [])]
                        for message in conversation['messages']):
                     raise ProjectError('这条消息已接受，请读取对话，不要重复发送。', 409)
+                expected = begin.pop('expectedRevision', expected_revision)
+                if expected is not None and expected != value.get('revision', 0):
+                    raise ProjectError('对话已在别处更新，请刷新后重试。', 409)
+                revision_of = begin.get('revisionOf')
+                if revision_of is not None:
+                    blocked = revision_error(value['messages'], str(revision_of))
+                    if blocked:
+                        raise ProjectError(blocked, 409)
+                    begin['inheritedJobs'] = inherited_jobs(value['messages'], str(revision_of),
+                        self.projects.snapshot(project_id).jobs)
                 if before_begin is not None:
                     before_begin()
                 if agent_session is not None:
@@ -213,7 +299,8 @@ class Conversations:
                     'role': 'assistant', 'text': '', 'status': 'streaming', 'turnId': begin['id'],
                     'startedAt': _utc_now(),
                     **{key: begin[key] for key in ('model', 'modelIsCliDefault', 'runtime') if key in begin}})
-                value.update(draft='', draftContent=None, assets=[], skills=[])
+                value.update(draft='', draftContent=None, assets=[], skills=[],
+                             revision=value.get('revision', 0) + 1)
                 changed = True
             if begin_segment is not None:
                 if before_begin is not None:
@@ -237,6 +324,7 @@ class Conversations:
                     value['messages'] = [segment_msg if message['id'] == started_reply_id else message for message in value['messages']]
                 else:
                     value['messages'].append(segment_msg)
+                value['revision'] = value.get('revision', 0) + 1
                 changed = True
             if finish is not None:
                 # Unlike job results, directly published files can later be deleted.
@@ -315,6 +403,16 @@ class Conversations:
                    for conversation in [value, *value.get('archivedConversations', [])]
                    for item in conversation['messages']):
                 raise ProjectError('这条消息已接受，请读取对话，不要重复发送。', 409)
+            expected = message.pop('expectedRevision', None)
+            if expected is not None and expected != value.get('revision', 0):
+                raise ProjectError('对话已在别处更新，请刷新后重试。', 409)
+            revision_of = message.get('revisionOf')
+            if revision_of is not None:
+                blocked = revision_error(value['messages'], str(revision_of))
+                if blocked:
+                    raise ProjectError(blocked, 409)
+                message['inheritedJobs'] = inherited_jobs(value['messages'], str(revision_of),
+                    self.projects.snapshot(project_id).jobs)
             if 'queueSeq' in value:
                 value['_queueSeq'] = value.pop('queueSeq')
             value['_queueSeq'] = value.get('_queueSeq', 0) + 1
@@ -354,7 +452,8 @@ class Conversations:
                 'role': 'assistant', 'text': '', 'status': 'streaming', 'turnId': pending['id'],
                 'startedAt': _utc_now(),
                 **{key: pending[key] for key in ('model', 'modelIsCliDefault', 'runtime') if key in pending}})
-            value.update(draft='', draftContent=None, assets=[], skills=[])
+            value.update(draft='', draftContent=None, assets=[], skills=[],
+                         revision=value.get('revision', 0) + 1)
             durable_json(file, value)
             # Same boundary as update(begin): the clock starts once the write succeeded, inside the transaction.
             with self._started_lock:
@@ -1003,6 +1102,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                 'modelIsCliDefault': base['model_is_cli_default'],
                 'thinking': value.thinking,
                 'status': 'complete',
+                **({'revisionOf': str(value.revisionOf)} if value.revisionOf is not None else {}),
+                **({'expectedRevision': value.expectedRevision} if value.expectedRevision is not None else {}),
                 **({'mode': value.mode} if value.mode != 'auto' else {}),
                 **({'planOnly': True} if value.planOnly else {}),
                 **({'modelConfigId': model_cfg_id} if model_cfg_id else {}),
@@ -1043,9 +1144,10 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         segment_claimed = segment_meta is not None
         effective_task_id = plan.get('task_id') or turn_id
         current_plan = (segment_meta or {}).get('task', {}).get('plan')
-        text, status, error = '', 'complete', None
+        text, status, error, error_code = '', 'complete', None, None
         activities: list[dict] = []
         edited_documents: dict[str, int] = {}
+        positions: dict[str, int] = {}
         sources: dict = {}
         previous_sources: dict = {}
         steps = None
@@ -1081,7 +1183,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                         runtime=message['runtime'],
                         referenced_asset_ids=[item['id'] for item in (message.get('assets') or [])],
                         plan_only=plan_only,
-                        continue_existing=mode == 'ask',
+                        continue_existing=mode == 'ask' and not message.get('revisionOf'),
                     )
                     segment_claimed = True
                     effective_task_id = UUID(task_record['taskId'])
@@ -1100,7 +1202,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
             chain.events.put({'type': 'start', 'turnId': str(turn_id), 'conversation': enriched_start})
             reply_id = str(uuid5(turn_id, 'assistant'))
             non_queued = [
-                item for item in saved['messages']
+                item for item in active_messages(saved['messages'])
                 if item.get('status') not in {'queued', 'cancelled'}
             ]
             if segment_meta is None:
@@ -1208,14 +1310,16 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                         # Measurement is a side ledger: the per-call numbers must
                         # not become part of the tool call the turn persists.
                         agent_timing.note(timing, event)
-                        previous = next((item for item in activities if item['id'] == event['id']), None)
+                        position = positions.get(event['id'])
+                        previous = activities[position] if position is not None else None
                         activity = {**{key: item for key, item in event.items()
                                        if key not in {'type', 'timing'}},
                                     'textOffset': previous['textOffset'] if previous else len(text)}
-                        if previous is None:
+                        if position is None:
+                            positions[event['id']] = len(activities)
                             activities.append(activity)
                         else:
-                            activities[activities.index(previous)] = activity
+                            activities[position] = activity
                         event = {'type': 'tool', **activity}
                     chain.events.put(event)
         except asyncio.CancelledError:
@@ -1224,6 +1328,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         except Exception as failure:
             # Persist partial output even when an integration fails unexpectedly.
             status = 'interrupted'
+            error_code = failure.code if isinstance(failure, ProjectError) else 'operation_rejected'
             if isinstance(failure, ProjectError):
                 error = localized_error_for_language(
                     plan.get('accept_language'), chinese=str(failure),
@@ -1261,7 +1366,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                     'thinking': plan['thinking'],
                     'tools': activities,
                     'sources': list(sources.values()),
-                    **({'plan': steps} if steps is not None else {})}, conversation_id=chain.conversation_id,
+                    **({'plan': steps} if steps is not None else {}),
+                    **({'error': error, 'errorCode': error_code} if error else {})},
+                    conversation_id=chain.conversation_id,
                     finish_turn_id=turn_id, edited_documents=edited_documents)
                 saved = await asyncio.to_thread(_enrich_conversation, project_id, saved, decisions, None)
             except Exception:

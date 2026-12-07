@@ -958,3 +958,216 @@ def test_background_turn_keeps_write_session_and_checks_revisions(assistant, mon
     with store.transaction() as db:
         assert db.execute('SELECT 1 FROM sessions WHERE id=?',
                           (store.agent_session_key(run_session),)).fetchone() is None
+
+
+def previous_fold(events):
+    """How a turn folded tool events before they were indexed by call ID."""
+    activities, text = [], ''
+    for event in events:
+        if event['type'] == 'delta':
+            text += event['text']
+        if event['type'] != 'tool':
+            continue
+        previous = next((item for item in activities if item['id'] == event['id']), None)
+        activity = {**{key: value for key, value in event.items() if key not in {'type', 'timing'}},
+                    'textOffset': previous['textOffset'] if previous else len(text)}
+        if previous is None:
+            activities.append(activity)
+        else:
+            activities[activities.index(previous)] = activity
+    return activities
+
+
+@pytest.mark.parametrize('calls', [3, 2500])
+def test_tool_records_keep_order_status_and_first_offset_across_many_events(assistant, monkeypatch, calls):
+    client, path, _ = assistant
+    events = [{'type': 'delta', 'text': 'Start. '}]
+    for index in range(calls):
+        identity = f'cli:{index}'
+        events.append({'type': 'tool', 'id': identity, 'name': 'opendirector job wait', 'status': 'running',
+                       'timing': {'spawn': 0.1}})
+        if index % 2:
+            events.append({'type': 'delta', 'text': f'{index} '})
+        if index >= 1:
+            events.append({'type': 'tool', 'id': f'cli:{index - 1}', 'name': 'opendirector job wait',
+                           'status': 'failed' if index % 7 == 0 else 'complete', 'result': str(index)})
+    events.append({'type': 'tool', 'id': f'cli:{calls - 1}', 'name': 'opendirector job wait', 'status': 'complete'})
+    events.append({'type': 'tool', 'id': 'cli:0', 'name': 'opendirector job wait', 'status': 'complete', 'result': 'again'})
+
+    async def stream(self, run):
+        for event in events:
+            yield event
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    cid = client.get(path).json()['conversationId']
+    saved = frames(send(client, path, cid, 'Wait'))[-1]['conversation']['messages'][-1]
+    assert saved['tools'] == previous_fold(events)
+    assert [item['id'] for item in saved['tools']] == [f'cli:{index}' for index in range(calls)]
+    assert all('timing' not in item for item in saved['tools'])
+
+
+def test_wait_outcome_streams_over_sse_and_persists_across_conversation_reload(assistant, monkeypatch):
+    client, path, _ = assistant
+    all_expired = {
+        'kind': 'job.status', 'settled': False, 'satisfied': False,
+        'until': 'all', 'waitSeconds': 60, 'statuses': {'running': 2},
+    }
+    any_satisfied = {
+        'kind': 'job.status', 'settled': False, 'satisfied': True,
+        'until': 'any', 'waitSeconds': 60, 'statuses': {'succeeded': 1, 'running': 1},
+    }
+    zero_duration = {
+        'kind': 'job.status', 'settled': False, 'satisfied': True,
+        'until': 'all', 'waitSeconds': 0, 'statuses': {'running': 1},
+    }
+    settled = {
+        'kind': 'job.status', 'settled': True, 'satisfied': True,
+        'until': 'all', 'waitSeconds': 60, 'statuses': {'succeeded': 2},
+    }
+    events = [
+        {'type': 'tool', 'id': 'cli:1', 'name': 'opendirector job wait', 'status': 'running',
+         'arguments': {'type': 'job.status', 'waitSeconds': 60, 'until': 'all'}},
+        {'type': 'tool', 'id': 'cli:1', 'name': 'opendirector job wait', 'status': 'complete',
+         'arguments': {'type': 'job.status', 'waitSeconds': 60, 'until': 'all'}, 'waitOutcome': all_expired},
+        {'type': 'tool', 'id': 'cli:2', 'name': 'opendirector job wait', 'status': 'complete',
+         'arguments': {'type': 'job.status', 'waitSeconds': 60, 'until': 'any'}, 'waitOutcome': any_satisfied},
+        {'type': 'tool', 'id': 'cli:3', 'name': 'opendirector query', 'status': 'complete',
+         'arguments': {'type': 'job.status', 'waitSeconds': 0}, 'waitOutcome': zero_duration},
+        {'type': 'tool', 'id': 'cli:4', 'name': 'opendirector job wait', 'status': 'complete',
+         'arguments': {'type': 'job.status', 'waitSeconds': 60, 'until': 'all'}, 'waitOutcome': settled},
+        {'type': 'delta', 'text': 'Done.'},
+    ]
+
+    async def stream(self, run):
+        for event in events:
+            yield event
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    cid = client.get(path).json()['conversationId']
+    streamed = frames(send(client, path, cid, 'Check jobs'))
+    tool_frames = [frame for frame in streamed if frame.get('type') == 'tool' and frame.get('waitOutcome')]
+    expected = [all_expired, any_satisfied, zero_duration, settled]
+    assert [frame['waitOutcome'] for frame in tool_frames] == expected
+
+    reloaded = client.get(path).json()['messages'][-1]
+    assert [tool['status'] for tool in reloaded['tools']] == ['complete'] * 4
+    assert [tool.get('waitOutcome') for tool in reloaded['tools']] == expected
+
+
+def test_cli_transport_wait_outcome_persists_identically_for_numeric_string_and_number_across_reopen(tmp_path, monkeypatch):
+    import asyncio
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from uuid import UUID
+    from opendirector.agent.cli_transport import start_server
+    from opendirector.agent.gateway import ToolGateway
+    from opendirector.agent.tools import AgentTools
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.domain.creation.generation import ImageGenerationSpec, InputSnapshot, Job
+    from opendirector.domain.creation.models import ModelSnapshot
+    from opendirector.domain.creation.project import ProjectSnapshot
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    local = LocalProjects(tmp_path)
+    projects = CreationProjects(local)
+    session = str(uuid4())
+    pid = uuid4()
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+
+    model_id, spec_id = uuid4(), uuid4()
+    spec = ImageGenerationSpec(
+        id=spec_id, projectId=pid, kind='image', purpose='generation', modelConfigId=model_id, prompt='Wait check',
+    )
+    model = ModelSnapshot(
+        modelConfigId=model_id, kind='image', modelId='demo', url='https://model.test/v1', protocol='openai', connectionType='api',
+    )
+    snapshot = InputSnapshot(spec=spec, model=model)
+    running_job = Job(
+        id=uuid4(), projectId=pid, inputSnapshot=snapshot, inputFingerprint=snapshot.fingerprint(),
+        execution=dict(kind='image', size='2K'), status='running',
+    )
+
+    monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
+    monkeypatch.setattr(agent, 'skills', empty_skills)
+    config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
+              'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
+    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args: dict(config))
+
+    async def stream(self, run):
+        business = AgentTools(CreationProjects(LocalProjects(tmp_path)), None, ModelConfigs(tmp_path))
+        gateway = ToolGateway(business, run)
+        queue = asyncio.Queue()
+        sock_dir = Path(tempfile.mkdtemp(prefix='od-'))
+        endpoint = str(sock_dir / 'cli.sock')
+        pending = set()
+        server, bridge_env = await start_server(gateway, queue, endpoint, pending)
+        try:
+            requests = [
+                ('str-wait', {'type': 'job.status', 'objectIds': [str(running_job.id)], 'waitSeconds': '0.05', 'until': 'all'}),
+                ('num-wait', {'type': 'job.status', 'objectIds': [str(running_job.id)], 'waitSeconds': 0.05, 'until': 'all'}),
+                ('str-zero', {'type': 'job.status', 'objectIds': [str(running_job.id)], 'waitSeconds': '0'}),
+            ]
+            for req_id, arguments in requests:
+                if bridge_env:
+                    reader, writer = await asyncio.open_connection(
+                        bridge_env['OPENDIRECTOR_AGENT_HOST'], int(bridge_env['OPENDIRECTOR_AGENT_PORT']),
+                    )
+                else:
+                    reader, writer = await asyncio.open_unix_connection(endpoint)
+                payload = {
+                    'id': req_id, 'cliCommand': 'opendirector job wait',
+                    'projectId': str(run.project_id), 'name': 'query', 'arguments': arguments,
+                }
+                writer.write((json.dumps(payload) + '\n').encode())
+                await writer.drain()
+                response = json.loads(await reader.readline())
+                assert response['error'] is None, response
+                writer.close()
+                await writer.wait_closed()
+                yield await asyncio.wait_for(queue.get(), 5)
+                yield await asyncio.wait_for(queue.get(), 5)
+            yield {'type': 'delta', 'text': 'Checked.'}
+        finally:
+            await gateway.close()
+            server.close()
+            await server.wait_closed()
+            await asyncio.gather(*pending, return_exceptions=True)
+            shutil.rmtree(sock_dir, ignore_errors=True)
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    root = f'/api/creation/projects/{pid}'
+    with TestClient(create_app(local), headers=headers) as client:
+        assert client.post(root + '/commands', json={
+            'type': 'project.create', 'projectId': str(pid), 'commandId': str(uuid4()), 'payload': {'name': 'Transport Wait'},
+        }).status_code == 200
+        assert client.post(root + '/open').status_code == 200
+
+        def add_running_job(before):
+            data = before.model_dump()
+            data['generationSpecs'] = [spec]
+            data['jobs'] = [running_job]
+            return ProjectSnapshot.model_validate(data)
+
+        seed = parse_command(dict(commandId=uuid4(), projectId=pid, type='generationSpec.create', expectedVersions=[], payload={'spec': spec}))
+        projects.commit(seed, add_running_job, session=session)
+
+        path = root + '/assistant'
+        cid = client.get(path).json()['conversationId']
+        streamed = frames(send(client, path, cid, 'Check running job'))
+        tool_frames = [frame for frame in streamed if frame.get('type') == 'tool' and frame.get('waitOutcome')]
+        assert len(tool_frames) == 3
+
+    with TestClient(create_app(LocalProjects(tmp_path)), headers=headers) as reopened:
+        saved = reopened.get(f'/api/creation/projects/{UUID(str(pid))}/assistant').json()['messages'][-1]
+        outcomes = [tool.get('waitOutcome') for tool in saved['tools']]
+        expected_expired = {
+            'kind': 'job.status', 'settled': False, 'satisfied': False,
+            'until': 'all', 'waitSeconds': 0.05, 'statuses': {'running': 1},
+        }
+        expected_zero = {
+            'kind': 'job.status', 'settled': False, 'satisfied': True,
+            'until': 'all', 'waitSeconds': 0.0, 'statuses': {'running': 1},
+        }
+        assert outcomes == [expected_expired, expected_expired, expected_zero]
+        assert outcomes[0] == outcomes[1]

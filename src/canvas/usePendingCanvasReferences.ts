@@ -96,7 +96,7 @@ export function usePendingCanvasReferences(
       // Menus and open editors own their dismissal, including ARIA-based modals.
       if (
         event.target instanceof Element &&
-        event.target.closest('[role="menu"],dialog:modal,[aria-modal="true"]')
+        event.target.closest('[role="menu"],dialog:modal,[aria-modal="true"],.cw-text-editor,.cw-composer-dock,.cw-text-window-backdrop')
       )
         return;
       event.preventDefault();

@@ -36,6 +36,18 @@ export function ExampleCanvasDialog({
   }, []);
 
   const busy = entries.some((entry) => isRunning(entry.id));
+  const settled = entries.every((entry) => {
+    const phase = statuses[entry.id]?.phase;
+    return phase === undefined || phase === "done";
+  });
+  const done = settled && entries.some((entry) => statuses[entry.id]?.phase === "done");
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => closeRef.current(), 600);
+    return () => window.clearTimeout(timer);
+  }, [done]);
 
   return (
     <dialog

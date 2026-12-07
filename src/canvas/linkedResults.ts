@@ -44,6 +44,7 @@ export function captureEditorSource(
 }
 export interface LinkedMediaResult {
   assetId?: string;
+  motionRenderJobId?: string;
   byteSize?: number;
   kind: "image" | "video" | "audio";
   src: string;

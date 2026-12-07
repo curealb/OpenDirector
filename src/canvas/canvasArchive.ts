@@ -225,7 +225,11 @@ export async function buildCanvasArchive(
       if (
         MEDIA_FIELDS.has(key) &&
         typeof entry === "string" &&
-        (/^(data|blob):/i.test(entry) || parseAssetSource(entry))
+        (/^(data|blob):/i.test(entry) ||
+          parseAssetSource(entry) ||
+          /^\/api\/creation\/projects\/[0-9a-f-]{8,64}\/assets\/[0-9a-f-]{8,64}\/(?:content|browser-image)$/i.test(
+            entry,
+          ))
       )
         record[key] = await register(entry, ownTitle, ownType, ownProvenance);
       else if (typeof entry === "object")
@@ -243,6 +247,45 @@ export async function buildCanvasArchive(
     view.src = await register(view.src, view.title, view.mimeType);
   }
   await visit(copy, document.title, "");
+  if (paths.size > 0) {
+    const exportMap = new Map<string, string>();
+    for (const [origSrc, pendingPath] of paths) {
+      const archivePath = await pendingPath;
+      exportMap.set(origSrc, archivePath);
+      const parsedAsset = parseAssetSource(origSrc);
+      if (parsedAsset) {
+        exportMap.set(
+          `/api/creation/projects/${parsedAsset.projectId}/assets/${parsedAsset.assetId}/content`,
+          archivePath,
+        );
+        exportMap.set(
+          `/api/creation/projects/${parsedAsset.projectId}/assets/${parsedAsset.assetId}/browser-image`,
+          archivePath,
+        );
+      }
+      try {
+        const parsed = new URL(origSrc, "http://127.0.0.1");
+        if (parsed.pathname.startsWith("/api/creation/projects/")) {
+          exportMap.set(parsed.pathname, archivePath);
+        }
+      } catch {}
+    }
+    const rewriteWeb = (s: string) => {
+      let cur = s;
+      for (const [oldU, newU] of exportMap) {
+        if (cur.includes(oldU)) cur = cur.split(oldU).join(newU);
+      }
+      return cur;
+    };
+    for (const node of [...copy.nodes, ...(copy.hiddenNodes ?? [])]) {
+      const web = node.data.motion?.web;
+      if (web) {
+        web.html = rewriteWeb(web.html);
+        web.css = rewriteWeb(web.css);
+        if (web.script) web.script = rewriteWeb(web.script);
+      }
+    }
+  }
 
   const canvasJson = `${JSON.stringify(copy, null, 2)}\n`;
   if (/:\s*"blob:/i.test(canvasJson))
@@ -432,6 +475,7 @@ export async function readCanvasArchive(
       if (provenance) provenances.set(asset.path, provenance);
     }
   const restored = new Set<string>();
+  const restoredUrls = new Map<string, string>();
   // Keyed by the inline data URL the document ends up holding.
   const provenance = new Map<string, ArchiveProvenance>();
   const visit = (value: unknown): void => {
@@ -453,6 +497,7 @@ export async function readCanvasArchive(
       const url = `data:${type};base64,${base64(bytes)}`;
       record[key] = url;
       restored.add(entry);
+      restoredUrls.set(entry, url);
       const known = provenances.get(entry);
       if (known) provenance.set(url, known);
     }
@@ -462,6 +507,23 @@ export async function readCanvasArchive(
       view.src?.startsWith(`${CANVAS_ASSET_DIRECTORY}/`) && files.has(view.src),
   );
   visit(document);
+  if (restoredUrls.size > 0) {
+    const rewriteRestored = (s: string) => {
+      let cur = s;
+      for (const [archivePath, dataUrl] of restoredUrls) {
+        if (cur.includes(archivePath)) cur = cur.split(archivePath).join(dataUrl);
+      }
+      return cur;
+    };
+    for (const node of [...document.nodes, ...(document.hiddenNodes ?? [])]) {
+      const web = node.data.motion?.web;
+      if (web) {
+        web.html = rewriteRestored(web.html);
+        web.css = rewriteRestored(web.css);
+        if (web.script) web.script = rewriteRestored(web.script);
+      }
+    }
+  }
   for (const { view, identity } of bundledViews) {
     const original = view.asset;
     view.importIdentity = original

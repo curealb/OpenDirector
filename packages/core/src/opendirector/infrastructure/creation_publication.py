@@ -19,6 +19,7 @@ from opendirector.domain.creation.run_layout import reflow_runs
 from opendirector.domain.creation.validation import ContractError, validate_command, validate_published_plans
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.creation_files import cleanup_staging, delete_files, install_files
+from opendirector.infrastructure.creation_commit_log import HistoryFact
 from opendirector.infrastructure.creation_records import (
     CommitIntent, CommitRecord, Manifest, durable_json, object_changes,
 )
@@ -34,6 +35,8 @@ def _canvas_placements(command, snapshot):
         payload = operation.payload
         if operation.type in {'canvas.show', 'canvas.createGeneration'} and payload.positionSpace is not None:
             target_ids[payload.item.id] = None
+        elif operation.type == 'timeline.create':
+            target_ids[payload.itemId] = None
         elif operation.type == 'canvas.move':
             target_ids.update(dict.fromkeys(move.itemId for move in payload.items if move.positionSpace is not None))
         elif operation.type == 'canvas.update' and (payload.position is not None or payload.preserveCanvasPosition):
@@ -80,7 +83,7 @@ class CommitPublication:
         return self._replay(self.records(command.projectId), command)
 
     def commit(self, command: Command,
-               apply: Callable[[ProjectSnapshot], ProjectSnapshot] | Callable[[ProjectSnapshot, tuple[CommitRecord, ...]], ProjectSnapshot], *,
+               apply: Callable[[ProjectSnapshot], ProjectSnapshot] | Callable[[ProjectSnapshot, tuple[CommitRecord | HistoryFact, ...]], ProjectSnapshot], *,
                session=None, source='ui', files=(), deletes=(), with_history=False):
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
@@ -90,11 +93,10 @@ class CommitPublication:
             return self._commit(command, apply, session, source, files, deletes, with_history)
 
     def _commit(self, command, apply, session, source, files, deletes, with_history):
-        with self._write_basis(command.projectId) as (db, path, manifest, records):
-            replay = self._replay(records, command)
-            if replay:
-                return replay
-            before = records[0].snapshot
+        with self._write_basis(command.projectId, command.commandId, with_history=with_history) as (db, path, manifest, head, records, duplicate):
+            if duplicate is not None:
+                return self._replay((duplicate,), command)
+            before = head.snapshot
             if command.type == 'project.rename':
                 self._closed(db, command.projectId, before)
             elif command.type == 'project.trash':

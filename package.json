@@ -1,6 +1,6 @@
 {
   "name": "opendirector",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "type": "module",
   "engines": {
@@ -23,6 +23,7 @@
     "mdast-util-from-markdown": "2.1.0",
     "mediabunny": "1.62.1",
     "opencode-ai": "1.19.5",
+    "parse5": "7.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "streamdown": "2.5.0",

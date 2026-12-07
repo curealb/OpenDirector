@@ -6,6 +6,7 @@ import { setActiveLocale, translate } from "../../src/i18n/messages";
 import type { Translate } from "../../src/i18n/I18nProvider";
 import type { Locale } from "../../src/i18n/types";
 import "../../src/canvas/assistant-experience.css";
+import "../../src/canvas/assistant-panel.css";
 
 export function mountReply(element: HTMLElement) {
   setActiveLocale("en-US");

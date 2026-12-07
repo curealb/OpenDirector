@@ -1,5 +1,6 @@
 """Shared C04 asset registration for uploads, text and trusted media outputs."""
 from collections import OrderedDict
+import contextlib
 from io import BytesIO
 import os
 import subprocess
@@ -7,6 +8,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from uuid import UUID, uuid5
 
 from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetProvenance
@@ -20,6 +22,10 @@ from opendirector.ports.files import (
     AssetFileWrite, CHUNK_BYTES, MAX_CREATION_TEXT_BYTES, copy_verified_asset, stream_identity,
 )
 from opendirector.ports.gateway import gateway
+
+
+VIDEO_THUMBNAIL_TIMEOUT = 30
+VIDEO_THUMBNAIL_COPY_LIMIT = 16 * 1024 * 1024
 
 
 class CreationAssets:
@@ -131,7 +137,7 @@ class CreationAssets:
             raise ContractError('reference_invalid', 'Asset reference differs from its content', asset.id)
         return asset
 
-    def register(self, command, *, session=None, source='ui', provenance=None, apply=None, upload_handle=None, trusted_upload=False):
+    def register(self, command, *, session=None, source='ui', provenance=None, apply=None, upload_handle=None, trusted_upload=False, staged=()):
         """Trusted services may supply provenance and atomically update jobs/editors.
 
         HTTP never accepts these extra arguments. trusted_upload selects a server-owned
@@ -145,12 +151,27 @@ class CreationAssets:
         if command.type != 'asset.import' and not (command.type == 'artifact.publish' and upload_handle is not None):
             raise ProjectError('文件登记需要素材导入命令。')
         handle = payload.uploadHandle if command.type == 'asset.import' else upload_handle
-        with self.uploads.lock(command.projectId, handle):
+        with contextlib.ExitStack() as locks:
+            locks.enter_context(self.uploads.lock(command.projectId, handle))
+            for extra_handle, _, _ in staged:
+                locks.enter_context(self.uploads.lock(command.projectId, extra_handle))
             _, owner, record = self.uploads.ready(command.projectId, handle, None if trusted_upload else session)
             asset = Asset(id=gateway().upload_asset_id(command.projectId, handle), projectId=command.projectId,
                 kind=record.kind, name=gateway().asset_name(payload.name), fingerprint=record.fingerprint,
                 path=f'assets/{gateway().upload_asset_id(command.projectId, handle)}', metadata=record.metadata,
                 provenance=provenance or AssetProvenance(source='upload'))
+            extra_assets, writes = [], []
+            for extra_handle, extra_name, extra_kind in staged:
+                _, _, extra_record = self.uploads.ready(command.projectId, extra_handle, None if trusted_upload else session)
+                if extra_record.kind != extra_kind:
+                    raise ContractError('invalid_input', 'Produced media kind differs from the declared artifact')
+                extra_id = gateway().upload_asset_id(command.projectId, extra_handle)
+                extra_assets.append(Asset(id=extra_id, projectId=command.projectId, kind=extra_record.kind,
+                    name=gateway().asset_name(extra_name), fingerprint=extra_record.fingerprint,
+                    path=f'assets/{extra_id}', metadata=extra_record.metadata,
+                    provenance=provenance or AssetProvenance(source='upload')))
+                writes.append(AssetFileWrite(assetId=extra_id, uploadHandle=extra_handle,
+                    fingerprint=extra_record.fingerprint, size=extra_record.metadata.size))
             def register(before):
                 if payload.expectedKind is not None and payload.expectedKind != record.kind:
                     raise ContractError('invalid_input', 'Uploaded media kind differs from the command')
@@ -161,12 +182,14 @@ class CreationAssets:
                     return before
                 data = before.model_dump()
                 data['assets'] = [*before.assets, asset]
-                after = ProjectSnapshot.model_validate(data) if apply is None else apply(before, asset)
+                base = (before.model_copy(update={'assets': (*before.assets, *extra_assets)})
+                        if extra_assets else before)
+                after = ProjectSnapshot.model_validate(data) if apply is None else apply(base, asset)
                 if not any(item == asset for item in after.assets):
                     raise ContractError('invalid_input', 'Output registration must include its inspected asset', asset.id)
                 return after
             write = AssetFileWrite(assetId=asset.id, uploadHandle=handle, fingerprint=asset.fingerprint, size=asset.metadata.size)
-            return self.projects.commit(command, register, session=session, source=source, files=(write,))
+            return self.projects.commit(command, register, session=session, source=source, files=(write, *writes))
 
     def write_text(self, command, *, session=None, source='ui', provenance=None):
         replay = self.projects.replay(command)
@@ -288,6 +311,11 @@ class CreationAssets:
 
         return read
 
+    def media_file_present(self, path, asset):
+        """Cheap advisory availability for the video comparison listing."""
+        with self._pin_asset_file(path, asset) as stream:
+            return os.fstat(stream.fileno()).st_size == asset.metadata.size
+
     def _verify_media(self, stream, asset):
         try:
             def signature():
@@ -386,31 +414,78 @@ class CreationAssets:
             return png(open_image(stream.read())), asset
 
     def thumbnail(self, project_id, asset_id):
-        """A bounded, disposable image preview; always verify its source first."""
+        """A bounded, disposable image or video preview of verified bytes."""
         from PIL import Image, ImageOps
         stream, asset = self.open_media(project_id, asset_id)
         with stream:
-            if asset.kind != 'image':
-                raise ProjectError('只有图片素材支持缩略图。', 400)
-            key = asset.fingerprint
+            if asset.kind not in {'image', 'video'}:
+                raise ProjectError('只有图片和视频素材支持缩略图。', 400, code='invalid_input')
+            key = (asset.kind, asset.fingerprint)
             with self._verification_lock:
                 cached = self._thumbnails.get(key)
                 if cached is not None:
                     self._thumbnails.move_to_end(key)
                     return cached, asset
-            try:
-                with Image.open(stream) as source:
-                    source.thumbnail((480, 480))
-                    image = ImageOps.exif_transpose(source).convert('RGBA')
-                    output = BytesIO()
-                    # A non-RGB source profile cannot describe the converted RGB pixels.
-                    image.save(output, format='WEBP', quality=80,
-                        icc_profile=source.info.get('icc_profile') if source.mode in {'RGB', 'RGBA', 'P', 'PA'} else None)
-                    value = output.getvalue()
-            except (OSError, ValueError, EOFError, Image.DecompressionBombError):
-                raise ProjectError('无法读取图片素材。', 422, code='image_decode') from None
+            if asset.kind == 'video':
+                value = self._video_thumbnail(stream)
+            else:
+                try:
+                    with Image.open(stream) as source:
+                        source.thumbnail((480, 480))
+                        image = ImageOps.exif_transpose(source).convert('RGBA')
+                        output = BytesIO()
+                        image.save(output, format='WEBP', quality=80,
+                            icc_profile=source.info.get('icc_profile') if source.mode in {'RGB', 'RGBA', 'P', 'PA'} else None)
+                        value = output.getvalue()
+                except (OSError, ValueError, EOFError, Image.DecompressionBombError):
+                    raise ProjectError('无法读取图片素材。', 422, code='image_decode') from None
             with self._verification_lock:
                 self._thumbnails[key] = value
                 while len(self._thumbnails) > 64:
                     self._thumbnails.popitem(last=False)
             return value, asset
+
+    @staticmethod
+    def _video_thumbnail(stream):
+        deadline = monotonic() + VIDEO_THUMBNAIL_TIMEOUT
+        input_options = ['ffmpeg', '-nostdin', '-v', 'error']
+        output_options = [
+            '-map', '0:v:0', '-an', '-filter_threads', '1',
+            '-vf', "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease",
+            '-frames:v', '1', '-c:v', 'libwebp', '-quality', '80', '-f', 'image2pipe', 'pipe:1',
+        ]
+
+        def render(protocol, source, stdin=None):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            return subprocess.run(
+                [*input_options, '-protocol_whitelist', protocol, '-threads', '1', '-i', source, *output_options],
+                stdin=stdin, capture_output=True, check=True, timeout=remaining,
+            ).stdout
+
+        try:
+            if os.name != 'nt':
+                content = render('file', '/dev/fd/0', stream)
+            else:
+                try:
+                    content = render('fd', 'fd:', stream)
+                except subprocess.CalledProcessError:
+                    if os.fstat(stream.fileno()).st_size > VIDEO_THUMBNAIL_COPY_LIMIT or monotonic() >= deadline:
+                        raise
+                    stream.seek(0)
+                    remaining = VIDEO_THUMBNAIL_COPY_LIMIT
+                    with TemporaryDirectory(prefix='opendirector-video-thumb-') as temporary:
+                        source = Path(temporary) / 'media'
+                        with source.open('wb') as destination:
+                            while chunk := stream.read(min(CHUNK_BYTES, remaining + 1)):
+                                if len(chunk) > remaining or monotonic() >= deadline:
+                                    raise OSError
+                                destination.write(chunk)
+                                remaining -= len(chunk)
+                        content = render('file', str(source))
+            if content:
+                return content
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise ProjectError('无法生成素材预览。', 422, code='operation_rejected')

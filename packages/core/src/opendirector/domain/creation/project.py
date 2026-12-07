@@ -165,13 +165,20 @@ class ProjectSnapshot(Contract):
         acyclic({job.id: [job.previousJobId] for job in self.jobs if job.previousJobId}, 'job attempts')
         for result in self.results:
             job = jobs.get(result.jobId)
-            if job is None or job.status != 'succeeded' or job.inputSnapshot.spec.id != result.specId or job.asset != result.asset or job.inputFingerprint != result.inputFingerprint:
+            if job is None or job.status != 'succeeded' or job.inputSnapshot.spec.id != result.specId or job.inputFingerprint != result.inputFingerprint:
+                raise ValueError('Result version must match the completed job and output')
+            if result.role == 'primary':
+                matched = job.asset == result.asset
+            else:
+                matched = any(asset.id == result.asset.assetId and asset.provenance.jobId == job.id for asset in self.assets)
+            if not matched:
                 raise ValueError('Result version must match the completed job and output')
         for asset in self.assets:
             provenance = asset.provenance
             if provenance.source == 'generated':
                 job = jobs.get(provenance.jobId)
-                if job is None or job.asset is None or job.asset.assetId != asset.id or job.inputFingerprint != provenance.inputFingerprint:
+                extra = any(result.asset.assetId == asset.id for result in self.results if result.jobId == provenance.jobId)
+                if job is None or job.asset is None or job.inputFingerprint != provenance.inputFingerprint or (job.asset.assetId != asset.id and not extra):
                     raise ValueError('Generated asset provenance does not match its job')
             if provenance.sourceItemId and provenance.sourceItemId not in items:
                 raise ValueError('Edited asset refers to a missing logical source')

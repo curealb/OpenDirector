@@ -1,7 +1,9 @@
 import { validTimelineText } from "./timelineText.ts";
+import { DUBBING_LANGUAGES } from "./audioTask.ts";
 
 import { RULE_FACTS } from "../contracts/ruleFacts.generated.ts";
 import { parseImageCrop } from "./imageCrop.ts";
+import { copyMotion, type MotionData } from "./motion/motionPresets.ts";
 import { tNow } from "../i18n/messages.ts";
 import { parseCanvasToolTaskValue, sameCanvasToolTask } from "./toolCatalog.ts";
 import { parseLocalStageValue, sameLocalStage } from "./stageDocument.ts";
@@ -50,6 +52,11 @@ const SETTINGS_KEYS = [
   "pinnedFrames",
   "audioCreationType",
   "audioMode",
+  "audioTask",
+  "outputVideo",
+  "targetLanguage",
+  "sourceLanguage",
+  "subtitleAssetId",
   "voiceName",
   "voiceSelection",
   "lyrics",
@@ -133,6 +140,24 @@ export function isGenerationSettings(
     (value.audioMode === undefined ||
       value.audioMode === "unified" ||
       value.audioMode === "tts") &&
+    (value.audioTask === undefined ||
+      value.audioTask === "text2audio" ||
+      value.audioTask === "dubbing" ||
+      value.audioTask === "separation" ||
+      value.audioTask === "reference") &&
+    (value.targetLanguage === undefined ||
+      (typeof value.targetLanguage === "string" &&
+        DUBBING_LANGUAGES.includes(
+          value.targetLanguage as (typeof DUBBING_LANGUAGES)[number],
+        ))) &&
+    (value.sourceLanguage === undefined ||
+      (typeof value.sourceLanguage === "string" &&
+        DUBBING_LANGUAGES.includes(
+          value.sourceLanguage as (typeof DUBBING_LANGUAGES)[number],
+        ))) &&
+    (value.outputVideo === undefined ||
+      typeof value.outputVideo === "boolean") &&
+    (value.subtitleAssetId === undefined || nonempty(value.subtitleAssetId)) &&
     optionalString(value.voiceName) &&
     (value.voiceSelection === undefined ||
       (record(value.voiceSelection) &&
@@ -596,6 +621,80 @@ export function externalError(value: unknown): string | null {
   return null;
 }
 
+export function motionError(value: unknown): string | null {
+  if (
+    !record(value) ||
+    !Number.isInteger(value.width) ||
+    Number(value.width) < 128 ||
+    Number(value.width) > 3840 ||
+    Number(value.width) % 2 !== 0 ||
+    !Number.isInteger(value.height) ||
+    Number(value.height) < 128 ||
+    Number(value.height) > 2160 ||
+    Number(value.height) % 2 !== 0 ||
+    !Number.isInteger(value.fps) ||
+    Number(value.fps) < 1 ||
+    Number(value.fps) > 60 ||
+    !finite(value.duration) ||
+    Number(value.duration) <= 0 ||
+    Number(value.duration) > 300 ||
+    (value.presetId !== undefined && typeof value.presetId !== "string") ||
+    (value.audioVolume !== undefined &&
+      (!finite(value.audioVolume) || Number(value.audioVolume) < 0 || Number(value.audioVolume) > 2)) ||
+    (value.videoAudioVolume !== undefined &&
+      (!finite(value.videoAudioVolume) || Number(value.videoAudioVolume) < 0 || Number(value.videoAudioVolume) > 2))
+  )
+    return tNow("errors.data.motion");
+  if (value.web !== undefined) {
+    if (
+      !record(value.web) ||
+      typeof value.web.html !== "string" ||
+      value.web.html.length > 131072 ||
+      typeof value.web.css !== "string" ||
+      value.web.css.length > 131072 ||
+      (value.web.script !== undefined &&
+        (typeof value.web.script !== "string" || value.web.script.length > 65536)) ||
+      (value.web.overrides !== undefined &&
+        (!record(value.web.overrides) || Object.keys(value.web.overrides).length > 128)) ||
+      !record(value.web.theme) ||
+      typeof value.web.theme.background !== "string"
+    )
+      return tNow("errors.data.motion");
+  }
+  if (value.inputs !== undefined) {
+    if (!Array.isArray(value.inputs) || value.inputs.length > 16)
+      return tNow("errors.data.motion");
+    const seenInputs = new Set<string>();
+    for (const entry of value.inputs) {
+      if (
+        !record(entry) ||
+        !nonempty(entry.id) ||
+        seenInputs.has(entry.id) ||
+        !isResource(entry.resource) ||
+        !["text", "image", "video", "audio"].includes(entry.resource.kind)
+      )
+        return tNow("errors.data.motion");
+      seenInputs.add(entry.id);
+    }
+  }
+  if (value.chatHistory !== undefined) {
+    if (!Array.isArray(value.chatHistory) || value.chatHistory.length > 80)
+      return tNow("errors.data.motion");
+    for (const msg of value.chatHistory) {
+      if (
+        !record(msg) ||
+        !nonempty(msg.id) ||
+        !["user", "assistant"].includes(String(msg.role)) ||
+        typeof msg.text !== "string" ||
+        msg.text.length > 16000 ||
+        !["complete", "error", "aborted"].includes(String(msg.status ?? "complete"))
+      )
+        return tNow("errors.data.motion");
+    }
+  }
+  return null;
+}
+
 export function parseNodeData(
   kind: CanvasNodeKind,
   value: unknown,
@@ -757,6 +856,7 @@ export function parseNodeData(
     ["stack", stackError],
     ["tool", toolError],
     ["external", externalError],
+    ["motion", motionError],
   ] as const) {
     if (value[key] === undefined) continue;
     const error = validate(value[key]);
@@ -774,6 +874,7 @@ export function parseNodeData(
     };
   }
   if (value.tool) result.tool = copyTool(value.tool as unknown as ToolData);
+  if (value.motion) result.motion = copyMotion(value.motion as unknown as MotionData);
   if (value.external) {
     const external = value.external as unknown as ExternalData;
     result.external = {
@@ -896,6 +997,7 @@ export function nodeResources(data: CanvasNodeData): CanvasResource[] {
           data.subject.voice,
         ].filter(Boolean) as CanvasResource[])
       : []),
+    ...(data.motion?.inputs?.map((entry) => entry.resource) ?? []),
   ];
 }
 
@@ -1087,6 +1189,37 @@ export function sameNodeData(a: CanvasNodeData, b: CanvasNodeData): boolean {
         (a, b) =>
           a.activeIndex === b.activeIndex &&
           sameArray(a.nodeIds, b.nodeIds, (a, b) => a === b),
+      ) &&
+      sameOptional(
+        a.motion,
+        b.motion,
+        (a, b) =>
+          a.width === b.width &&
+          a.height === b.height &&
+          a.fps === b.fps &&
+          a.duration === b.duration &&
+          a.presetId === b.presetId &&
+          (a.audioVolume ?? 1) === (b.audioVolume ?? 1) &&
+          (a.videoAudioVolume ?? 1) === (b.videoAudioVolume ?? 1) &&
+          sameOptional(
+            a.web,
+            b.web,
+            (aw, bw) =>
+              aw.version === bw.version &&
+              aw.baseWidth === bw.baseWidth &&
+              aw.baseHeight === bw.baseHeight &&
+              aw.html === bw.html &&
+              aw.css === bw.css &&
+              (aw.script ?? "") === (bw.script ?? "") &&
+              JSON.stringify(aw.theme) === JSON.stringify(bw.theme) &&
+              JSON.stringify(aw.overrides ?? {}) === JSON.stringify(bw.overrides ?? {}),
+          ) &&
+          sameArray(
+            a.inputs ?? [],
+            b.inputs ?? [],
+            (ai, bi) => ai.id === bi.id && sameResource(ai.resource, bi.resource),
+          ) &&
+          JSON.stringify(a.chatHistory ?? []) === JSON.stringify(b.chatHistory ?? []),
       ) &&
       sameOptional(
         a.tool,

@@ -13,6 +13,7 @@ from opendirector.domain.projects import ProjectError
 Capability = Literal[
     'text.chat', 'image.generate', 'image.edit', 'image.cutout', 'video.generate', 'video.first_frame', 'video.edit',
     'audio.speech', 'audio.music', 'audio.score', 'image.segment', 'video.matting', 'video.motion_capture',
+    'video.camera', 'video.body_capture',
     # Declared so operations can name what they lack; no current adapter offers it.
     'audio.separate',
 ]
@@ -32,6 +33,8 @@ LABELS: dict[str, str] = {
     'video.matting': '视频抠像',
     'audio.separate': '音轨分离',
     'video.motion_capture': '深度动作捕捉',
+    'video.camera': '相机与场景估计',
+    'video.body_capture': '三维人体重建',
 }
 
 
@@ -95,12 +98,46 @@ class Tracks:
     height: int
     fps: float
     frames: tuple[tuple[tuple[int, ...], ...], ...]
+    identities: tuple[tuple[int, ...], ...] = ()
+    boxes: tuple[tuple[tuple[float, float, float, float], ...], ...] = ()
 
 
 @dataclass(frozen=True)
 class DepthRequest:
     """Per-frame depth of a whole clip, rendered as a grayscale video at the clip's size and rate."""
     video: bytes
+
+
+@dataclass(frozen=True)
+class CameraRequest:
+    video: bytes
+    frames: int
+
+
+@dataclass(frozen=True)
+class CameraTrack:
+    model: str
+    width: int
+    height: int
+    frame_indices: tuple[int, ...]
+    intrinsics: tuple[tuple[tuple[float, ...], ...], ...]
+    extrinsics: tuple[tuple[tuple[float, ...], ...], ...]
+    maps: bytes
+
+
+@dataclass(frozen=True)
+class BodyRequest:
+    video: bytes
+    tracks: Tracks
+    intrinsics: tuple[tuple[tuple[float, ...], ...], ...]
+
+
+@dataclass(frozen=True)
+class BodyCapture:
+    model: str
+    keypoint_names: tuple[str, ...]
+    bodies: tuple[dict, ...]
+    meshes: tuple[bytes, ...]
 
 
 @dataclass(frozen=True)

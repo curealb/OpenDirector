@@ -1,22 +1,25 @@
 /* Desktop chrome shares the existing project toolbar; the canvas stays opaque. */
 html[data-desktop-platform="darwin"],
 html[data-desktop-platform="darwin"] body,
-html[data-desktop-platform="darwin"] #root,
-html[data-desktop-platform="darwin"] .cw-workspace {
+html[data-desktop-platform="darwin"] #root {
   background: transparent;
 }
 html[data-desktop-chrome] {
   --desktop-toolbar-height: 48px;
+  --od-workspace-background: #0d0d0d;
+}
+html[data-desktop-chrome][data-theme="light"] {
+  --od-workspace-background: #f7f8fa;
+}
+html[data-desktop-chrome][data-desktop-platform="darwin"] .cw-workspace {
+  background: linear-gradient(to right, transparent var(--od-sidebar-width), var(--od-workspace-background) var(--od-sidebar-width));
 }
 html[data-desktop-chrome] .cw-workspace .cw-canvas-region {
   top: var(--desktop-toolbar-height);
   left: calc(var(--od-sidebar-width) + var(--chat-left-inset));
 }
 html[data-desktop-chrome] .cw-workspace .react-flow {
-  background: #0d0d0d;
-}
-html[data-desktop-chrome][data-theme="light"] .cw-workspace .react-flow {
-  background: #f7f8fa;
+  background: var(--od-workspace-background);
 }
 html[data-desktop-chrome] .cw-workspace .cw-topbar {
   height: var(--desktop-toolbar-height);
@@ -214,14 +217,12 @@ html[data-desktop-chrome][data-theme="light"] .od-project-sidebar nav button[ari
 html[data-desktop-chrome][data-desktop-fullscreen] .od-caption-actions { left: 12px; }
 html[data-desktop-chrome][data-desktop-fullscreen] [data-desktop-sidebar="open"] .od-caption-actions { left: 196px; }
 html[data-desktop-chrome][data-desktop-fullscreen] .cw-workspace[data-desktop-sidebar="closed"] .cw-topbar { padding-left: 92px; }
-html[data-desktop-chrome] .cw-workspace[data-workspace-mode="agent"] .cw-topbar { padding-left: 16px; }
-html[data-desktop-platform="darwin"]:not([data-desktop-fullscreen]) .cw-workspace[data-workspace-mode="agent"] .cw-topbar { padding-left: 92px; }
 @media (prefers-reduced-motion: reduce) {
   .od-project-sidebar, .od-caption-actions,
   html[data-desktop-chrome] .cw-workspace .cw-topbar { transition: none; }
 }
 @media (prefers-reduced-transparency: reduce) { .od-project-sidebar { background: #272735; } }
-html[data-desktop-chrome] .cw-workspace .cw-empty { width: min(80%, 600px); }
+html[data-desktop-chrome] .cw-canvas-tools { --empty-width: 600px; }
 html[data-desktop-chrome] .cw-workspace:not([data-assistant-open="true"]) .cw-top-actions { transform: none; }
 html[data-desktop-chrome] .cw-workspace .cw-assistant-panel {
   top: calc(var(--desktop-toolbar-height) + 14px);
@@ -230,6 +231,9 @@ html[data-desktop-chrome] .cw-workspace .cw-assistant-panel {
 html[data-desktop-chrome] .cw-workspace[data-workspace-mode="agent"] .cw-assistant-panel {
   top: var(--desktop-toolbar-height);
   left: var(--od-sidebar-width);
+}
+html[data-desktop-chrome] .cw-chat-button[aria-expanded="true"] {
+  display: none;
 }
 html[data-desktop-chrome] .cw-workspace[data-narrow="true"][data-workspace-mode="canvas"] .cw-assistant-panel {
   bottom: 62px;
