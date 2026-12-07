@@ -584,7 +584,8 @@ async def test_schema_validation_failure_releases_call_id_until_valid_command_co
         **valid_args,
         'payload': {**valid_args['payload'], 'spec': {**valid_args['payload']['spec'], 'prompt': 'different'}},
     })
-    assert tampered.error == '工具调用标识被用于不同输入。'
+    assert tampered.error and tampered.value['code'] == 'command_conflict'
+    assert tampered.value['receiptCommand'] == f'opendirector receipt show {op_id.removeprefix("cli:")}'
     await gateway.close()
 
 
@@ -656,6 +657,92 @@ async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(ga
         **arguments['payload']['spec'], 'prompt': 'different',
     }}}
     conflict = await gateway.call('bound', 'execute_command', changed)
-    assert conflict.error == '工具调用标识被用于不同输入。'
+    assert conflict.error and conflict.value['code'] == 'command_conflict'
     assert len(attempts) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(('name', 'parameters', 'tool'), [
+    ('video_compress', {'preset': 'preview'}, 'video-compress'),
+    ('video_structure_reference', {'resolution': '480P'}, 'video-structure-reference'),
+    ('video_blockout', {}, 'video-blockout'),
+    ('compression_task', {'action': 'get'}, 'video-compress'),
+    ('structure_reference_task', {'action': 'get'}, 'video-structure-reference'),
+    ('blockout_task', {'action': 'get'}, 'video-blockout'),
+])
+async def test_task_tool_input_failure_releases_id_before_service_dispatch(gateway, name, parameters, tool):
+    from types import SimpleNamespace
+
+    calls = []
+
+    async def submit(project_id, request, session):
+        calls.append(request)
+        return {'id': request['id'], 'tool': request['tool'], 'status': 'queued'}
+
+    def get(project_id, task_id):
+        calls.append(task_id)
+        return {'id': task_id, 'tool': tool, 'status': 'succeeded'}
+
+    gateway.business.generation = SimpleNamespace(tool_tasks=SimpleNamespace(submit=submit, get=get))
+    arguments = {'taskId': str(uuid4()), **parameters}
+    if name.startswith('video_'):
+        arguments['sourceAssetId'] = str(uuid4())
+    for field in ('taskId', 'sourceAssetId') if name.startswith('video_') else ('taskId',):
+        invalid = await gateway.call('task', name, {**arguments, field: 'invalid-uuid'})
+        assert invalid.error and invalid.release_id
+        assert 'task' not in gateway.calls and not calls
+    accepted = await gateway.call('task', name, arguments)
+    assert accepted.error is None and not accepted.release_id
+    assert (await gateway.call('task', name, arguments)).value == accepted.value
+    conflict = await gateway.call('task', name, {**arguments, 'taskId': str(uuid4())})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(calls) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('failure_kind', ['value', 'key', 'validation'])
+async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
+    from types import SimpleNamespace
+    from pydantic import TypeAdapter
+
+    calls = []
+
+    async def submit(project_id, request, session):
+        calls.append(request)
+        if failure_kind == 'validation':
+            TypeAdapter(int).validate_python('invalid receipt', strict=True)
+        raise (ValueError if failure_kind == 'value' else KeyError)('service failure')
+
+    gateway.business.generation = SimpleNamespace(tool_tasks=SimpleNamespace(submit=submit))
+    arguments = {'taskId': str(uuid4()), 'sourceAssetId': str(uuid4()), 'preset': 'preview'}
+    failed = await gateway.call('task', 'video_compress', arguments)
+    assert failed.error and not failed.release_id
+    assert (await gateway.call('task', 'video_compress', arguments)).value == failed.value
+    conflict = await gateway.call('task', 'video_compress', {**arguments, 'preset': 'small'})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(calls) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(('name', 'arguments'), [
+    ('motion_inspect', {'editorId': 'invalid-uuid'}),
+    ('motion_render', {'editorId': 'invalid-uuid', 'path': 'render.mp4'}),
+    ('motion_render', {'publishItemId': 'invalid-uuid'}),
+    ('motion_render', {'operationId': 'invalid-uuid', 'publishItemId': str(uuid4())}),
+    ('motion_render', {'editorId': str(uuid4())}),
+    ('motion_render', {'path': 'render.mp4'}),
+    ('asset_download', {'assetId': 'invalid-uuid', 'revision': 1, 'path': 'original.png'}),
+    ('read_project', {'view': 'invalid'}),
+    ('read_project', {'itemIds': 'invalid'}),
+    ('read_project', {'itemIds': ['invalid-uuid']}),
+    ('read_project', {'itemIds': [str(uuid4())] * 2}),
+])
+async def test_new_tool_input_validation_releases_id(gateway, tmp_path, name, arguments):
+    gateway.execution_directory = tmp_path
+    invalid = await gateway.call('invalid', name, arguments)
+    assert invalid.error and invalid.release_id
+    assert 'invalid' not in gateway.calls
     await gateway.close()

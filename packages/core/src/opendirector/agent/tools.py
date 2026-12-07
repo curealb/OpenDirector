@@ -562,27 +562,35 @@ class AgentTools:
                       name: str, arguments: dict, roots: list[Path], config: dict | None, native_runtime: str | None = None,
                       execution_directory: Path | None = None, *, runtime_model=None, thinking='auto') -> JsonValue:
         if name in {'video_compress', 'video_structure_reference', 'video_blockout', *TASK_TOOLS}:
-            service = self.generation.tool_tasks
-            task_id = str(UUID(arguments['taskId']))
+            try:
+                task_id = str(UUID(arguments['taskId']))
+                if name == 'video_compress':
+                    request = dict(id=task_id, tool='video-compress',
+                        sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
+                        parameters={'preset': arguments['preset']})
+                elif name == 'video_structure_reference':
+                    request = dict(id=task_id, tool='video-structure-reference',
+                        sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
+                        parameters={'resolution': arguments['resolution'], 'prompt': arguments.get('subjects', '')})
+                elif name == 'video_blockout':
+                    request = dict(id=task_id, tool='video-blockout',
+                        sourceAssetIds=[str(UUID(arguments['sourceAssetId']))], parameters={})
+                else:
+                    action = arguments['action']
+            except (KeyError, ValueError) as err:
+                err._invalid_tool_input = True
+                raise
             pid = str(project_id)
-            if name == 'video_compress':
-                return await service.submit(pid, dict(id=task_id, tool='video-compress',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
-                    parameters={'preset': arguments['preset']}), session)
-            if name == 'video_structure_reference':
-                return await service.submit(pid, dict(id=task_id, tool='video-structure-reference',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
-                    parameters={'resolution': arguments['resolution'], 'prompt': arguments.get('subjects', '')}), session)
-            if name == 'video_blockout':
-                return await service.submit(pid, dict(id=task_id, tool='video-blockout',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))], parameters={}), session)
+            service = self.generation.tool_tasks
+            if name not in TASK_TOOLS:
+                return await service.submit(pid, request, session)
             tool, refusal = TASK_TOOLS[name]
             task = await asyncio.to_thread(service.get, pid, task_id)
             if task['tool'] != tool:
                 raise ProjectError(refusal, 422, code='invalid_input')
-            if arguments['action'] == 'cancel':
+            if action == 'cancel':
                 return await service.cancel(pid, task_id, session, wait=False)
-            if arguments['action'] == 'publish':
+            if action == 'publish':
                 return await asyncio.to_thread(service.placement, pid, task_id, 'placed', session, policy='explicit')
             return task
         if name == 'prompt_optimize':
@@ -730,7 +738,11 @@ class AgentTools:
             if name == 'motion_skills':
                 return {'skills': public_motion_skills(), 'skillsDir': motion_skills_directory_hint()}
             if name == 'motion_inspect':
-                editor_id = UUID(str(arguments['editorId']))
+                try:
+                    editor_id = UUID(str(arguments['editorId']))
+                except (KeyError, ValueError) as err:
+                    err._invalid_tool_input = True
+                    raise
                 snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
                 doc = next((d for d in snapshot.editorDocuments if d.id == editor_id and d.kind == 'motion'), None)
                 if doc is None:
@@ -762,20 +774,24 @@ class AgentTools:
                     project_id=str(project_id),
                     assets_service=self.assets,
                 )
-            raw_editor = arguments.get('editorId')
-            editor_id = UUID(str(raw_editor)) if raw_editor else None
-            raw_publish = arguments.get('publishItemId')
-            publish_item_id = UUID(str(raw_publish)) if raw_publish else None
-            raw_target = arguments.get('path')
-            target_arg = str(raw_target) if raw_target is not None and str(raw_target).strip() else None
-            raw_title = arguments.get('title')
-            title = str(raw_title) if raw_title is not None else None
-            raw_op = arguments.get('operationId')
-            command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
-            if target_arg is None and publish_item_id is None:
-                raise ProjectError('请提供导出路径 path 或发布目标 publishItemId。', 422, code='invalid_input')
-            if editor_id is None and publish_item_id is None:
-                raise ProjectError('请提供动效文档 editorId 或发布目标 publishItemId。', 422, code='invalid_input')
+            try:
+                raw_editor = arguments.get('editorId')
+                editor_id = UUID(str(raw_editor)) if raw_editor else None
+                raw_publish = arguments.get('publishItemId')
+                publish_item_id = UUID(str(raw_publish)) if raw_publish else None
+                raw_target = arguments.get('path')
+                target_arg = str(raw_target) if raw_target is not None and str(raw_target).strip() else None
+                raw_title = arguments.get('title')
+                title = str(raw_title) if raw_title is not None else None
+                raw_op = arguments.get('operationId')
+                command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
+                if target_arg is None and publish_item_id is None:
+                    raise ProjectError('请提供导出路径 path 或发布目标 publishItemId。', 422, code='invalid_input')
+                if editor_id is None and publish_item_id is None:
+                    raise ProjectError('请提供动效文档 editorId 或发布目标 publishItemId。', 422, code='invalid_input')
+            except (ProjectError, ValueError) as err:
+                err._invalid_tool_input = True
+                raise
             work = None
             resolved_out = None
             if target_arg is not None:
@@ -853,7 +869,11 @@ class AgentTools:
                 for item in doc.data.inputs
                 if item.asset.kind in {'image', 'video', 'audio'}
             ]
-            timeout_sec = max(5.0, min(600.0, float(arguments.get('timeout') or 300.0)))
+            try:
+                timeout_sec = max(5.0, min(600.0, float(arguments.get('timeout') or 300.0)))
+            except ValueError as err:
+                err._invalid_tool_input = True
+                raise
             visual_bindings = [b for b in bindings if b['kind'] in {'image', 'video'}]
             audio_sources = [b for b in bindings if b['kind'] in {'audio', 'video'}]
             started = await asyncio.to_thread(
@@ -944,15 +964,19 @@ class AgentTools:
             return await asyncio.to_thread(self.voices.list, model_id, page_size=arguments.get('pageSize'),
                                            after=arguments.get('after'), connection_id=arguments.get('connectionId'))
         if name == 'read_project':
-            view = arguments.get('view', 'full')
-            if view not in {'full', 'summary'}:
-                raise ProjectError('工程视图模式仅支持 full 或 summary。')
-            raw_ids = arguments.get('itemIds', ())
-            if not isinstance(raw_ids, (list, tuple)) or len(raw_ids) > 100:
-                raise ProjectError('节点筛选参数无效。')
-            item_ids = tuple(UUID(str(item)) for item in raw_ids)
-            if len(set(item_ids)) != len(item_ids):
-                raise ProjectError('节点筛选包含重复标识。')
+            try:
+                view = arguments.get('view', 'full')
+                if view not in {'full', 'summary'}:
+                    raise ProjectError('工程视图模式仅支持 full 或 summary。')
+                raw_ids = arguments.get('itemIds', ())
+                if not isinstance(raw_ids, (list, tuple)) or len(raw_ids) > 100:
+                    raise ProjectError('节点筛选参数无效。')
+                item_ids = tuple(UUID(str(item)) for item in raw_ids)
+                if len(set(item_ids)) != len(item_ids):
+                    raise ProjectError('节点筛选包含重复标识。')
+            except (ProjectError, ValueError) as err:
+                err._invalid_tool_input = True
+                raise
             snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
             projected = await asyncio.to_thread(
                 CreationCanvas(self.projects).project_view, snapshot, view=view, item_ids=item_ids, availability=self.availability
