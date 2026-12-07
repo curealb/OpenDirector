@@ -116,6 +116,12 @@ def registered_commands():
     return [entry for entry in entries if entry["command"] not in HIDDEN_COMMANDS]
 
 
+def _call_with_identity(call, *args, identity=None, **arguments):
+    if identity is not None:
+        arguments["identity"] = identity
+    return call(*args, **arguments)
+
+
 @group("timeline").command("default-font", help="Find the bundled timeline font without opening a project.")
 def timeline_default_font():
     from opendirector.installation import default_timeline_font
@@ -136,8 +142,8 @@ def timeline_export(ctx: typer.Context, editor_id: Annotated[UUID, typer.Option(
     client = ctx.obj
     client.command = ctx.command_path
     if client.live:
-        emit(client.call("timeline_package_export", dict(editorId=str(editor_id), revision=revision, path=str(output)),
-                         identity=client.operation_id))
+        emit(_call_with_identity(client.call, "timeline_package_export", dict(editorId=str(editor_id), revision=revision, path=str(output)),
+                                 identity=getattr(client, "operation_id", None)))
         return
     with client.http.stream("GET", client.path(f"/timelines/{editor_id}/package"), params={"revision": revision}) as response:
         if not response.is_success:
@@ -229,7 +235,7 @@ def motion_skills(ctx: typer.Context):
     client = ctx.obj
     client.command = ctx.command_path
     if client.live:
-        emit(client.call("motion_skills", {}, identity=client.operation_id))
+        emit(_call_with_identity(client.call, "motion_skills", {}, identity=getattr(client, "operation_id", None)))
         return
     emit(_motion_api_request(client, "GET", "/api/creation/motion/skills"))
 
@@ -244,8 +250,8 @@ def motion_inspect(
     client = ctx.obj
     client.command = ctx.command_path
     if client.live:
-        emit(client.call("motion_inspect", dict(editorId=str(editor_id), mode=mode, includeImage=include_image),
-                         identity=client.operation_id))
+        emit(_call_with_identity(client.call, "motion_inspect", dict(editorId=str(editor_id), mode=mode, includeImage=include_image),
+                                 identity=getattr(client, "operation_id", None)))
         return
     body = _motion_editor_payload(client, editor_id)
     body.pop("audioVolume", None)
@@ -653,11 +659,11 @@ class Client:
         return response["value"]
 
     def models(self, *, identity=None):
-        return (self.call("read_project", {}, identity=identity)["models"] if self.live else
+        return (_call_with_identity(self.call, "read_project", {}, identity=identity)["models"] if self.live else
                 self.request("GET", "/api/model-configs"))
 
     def snapshot(self, *, identity=None):
-        return (self.call("read_project", {}, identity=identity)["project"] if self.live else
+        return (_call_with_identity(self.call, "read_project", {}, identity=identity)["project"] if self.live else
                 self.request("GET", self.path()))
 
     def turn_references(self, identities):
@@ -727,7 +733,7 @@ class Client:
         return value
 
     def query(self, kind, *, identity=None, **arguments):
-        result = (self.call("query", {"type": kind, **arguments}, identity=identity) if self.live else
+        result = (_call_with_identity(self.call, "query", {"type": kind, **arguments}, identity=identity) if self.live else
             self.request("POST", self.path("/queries"),
                 json={"type": kind, "queryId": str(uuid4()), "projectId": str(self.project), **arguments}))
         if kind == "job.get" and result.get("status") == "succeeded" and result.get("asset"):
@@ -858,7 +864,7 @@ def project_show(ctx: typer.Context,
         raise typer.BadParameter("Do not combine --summary with --view summary or --item-id.")
     if summary:
         if client.live:
-            context = client.call("read_project", {}, identity=client.operation_id)
+            context = _call_with_identity(client.call, "read_project", {}, identity=getattr(client, "operation_id", None))
             value = summarize(context["project"])
             emit({**value, "turnReferences": context.get("turnReferences", [])})
         else:
@@ -866,7 +872,7 @@ def project_show(ctx: typer.Context,
         return
     if view == "full" and not item_id:
         if client.live:
-            context = client.call("read_project", {}, identity=client.operation_id)
+            context = _call_with_identity(client.call, "read_project", {}, identity=getattr(client, "operation_id", None))
             emit({**context["project"], "turnReferences": context.get("turnReferences", [])})
         else:
             emit(client.snapshot())
@@ -875,7 +881,7 @@ def project_show(ctx: typer.Context,
         args: dict[str, object] = {"view": view}
         if item_id:
             args["itemIds"] = [str(item) for item in item_id]
-        context = client.call("read_project", args, identity=client.operation_id)
+        context = _call_with_identity(client.call, "read_project", args, identity=getattr(client, "operation_id", None))
         emit({**context["project"], "turnReferences": context.get("turnReferences", [])})
     else:
         emit(client.query("project.get", view=view, itemIds=[str(item) for item in (item_id or ())]))
@@ -928,7 +934,8 @@ def model_availability(ctx: typer.Context,
     if model:
         arguments['configIds'] = [str(item) for item in model]
     if client.live:
-        emit(client.call('model_availability', {**arguments, 'refresh': refresh}, identity=client.operation_id))
+        emit(_call_with_identity(client.call, 'model_availability', {**arguments, 'refresh': refresh},
+                                 identity=getattr(client, "operation_id", None)))
     elif refresh:
         emit(client.request('POST', '/api/model-configs/availability', json=arguments))
     else:
@@ -941,7 +948,7 @@ def model_list(ctx: typer.Context,
                                typer.Option(help="Filter by model kind.")] = None,
                search: Annotated[str, typer.Option(help="Case-insensitive substring of model name or configuration UUID.")] = ""):
     ctx.obj.command = ctx.command_path
-    emit([model for model in ctx.obj.models(identity=ctx.obj.operation_id)
+    emit([model for model in _call_with_identity(ctx.obj.models, identity=getattr(ctx.obj, "operation_id", None))
           if (kind is None or model["kind"] == kind)
           and (search.casefold() in model["modelId"].casefold() or search.casefold() in model["id"].casefold())])
 
@@ -950,7 +957,7 @@ def model_list(ctx: typer.Context,
 def model_show(ctx: typer.Context,
                selector: Annotated[str, typer.Argument(help="Configuration UUID or unique exact model name.")]):
     ctx.obj.command = ctx.command_path
-    emit(select_model(ctx.obj.models(identity=ctx.obj.operation_id), selector))
+    emit(select_model(_call_with_identity(ctx.obj.models, identity=getattr(ctx.obj, "operation_id", None)), selector))
 
 
 @group("asset").command("import", help="Register a local file as a project asset.")
@@ -1084,7 +1091,8 @@ def asset_download(ctx: typer.Context,
     client.command = ctx.command_path
     request = AssetDownloadFile(assetId=id, revision=revision, path=str(output))
     if client.live:
-        emit(client.call("asset_download", request.model_dump(mode="json"), identity=client.operation_id))
+        emit(_call_with_identity(client.call, "asset_download", request.model_dump(mode="json"),
+                                 identity=getattr(client, "operation_id", None)))
         return
 
     with client.http.stream("GET", client.path(f"/assets/{id}/content"), params={"revision": revision}) as response:
@@ -1204,7 +1212,8 @@ def text_content(client, asset_id):
 
 
 def text_item(client, item_id, revision=None, *, identity=None):
-    item = client.query("object.get", identity=identity, objectId=str(item_id), **({"revision": revision} if revision else {}))
+    item = _call_with_identity(client.query, "object.get", identity=identity,
+                               objectId=str(item_id), **({"revision": revision} if revision else {}))
     if item.get("kind") != "text" or "binding" not in item:
         raise ValueError("--id must identify a text canvas item.")
     return item
@@ -1267,7 +1276,7 @@ def text_create(ctx: typer.Context, file: MarkdownFile,
 def text_show(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Text canvas item ID.")]):
     client = ctx.obj
     client.command = ctx.command_path
-    item = text_item(client, id, identity=client.operation_id)
+    item = text_item(client, id, identity=getattr(client, "operation_id", None))
     asset = text_asset(client, item)
     text = item["binding"].get("manualText") or ""
     if asset:
@@ -1383,7 +1392,7 @@ def video_create(ctx: typer.Context,
 @group("job").command("show", help="Read job status once. Use job wait to wait for completion.")
 def job_show(ctx: typer.Context, job_id: UUID):
     ctx.obj.command = ctx.command_path
-    emit(ctx.obj.query("job.get", identity=ctx.obj.operation_id, objectId=str(job_id)))
+    emit(_call_with_identity(ctx.obj.query, "job.get", identity=getattr(ctx.obj, "operation_id", None), objectId=str(job_id)))
 
 
 TERMINAL_JOB_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
@@ -1496,7 +1505,10 @@ def query(ctx: typer.Context, kind: str,
     arguments = read_file(file) if file else {}
     if object_id:
         arguments["objectId"] = str(object_id)
-    arguments["identity"] = ctx.obj.operation_id
+    arguments.pop("identity", None)
+    operation_id = getattr(ctx.obj, "operation_id", None)
+    if operation_id is not None:
+        arguments["identity"] = operation_id
     emit(ctx.obj.query(kind, **arguments))
 
 
@@ -1759,7 +1771,7 @@ def voice_list(ctx: typer.Context,
     if page_size is not None: arguments['pageSize'] = page_size
     if after is not None: arguments['after'] = after
     if connection is not None: arguments['connectionId'] = connection
-    emit(client.call('voice_list', arguments, identity=client.operation_id) if client.live
+    emit(_call_with_identity(client.call, 'voice_list', arguments, identity=getattr(client, "operation_id", None)) if client.live
          else client.request('GET', '/api/voices', params=arguments))
 
 

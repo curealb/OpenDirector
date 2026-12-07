@@ -61,7 +61,7 @@ def test_voice_list_forwards_pagination(live, options, expected, monkeypatch):
     assert json.loads(result.output) == page
     arguments = {'modelConfigId': model, **expected}
     if live:
-        client.call.assert_called_once_with('voice_list', arguments, identity=None)
+        client.call.assert_called_once_with('voice_list', arguments)
     else:
         client.request.assert_called_once_with('GET', '/api/voices', params=arguments)
 
@@ -1101,6 +1101,70 @@ def test_agent_voice_commands_forward_operation_id(tmp_path, monkeypatch):
         {'modelConfigId': model, 'connectionId': 'scope', 'voiceId': 'v-1'},
         identity=op_id,
     )
+
+
+@pytest.mark.parametrize('has_operation_id', [False, True], ids=['absent', 'none'])
+def test_cli_reads_accept_clients_without_identity_support(capsys, has_operation_id):
+    from types import SimpleNamespace
+
+    identity = uuid4()
+    seen = []
+    models = [{'id': str(identity), 'modelId': 'example', 'kind': 'video', 'url': 'http://model.test'}]
+
+    def call(name, arguments):
+        seen.append(name)
+        return {'project': {'project': {'id': str(identity)}}, 'models': models}
+
+    def query(kind, *, objectId):
+        seen.append(kind)
+        return {'id': objectId, 'kind': 'text', 'revision': 1, 'width': 320, 'height': 180,
+                'binding': {'role': 'empty'}}
+
+    def read_models():
+        seen.append('models')
+        return models
+
+    client = SimpleNamespace(command='', live=True, call=call, query=query, models=read_models)
+    if has_operation_id:
+        client.operation_id = None
+    context = SimpleNamespace(command_path='read', obj=client)
+    for command, arguments in [
+        (cli.project_show, {}),
+        (cli.project_show, {'summary': True}),
+        (cli.project_show, {'view': 'summary', 'item_id': [identity]}),
+        (cli.timeline_export, {'editor_id': identity, 'revision': 1, 'output': Path('timeline.zip')}),
+        (cli.motion_skills, {}),
+        (cli.motion_inspect, {'editor_id': identity}),
+        (cli.model_availability, {}),
+        (cli.model_list, {}),
+        (cli.model_show, {'selector': str(identity)}),
+        (cli.asset_download, {'id': identity, 'revision': 1, 'output': Path('original.mp4')}),
+        (cli.text_show, {'id': identity}),
+        (cli.job_show, {'job_id': identity}),
+        (cli.query, {'kind': 'object.get', 'object_id': identity}),
+        (cli.voice_list, {'model': identity}),
+    ]:
+        before = len(seen)
+        command(context, **arguments)
+        assert len(seen) == before + 1
+        assert json.loads(capsys.readouterr().out)
+
+
+def test_client_read_methods_omit_unspecified_identity():
+    from types import SimpleNamespace
+
+    seen = []
+
+    def call(name, arguments):
+        seen.append((name, arguments))
+        return {'project': {}, 'models': []}
+
+    client = SimpleNamespace(live=True, call=call)
+    assert cli.Client.models(client) == []
+    assert cli.Client.snapshot(client) == {}
+    assert cli.Client.query(client, 'object.get', objectId='object') == {'project': {}, 'models': []}
+    assert seen == [('read_project', {}), ('read_project', {}),
+                    ('query', {'type': 'object.get', 'objectId': 'object'})]
 
 
 def test_agent_reads_forward_operation_id(monkeypatch):
