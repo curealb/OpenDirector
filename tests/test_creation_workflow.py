@@ -449,3 +449,95 @@ async def test_batch_results_are_presented_without_execution_nodes_and_hidden_ba
     assert len(store.snapshot(pid).canvasItems) == len(snapshot.canvasItems)
     assert len(provider.calls) == 2
     await runner.close()
+
+
+@pytest.mark.anyio
+async def test_batch_video_candidates_stay_in_node_history_and_are_applicable(project, monkeypatch):
+    import shutil
+    import subprocess
+    if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
+        pytest.skip('Real output inspection needs FFmpeg')
+    clip = subprocess.check_output([
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=32x24:r=24',
+        '-t', '1', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p',
+        '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+    ])
+
+    class Videos(Provider):
+        async def generate(self, config, task, submitted):
+            self.started.set()
+            await self.finish.wait()
+            return 'mp4', clip
+
+    store, pid, session = project
+    configs = ModelConfigs(store.local.repository)
+    config = configs.save('video', 'http://127.0.0.1:12345/v1', 'MiniMax-H3', '',
+                          connection_type='self_hosted', protocol='vllm_omni', auth_mode='none')
+    provider = Videos()
+    runner = CreationGeneration(store, configs, provider)
+    item, spec = media(project, 'video')
+    assert send(store, pid, 'generationSpec.update', session=session, versions=[ver('generation_spec', spec)],
+        spec=spec.model_copy(update={'modelConfigId': UUID(config['id']), 'prompt': 'A blue scene'})).status == 'applied'
+    source, source_asset = text_material(project, 'Video reference', 'Keep this reference')
+    configured = next(value for value in store.snapshot(pid).generationSpecs if value.id == spec.id)
+    reference_id = uuid4()
+    assert send(store, pid, 'reference.add', session=session,
+                versions=[ver('generation_spec', configured), ver('canvas_item', item)],
+                reference=dict(id=reference_id, projectId=pid, targetSpecId=spec.id,
+                               binding='follow_current', source=dict(id=source.id))).status == 'applied'
+    assert send(store, pid, 'generationSpec.setPrompt', session=session,
+                versions=[ver('generation_spec', next(value for value in store.snapshot(pid).generationSpecs if value.id == spec.id))],
+                specId=spec.id, prompt='A blue scene ', promptContent=[dict(type='text', text='A blue scene '),
+                                       dict(type='reference', referenceId=reference_id)]).status == 'applied'
+    batch_id = uuid4()
+    _, primary = await submit(runner, project, spec.id, item.id, batch_id=batch_id)
+    await asyncio.wait_for(provider.started.wait(), 3)
+    _, candidate = await submit(runner, project, spec.id, item.id, 'candidate_only', batch_id=batch_id, additional=True)
+    provider.finish.set()
+    await drain(runner)
+    await runner.close()
+
+    snapshot = store.snapshot(pid)
+    assert len(snapshot.canvasItems) == 2
+    assert len(snapshot.assets) == 3 and len(snapshot.results) == len(snapshot.jobs) == 2
+    assert all(job.status == 'succeeded' and job.batchId == batch_id for job in snapshot.jobs)
+    adopted, alternate = (next(result for result in snapshot.results if result.jobId == receipt.jobIds[0])
+                          for receipt in (primary, candidate))
+    monkeypatch.setattr(store, '_history', lambda *_: pytest.fail('video comparison and apply need only compact history'))
+    history = CreationHistory(store)
+    listing = history.node_versions(pid, item.id)
+    assert listing['currentAssetId'] == adopted.asset.assetId
+    assert {row['asset'].id for row in listing['versions']} == {adopted.asset.assetId, alternate.asset.assetId}
+    assert history.version_counts(pid)['counts'][str(item.id)] == 2
+    assert send(store, pid, 'canvas.applyVersion', session=session, versions=listing['expectedVersions'],
+                itemId=item.id, asset=alternate.asset, referencePolicy='follow_current').status == 'applied'
+    after = store.snapshot(pid)
+    assert after.generationSpecs[0].currentResultId == alternate.id
+    assert after.jobs == snapshot.jobs and after.results == snapshot.results
+    assert len(after.canvasItems) == 2
+
+    output_id = uuid4()
+    current_item = next(node for node in after.canvasItems if node.id == item.id)
+    exported_asset = next(asset for asset in after.assets if asset.id == adopted.asset.assetId)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='canvas.exportVersion',
+        expectedVersions=[ver('canvas_item', current_item), ver('asset', exported_asset)],
+        payload=dict(itemId=item.id, asset=adopted.asset, outputId=output_id, position=dict(x=520, y=160))))
+    receipt = store.execute(command, session=session)
+    assert receipt.status == 'applied', receipt
+    assert store.execute(command, session=session) == receipt
+    exported = store.snapshot(pid)
+    node = next(node for node in exported.canvasItems if node.id == output_id)
+    assert node.kind == 'video' and node.binding.role == 'generation'
+    assert node.binding.materialOverride == adopted.asset
+    copied = next(value for value in exported.generationSpecs if value.id == node.binding.objectRef.id)
+    assert copied.id != spec.id and copied.modelConfigId == UUID(config['id'])
+    assert copied.currentResultId is None
+    pinned, = (ref for ref in exported.references if ref.targetSpecId == copied.id and ref.active)
+    assert pinned.binding == 'pinned'
+    assert pinned.sourceVersion.id == source.id and pinned.source.assetId == source_asset.id
+    assert copied.promptContent[-1].referenceId == pinned.id != reference_id
+    edges = CreationCanvas(store).reference_edges(pid, exported)
+    assert any(edge['sourceItemId'] == source.id and edge['targetSpecId'] == copied.id for edge in edges)
+    assert history.node_versions(pid, output_id)['versions'][0]['inputSnapshot'] is not None
+    assert tuple(value for value in exported.generationSpecs if value.id != copied.id) == after.generationSpecs
+    assert exported.jobs == after.jobs and exported.results == after.results

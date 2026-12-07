@@ -28,6 +28,7 @@ import type {
 import { normalizeContent, referencePart } from "./chatReferenceContent.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { presetPart, withPresetPart, type PresetPart } from "./promptSkill.ts";
+import type { PinnedReferenceAsset } from "./pinnedReferenceAssets.ts";
 
 export interface GenerationReferenceControls {
   projectId: string;
@@ -36,7 +37,7 @@ export interface GenerationReferenceControls {
   /** Only current canvas items are offered by the @ picker. */
   visibleNodes: CanvasNode[];
   assets: ReferenceAsset[];
-  pinned?: ReferenceAsset[];
+  pinned?: PinnedReferenceAsset[];
   onChange: (content: ReferenceContent, sources: CanvasNode[], presetEdited?: boolean) => void;
   /** Removes the connection itself; the strip owns relationships, not the text. */
   removeReference?: (source: CanvasNode) => void;
@@ -55,6 +56,8 @@ export interface GenerationReferenceHandle {
   openUpload: () => void;
   insert: (node: CanvasNode) => void;
   remove: (node: CanvasNode) => void;
+  insertPinned: (asset: PinnedReferenceAsset) => void;
+  removePinned: (referenceId: string) => void;
 }
 export function GenerationReferenceEditor({
   node,
@@ -370,6 +373,15 @@ export function GenerationReferenceEditor({
       controls?.removeReference
         ? controls.removeReference(source)
         : editor.current?.removeSource(source.id),
+    insertPinned: (asset) => {
+      if (!running && !uploading) editor.current?.insert([asset]);
+    },
+    removePinned: (referenceId) => {
+      if (running || uploading) return;
+      editor.current?.replace(latestContent.current.filter((part) =>
+        part.type !== "reference" || part.referenceId !== referenceId,
+      ));
+    },
     insert: (source) => {
       const reason = check(source);
       if (reason) {

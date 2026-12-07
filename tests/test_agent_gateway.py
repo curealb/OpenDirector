@@ -64,11 +64,85 @@ async def test_concurrent_replay_executes_once_and_conflicting_input_is_rejected
     await entered.wait()
     replay = asyncio.create_task(gateway.call('same-id', 'read_project', {}))
     conflict = await gateway.call('same-id', 'read', {'path': 'different'})
-    assert conflict.error == '工具调用标识被用于不同输入。'
+    assert conflict.error and conflict.error.startswith('工具调用标识被用于不同输入。')
+    assert conflict.value['code'] == 'command_conflict'
+    assert conflict.event('read')['code'] == 'command_conflict'
+    assert 'call ID' in conflict.value['guidance']
+    assert 'commandId from the original tool result' in conflict.value['guidance']
     release.set()
     left, right = await asyncio.gather(first, replay)
     assert left.value == right.value == {'status': 'applied', 'commandId': 'same-id', 'modelSelections': {}}
     assert effects == ['same-id']
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_non_uuid_native_write_conflict_guides_receipt_lookup_by_original_command_id(tmp_path):
+    from opendirector.domain.creation.commands import parse_command
+    projects = CreationProjects(LocalProjects(tmp_path))
+    project_id = uuid4()
+    session = str(uuid4())
+    projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.create', payload={'name': 'Native T2'})), source='ui')
+    projects.open(project_id, session)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    run = RunContext(runtime='codex', project_id=project_id, turn_id=uuid4(), session=session,
+        directory=tmp_path, config=None, messages=[], selected_skills=[])
+    gateway = ToolGateway(business, run)
+
+    call_id = 'native-call-write-1'
+    first_args = {'type': 'asset.writeText', 'payload': {'name': 'draft.md', 'text': 'v1'}}
+    first = await gateway.call(call_id, 'execute_command', first_args)
+    assert first.error is None and first.value['status'] == 'applied'
+
+    changed_args = {'type': 'asset.writeText', 'payload': {'name': 'draft.md', 'text': 'v2'}}
+    conflict = await gateway.call(call_id, 'execute_command', changed_args)
+    assert conflict.error and conflict.value['code'] == 'command_conflict'
+    assert 'receiptCommand' not in conflict.value
+    assert 'commandId from the original tool result' in conflict.value['guidance']
+
+    looked_up = await gateway.call('native-lookup-1', 'query', {'type': 'receipt.get', 'objectId': first.value['commandId']})
+    assert looked_up.error is None and looked_up.value == first.value
+    assert len(projects.snapshot(project_id).assets) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_cli_call_id_conflict_guides_receipt_lookup_without_duplicate_writes(tmp_path):
+    from opendirector.domain.creation.commands import parse_command
+    projects = CreationProjects(LocalProjects(tmp_path))
+    project_id = uuid4()
+    session = str(uuid4())
+    projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.create', payload={'name': 'T2'})), source='ui')
+    projects.open(project_id, session)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    run = RunContext(runtime='codex', project_id=project_id, turn_id=uuid4(), session=session,
+        directory=tmp_path, config=None, messages=[], selected_skills=[])
+    gateway = ToolGateway(business, run)
+
+    operation_id = uuid4()
+    call_id = f'cli:{operation_id}'
+    first_args = {'type': 'asset.writeText', 'payload': {'name': 'original.md', 'text': 'hello'}}
+    first = await gateway.call(call_id, 'execute_command', first_args)
+    assert first.error is None and first.value['status'] == 'applied'
+
+    replay = await gateway.call(call_id, 'execute_command', first_args)
+    assert replay.error is None and replay.value == first.value
+
+    changed_args = {'type': 'asset.writeText', 'payload': {'name': 'modified.md', 'text': 'changed'}}
+    conflict = await gateway.call(call_id, 'execute_command', changed_args)
+    assert conflict.error and conflict.value['code'] == 'command_conflict'
+    assert conflict.event('opendirector asset write-text')['code'] == 'command_conflict'
+    assert conflict.value['receiptCommand'] == f'opendirector receipt show {operation_id}'
+    assert f'opendirector receipt show {operation_id}' in conflict.value['guidance']
+
+    by_op = await gateway.call('lookup-op', 'query', {'type': 'receipt.get', 'objectId': str(operation_id)})
+    assert by_op.error is None and by_op.value == first.value
+    by_command = await gateway.call('lookup-cmd', 'query', {'type': 'receipt.get', 'objectId': first.value['commandId']})
+    assert by_command.error is None and by_command.value == first.value
+
+    missing = await gateway.call('lookup-missing', 'query', {'type': 'receipt.get', 'objectId': str(uuid4())})
+    assert missing.error and missing.value['code'] == 'missing_receipt'
+    assert len(projects.snapshot(project_id).assets) == 1
     await gateway.close()
 
 
@@ -348,6 +422,16 @@ async def test_missing_versions_identify_target(gateway, kind, payload, object_t
     identity = payload.get('specId', payload.get('itemId'))
     assert f'{object_type}:{identity}' in result.error
     assert 'expectedVersions' in result.error
+    assert result.value['code'] == 'version_required'
+
+
+@pytest.mark.anyio
+async def test_submit_names_every_missing_version_with_its_code(gateway):
+    spec_id, item_id = uuid4(), uuid4()
+    result = await gateway.call('submit', 'execute_command', {'type': 'generation.submit',
+        'payload': {'specId': str(spec_id), 'expectedSpecRevision': 2, 'originItemId': str(item_id)}})
+    assert result.value['code'] == 'version_required'
+    assert f'generation_spec:{spec_id}:2' in result.error and f'canvas_item:{item_id}:REVISION' in result.error
 
 
 @pytest.mark.anyio
@@ -500,7 +584,8 @@ async def test_schema_validation_failure_releases_call_id_until_valid_command_co
         **valid_args,
         'payload': {**valid_args['payload'], 'spec': {**valid_args['payload']['spec'], 'prompt': 'different'}},
     })
-    assert tampered.error == '工具调用标识被用于不同输入。'
+    assert tampered.error and tampered.value['code'] == 'command_conflict'
+    assert tampered.value['receiptCommand'] == f'opendirector receipt show {op_id.removeprefix("cli:")}'
     await gateway.close()
 
 
@@ -572,6 +657,92 @@ async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(ga
         **arguments['payload']['spec'], 'prompt': 'different',
     }}}
     conflict = await gateway.call('bound', 'execute_command', changed)
-    assert conflict.error == '工具调用标识被用于不同输入。'
+    assert conflict.error and conflict.value['code'] == 'command_conflict'
     assert len(attempts) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(('name', 'parameters', 'tool'), [
+    ('video_compress', {'preset': 'preview'}, 'video-compress'),
+    ('video_structure_reference', {'resolution': '480P'}, 'video-structure-reference'),
+    ('video_blockout', {}, 'video-blockout'),
+    ('compression_task', {'action': 'get'}, 'video-compress'),
+    ('structure_reference_task', {'action': 'get'}, 'video-structure-reference'),
+    ('blockout_task', {'action': 'get'}, 'video-blockout'),
+])
+async def test_task_tool_input_failure_releases_id_before_service_dispatch(gateway, name, parameters, tool):
+    from types import SimpleNamespace
+
+    calls = []
+
+    async def submit(project_id, request, session):
+        calls.append(request)
+        return {'id': request['id'], 'tool': request['tool'], 'status': 'queued'}
+
+    def get(project_id, task_id):
+        calls.append(task_id)
+        return {'id': task_id, 'tool': tool, 'status': 'succeeded'}
+
+    gateway.business.generation = SimpleNamespace(tool_tasks=SimpleNamespace(submit=submit, get=get))
+    arguments = {'taskId': str(uuid4()), **parameters}
+    if name.startswith('video_'):
+        arguments['sourceAssetId'] = str(uuid4())
+    for field in ('taskId', 'sourceAssetId') if name.startswith('video_') else ('taskId',):
+        invalid = await gateway.call('task', name, {**arguments, field: 'invalid-uuid'})
+        assert invalid.error and invalid.release_id
+        assert 'task' not in gateway.calls and not calls
+    accepted = await gateway.call('task', name, arguments)
+    assert accepted.error is None and not accepted.release_id
+    assert (await gateway.call('task', name, arguments)).value == accepted.value
+    conflict = await gateway.call('task', name, {**arguments, 'taskId': str(uuid4())})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(calls) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('failure_kind', ['value', 'key', 'validation'])
+async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
+    from types import SimpleNamespace
+    from pydantic import TypeAdapter
+
+    calls = []
+
+    async def submit(project_id, request, session):
+        calls.append(request)
+        if failure_kind == 'validation':
+            TypeAdapter(int).validate_python('invalid receipt', strict=True)
+        raise (ValueError if failure_kind == 'value' else KeyError)('service failure')
+
+    gateway.business.generation = SimpleNamespace(tool_tasks=SimpleNamespace(submit=submit))
+    arguments = {'taskId': str(uuid4()), 'sourceAssetId': str(uuid4()), 'preset': 'preview'}
+    failed = await gateway.call('task', 'video_compress', arguments)
+    assert failed.error and not failed.release_id
+    assert (await gateway.call('task', 'video_compress', arguments)).value == failed.value
+    conflict = await gateway.call('task', 'video_compress', {**arguments, 'preset': 'small'})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(calls) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(('name', 'arguments'), [
+    ('motion_inspect', {'editorId': 'invalid-uuid'}),
+    ('motion_render', {'editorId': 'invalid-uuid', 'path': 'render.mp4'}),
+    ('motion_render', {'publishItemId': 'invalid-uuid'}),
+    ('motion_render', {'operationId': 'invalid-uuid', 'publishItemId': str(uuid4())}),
+    ('motion_render', {'editorId': str(uuid4())}),
+    ('motion_render', {'path': 'render.mp4'}),
+    ('asset_download', {'assetId': 'invalid-uuid', 'revision': 1, 'path': 'original.png'}),
+    ('read_project', {'view': 'invalid'}),
+    ('read_project', {'itemIds': 'invalid'}),
+    ('read_project', {'itemIds': ['invalid-uuid']}),
+    ('read_project', {'itemIds': [str(uuid4())] * 2}),
+])
+async def test_new_tool_input_validation_releases_id(gateway, tmp_path, name, arguments):
+    gateway.execution_directory = tmp_path
+    invalid = await gateway.call('invalid', name, arguments)
+    assert invalid.error and invalid.release_id
+    assert 'invalid' not in gateway.calls
     await gateway.close()

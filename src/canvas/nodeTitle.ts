@@ -15,6 +15,7 @@ const KIND_LABELS: Record<CanvasNodeKind, MessageKey> = {
   stack: "canvasNodes.kind.stack",
   tool: "canvasNodes.kind.tool",
   external: "canvasNodes.kind.external",
+  motion: "canvasNodes.kind.motion",
 };
 
 const SOURCE_LOCALES: readonly Locale[] = ["zh-CN", "en-US"];

@@ -66,12 +66,15 @@ try {
   const third = await create(7000, 3000);
   await checkCentered(third);
   await page.waitForTimeout(250);
-  await page.mouse.move(1000, 800);
+  const panX = canvas.x + canvas.width / 2, panY = canvas.y + canvas.height - 160;
+  const beforePan = await transform();
+  await page.mouse.move(panX, panY);
   await page.mouse.down({ button: 'middle' });
-  await page.mouse.move(1100, 830, { steps: 5 });
+  await page.mouse.move(panX + 100, panY + 30, { steps: 5 });
   await page.mouse.up({ button: 'middle' });
   await page.waitForTimeout(250);
   const navigated = await transform();
+  assert.notEqual(navigated, beforePan, "panning must change the visible canvas viewport");
   await call(`/api/creation/projects/${projectId}/commands`, { commandId: crypto.randomUUID(), projectId,
     type: 'canvas.update', payload: { itemId: third, title: 'Updated title' },
     expectedVersions: [{ objectType: 'canvas_item', id: third, revision: 1 }] });
@@ -196,9 +199,9 @@ try {
   const undoneCreation = await send('history.undo', { targetCommandId: creationId });
   assert.equal(undoneCreation.status, 'applied');
   await shown(fresh).waitFor({ state: 'detached' });
-  await page.mouse.move(700, 750);
+  await page.mouse.move(panX, panY);
   await page.mouse.down({ button: 'middle' });
-  await page.mouse.move(860, 800, { steps: 5 });
+  await page.mouse.move(panX + 160, panY + 50, { steps: 5 });
   await page.mouse.up({ button: 'middle' });
   await page.waitForTimeout(250);
   await editor.fill('重做时不要改变视图');

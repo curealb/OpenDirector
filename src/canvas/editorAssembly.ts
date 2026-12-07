@@ -2,7 +2,7 @@ import type { CanvasEdge, CanvasNode, CanvasResource } from "./model.ts";
 import { addTimelineClip } from "./timeline.ts";
 
 export const isAssemblyTarget = (node: CanvasNode) =>
-  node.type === "subject" || node.type === "timeline";
+  node.type === "subject" || node.type === "timeline" || node.type === "motion";
 
 /** Assembly retains a source snapshot; it does not configure a generation. */
 function sourceResource(node: CanvasNode): CanvasResource {
@@ -14,6 +14,7 @@ function sourceResource(node: CanvasNode): CanvasResource {
     title: node.data.title,
     src: node.data.src,
     mimeType: node.data.mimeType,
+    ...(node.data.text !== undefined ? { text: node.data.text } : {}),
     byteSize: node.data.byteSize,
     ...node.data.media,
   };
@@ -28,7 +29,15 @@ export function staleAssembly(
   source: CanvasNode | undefined,
   resource: CanvasResource,
 ) {
-  const media = source ? sourceResource(source).src : undefined;
+  if (!source) return false;
+  if (resource.kind === "text") {
+    return Boolean(
+      source.data.backendAssetId &&
+        resource.assetId &&
+        resource.assetId !== source.data.backendAssetId,
+    );
+  }
+  const media = sourceResource(source).src;
   return Boolean(media && resource.src && resource.src !== media);
 }
 
@@ -59,6 +68,22 @@ export function assemblyIssue(source: CanvasNode, target: CanvasNode) {
       source.data.media.durationSeconds > 15
     )
       return "subject_duration_exceeded" as const;
+  }
+  if (target.type === "motion") {
+    const inputs = target.data.motion?.inputs ?? [];
+    if (inputs.length >= 16) return "capacity_exceeded" as const;
+    if (
+      inputs.some(
+        (entry) =>
+          entry.resource.nodeId === source.id ||
+          entry.resource.id === `node:${source.id}` ||
+          Boolean(
+            source.data.backendAssetId &&
+              entry.resource.assetId === source.data.backendAssetId,
+          ),
+      )
+    )
+      return "duplicate_relation" as const;
   }
   if (
     ["video", "audio"].includes(source.type) &&
@@ -96,6 +121,25 @@ export function assembleNode(source: CanvasNode, target: CanvasNode) {
       },
     };
   }
+  if (target.type === "motion" && target.data.motion) {
+    const slotId = crypto.randomUUID();
+    return {
+      slotId,
+      node: {
+        ...target,
+        data: {
+          ...target.data,
+          motion: {
+            ...target.data.motion,
+            inputs: [
+              ...(target.data.motion.inputs ?? []),
+              { id: slotId, resource },
+            ],
+          },
+        },
+      },
+    };
+  }
   const timeline = addTimelineClip(target.data.timeline!, resource);
   const oldIds = new Set(
     target.data.timeline!.tracks.flatMap((t) => t.clips.map((c) => c.id)),
@@ -118,6 +162,9 @@ export function assemblyResource(
     return slotId === "main"
       ? target.data.subject?.main
       : target.data.subject?.auxiliaries.find((r) => r.id === slotId);
+  if (target.type === "motion")
+    return target.data.motion?.inputs?.find((entry) => entry.id === slotId)
+      ?.resource;
   return target.data.timeline?.tracks
     .flatMap((t) => t.clips)
     .find((c) => c.id === slotId)?.resource;
@@ -154,6 +201,19 @@ export function removeAssembly(node: CanvasNode, edges: CanvasEdge[]) {
             ...track,
             clips: track.clips.filter((clip) => !slots.has(clip.id)),
           })),
+        },
+      },
+    };
+  if (node.type === "motion" && node.data.motion)
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        motion: {
+          ...node.data.motion,
+          inputs: (node.data.motion.inputs ?? []).filter(
+            (entry) => !slots.has(entry.id),
+          ),
         },
       },
     };

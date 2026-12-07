@@ -49,9 +49,37 @@ import "./reference-mentions.css";
 import { assetDisplayName } from "./assetNames.ts";
 import { useT } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/types.ts";
-import { AssetMedia } from "./useAssetMedia.tsx";
+import { AssetMedia, useInViewport } from "./useAssetMedia.tsx";
 import { parseAssetSource } from "../backend/assetSource.ts";
-import { resolveMediaSource } from "../backend/creationClient.ts";
+import { creationClient, resolveMediaSource } from "../backend/creationClient.ts";
+
+function MentionVideoPreview({
+  source,
+  kind,
+}: { source: string; kind: MentionOption["kind"] }) {
+  const [observe, visible] = useInViewport<HTMLSpanElement>();
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    const asset = parseAssetSource(source);
+    if (!visible || !asset) return;
+    const abort = new AbortController();
+    void creationClient(asset.projectId).thumbnailUrl(asset.assetId, abort.signal, "video")
+      .then((url) => {
+        if (!abort.signal.aborted) setSrc(url);
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [source, visible]);
+  return (
+    <span ref={observe} className="cw-reference-mention-thumbnail">
+      {src ? (
+        <img src={src} alt="" draggable={false} onError={() => setSrc(undefined)} />
+      ) : (
+        <CanvasIcon name={kind} size={22} />
+      )}
+    </span>
+  );
+}
 
 export interface ChatReferenceEditorHandle {
   focus: () => void;
@@ -1346,13 +1374,21 @@ export function ChatReferenceEditor({
                     onMouseEnter={() => setActive(index)}
                     onClick={() => void choose(option)}
                   >
-                    <span className="cw-reference-mention-thumbnail">
-                      {option.thumbnail ? (
-                        <AssetMedia as="img" src={option.thumbnail} alt="" draggable={false} />
-                      ) : (
-                        <CanvasIcon name={option.kind} size={22} />
-                      )}
-                    </span>
+                    {option.videoPreview && !option.disabledReason ? (
+                      <MentionVideoPreview
+                        key={option.videoPreview}
+                        source={option.videoPreview}
+                        kind={option.kind}
+                      />
+                    ) : (
+                      <span className="cw-reference-mention-thumbnail">
+                        {option.thumbnail ? (
+                          <AssetMedia as="img" src={option.thumbnail} alt="" draggable={false} />
+                        ) : (
+                          <CanvasIcon name={option.kind} size={22} />
+                        )}
+                      </span>
+                    )}
                     <span>
                       <strong>{option.title}</strong>
                       <small>{option.disabledReason || option.detail}</small>

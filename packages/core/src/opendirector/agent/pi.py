@@ -1,8 +1,11 @@
 """pi coding agent: one `pi --mode json` process per turn over its JSONL event stream."""
 import asyncio
+import logging
 
 from opendirector.agent.process import terminate
 from opendirector.domain.projects import ProjectError
+
+logger = logging.getLogger(__name__)
 
 
 # A turn only inspects media and edits intermediates; project changes go through the CLI.
@@ -30,17 +33,40 @@ def command(binary: str, *, session_dir, system: str, model: str | None = None) 
     return args
 
 
+def _has_visible_content(message: dict) -> bool:
+    for part in message.get('content') or []:
+        if not isinstance(part, dict):
+            continue
+        if part.get('type') == 'text' and str(part.get('text') or '').strip():
+            return True
+        if part.get('type') == 'toolCall':
+            return True
+    return False
+
+
+def finish(state: dict) -> None:
+    """Raise any deferred terminal error if the stream ended without `agent_settled`."""
+    error = state.pop('terminal_error', None)
+    if error is not None:
+        message, code = error
+        raise ProjectError(message, 502, code=code)
+
+
 def events(raw: dict, state: dict) -> list[dict]:
     """Stream deltas, then take the finished message as authoritative text.
 
     pi retries and compacts within a turn, so text it reports twice must not be
-    appended twice, and an attempt it retried must not fail the turn: only the
-    last message of `agent_end` decides.
+    appended twice, and an attempt it retried must not fail the turn: wait for
+    compaction/retry outcomes and raise only on `agent_settled` (or `finish`).
     """
     kind = raw.get('type')
+    if kind == 'agent_start':
+        state.pop('terminal_error', None)
+        return []
     if kind == 'message_start':
         if (raw.get('message') or {}).get('role') == 'assistant':
             state['shown'] = ''
+            state.pop('terminal_error', None)
         return []
     if kind == 'message_update':
         update = raw.get('assistantMessageEvent') or {}
@@ -49,13 +75,28 @@ def events(raw: dict, state: dict) -> list[dict]:
             return [{'type': 'delta', 'text': update['delta']}]
         return []
     if kind == 'agent_end':
-        # A retried attempt ends with stopReason 'error' too; only the settled
-        # last message means the turn failed.
+        if raw.get('willRetry'):
+            return []
         assistant = [item for item in raw.get('messages') or []
                      if (item or {}).get('role') == 'assistant']
         last = assistant[-1] if assistant else {}
         if last.get('stopReason') == 'error':
-            raise ProjectError(last.get('errorMessage') or 'pi 模型调用失败，请检查登录、模型或原生轨迹。', 502)
+            state['terminal_error'] = (
+                last.get('errorMessage') or 'pi 模型调用失败，请检查登录、模型或原生轨迹。',
+                None,
+            )
+        elif last.get('stopReason') == 'length' and not _has_visible_content(last):
+            state['terminal_error'] = (
+                last.get('errorMessage') or 'Pi 输出达到上下文或长度上限且未生成回复，请新建对话或切换更大上下文的模型。',
+                None if last.get('errorMessage') else 'pi_context_limit',
+            )
+        return []
+    if kind == 'compaction_end':
+        if raw.get('reason') == 'overflow' and not raw.get('willRetry') and raw.get('errorMessage'):
+            state['terminal_error'] = (str(raw['errorMessage']), None)
+        return []
+    if kind == 'agent_settled':
+        finish(state)
         return []
     if kind != 'message_end' or (raw.get('message') or {}).get('role') != 'assistant':
         return []
@@ -89,9 +130,12 @@ def parse_models(output: str) -> list[dict]:
 async def _run(binary: str, args: list[str], timeout: float) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         binary, *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+        stderr=asyncio.subprocess.PIPE, start_new_session=True)
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout)
+        output, err = await asyncio.wait_for(process.communicate(), timeout)
+        if process.returncode:
+            detail = next((line.strip() for line in err.decode('utf-8', 'replace').splitlines() if line.strip()), '')[:200]
+            logger.warning('pi probe %s exited with %s%s', args, process.returncode, f': {detail}' if detail else '')
         return process.returncode, output.decode('utf-8', 'replace')
     finally:
         await terminate(process, group=True)

@@ -65,6 +65,30 @@ export interface ModelConfigInput {
   videoCapabilities?: VideoCapabilities | null;
 }
 
+export interface ModelStorageInput {
+  accessKey: string;
+  secretKey: string;
+  bucket: string;
+  region: string;
+}
+
+export interface ModelStorageState {
+  bucket: string | null;
+  region: string | null;
+  configured: boolean;
+}
+
+export function readModelStorage(configId: string) {
+  return request<ModelStorageState>(`/model-services/${configId}/storage`);
+}
+
+export function saveModelStorage(configId: string, value: ModelStorageInput) {
+  return request<ModelStorageState>(
+    `/model-services/${configId}/storage`,
+    json("POST", value),
+  );
+}
+
 export function discoverModels(value: ModelConfigInput, configId?: string) {
   return request<{ models: string[] }>(
     "/model-configs/discover",
@@ -297,11 +321,12 @@ export function useBackendModels() {
     modelIds: string[],
     id?: string,
     modelOptions: Record<string, ModelOptions> = {},
+    storage: ModelStorageInput | null = null,
   ) => {
     epoch.current += 1;
     const saved = await request<ModelConfig[]>(
       "/model-configs/batch",
-      json("POST", { ...value, modelIds, modelOptions, configId: id }),
+      json("POST", { ...value, modelIds, modelOptions, configId: id, storage }),
     );
     await refresh();
     void refreshAvailability(saved.map((model) => model.id));

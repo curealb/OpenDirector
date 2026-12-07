@@ -114,6 +114,8 @@ export const errors = {
     "The model type does not match this node. Choose another model.",
   "errors.rules.depthModel":
     "A video depth model is only for depth motion capture. Choose a generation model.",
+  "errors.rules.bodyModel":
+    "3D body models are used only for video blockout. Choose a generation model.",
   "errors.rules.transcriptionModel":
     "A transcription model is only for reference-music generation. Choose a music generation model.",
   "errors.rules.segmentationModel":
@@ -328,6 +330,11 @@ export const errors = {
   "errors.tools.phase.track": 'Detecting and tracking "{labels}"',
   "errors.tools.phase.matteVideo": "Compositing the matte video",
   "errors.tools.phase.depth": "Estimating depth for every frame",
+  "errors.tools.phase.structureReference": "Rendering the structure reference",
+  "errors.tools.phase.trackPeople": "Tracking people",
+  "errors.tools.phase.camera": "Estimating the camera and scene",
+  "errors.tools.phase.bodies": "Reconstructing 3D bodies",
+  "errors.tools.phase.blockout": "Rendering the blockout",
   "errors.tools.phase.separateAudio": "Separating the audio track",
   "errors.tools.phase.upscaleVideo": "Upscaling the video",
   "errors.tools.phase.interpolate": "Interpolating to {fps} fps",
@@ -336,6 +343,20 @@ export const errors = {
   "errors.tools.error.interrupted":
     "The service restarted and the task was interrupted. Submit it again.",
   "errors.tools.error.cancelled": "Cancelled.",
+  "errors.tools.error.structureReferenceDuration":
+    "Structure reference needs a clip no longer than 30 seconds. Trim the video first.",
+  "errors.tools.error.structureReferenceFrames":
+    "Structure reference processes at most 2048 frames at a time. Trim the video or lower its frame rate first.",
+  "errors.tools.error.structureReferenceMisaligned":
+    "Tracking or depth returned a different number of frames than the video, so the frames cannot be aligned. Try again.",
+  "errors.tools.error.blockoutDuration":
+    "Video blockout needs a clip no longer than 30 seconds. Trim the video first.",
+  "errors.tools.error.blockoutFrames":
+    "Video blockout processes at most 2048 frames at a time. Trim the video or lower its frame rate first.",
+  "errors.tools.error.blockoutPeople":
+    "Video blockout handles at most 8,192 person-frames (each person on each frame counts once) at a time. Trim the video or use a shot with fewer people.",
+  "errors.tools.error.blockoutMisaligned":
+    "Tracking and the video differ in frame count or picture size, so they cannot be aligned frame by frame. Re-export the video as a constant-frame-rate H.264 MP4 and process that.",
   "errors.tools.error.failed":
     "The tool failed. Check the media and parameters and try again.",
   "errors.tools.error.resultProcessing":
@@ -458,6 +479,10 @@ export const errors = {
   "errors.videoAction.maskSource": "Choose a mask video from the canvas.",
   "errors.videoAction.depthDuration":
     "Depth motion capture needs media no longer than 30 seconds.",
+  "errors.videoAction.structureReferenceDuration":
+    "Structure reference needs media no longer than 30 seconds.",
+  "errors.videoAction.blockoutDuration":
+    "Video blockout needs media no longer than 30 seconds.",
   "errors.videoAction.audioDescription": "Describe the sound to separate.",
   "errors.videoAction.confirmSubtitles": "Confirm subtitle removal.",
   "errors.videoAction.frameNotReady":
@@ -692,7 +717,7 @@ export const errors = {
   "errors.generationFailure.quota":
     "The model account balance or plan quota is insufficient.",
   "errors.generationFailure.rateLimit":
-    "The model service is busy or limiting requests. Try again later. If this persists, check service status, request limits, and account quota.",
+    "The model service is busy or limiting requests. Try again later. For batches, lower concurrency or request rate and wait longer between retries.",
   "errors.generationFailure.temporary":
     "The generation service is temporarily unavailable.",
   "errors.generationFailure.provider":
@@ -702,6 +727,30 @@ export const errors = {
   "errors.generationFailure.local": "Preparing the local generation failed.",
   "errors.generationFailure.protocol":
     "The generation service returned an unrecognized or incomplete result.",
+  "errors.generationFailure.audioSubtitleEncoding":
+    "The subtitle file must use UTF-8 encoding.",
+  "errors.generationFailure.audioSubtitleFormat":
+    "The subtitle must be valid SRT: each cue needs a start --> end timing line.",
+  "errors.generationFailure.audioSubtitleOrder":
+    "Subtitle cue start times must increase in file order.",
+  "errors.generationFailure.audioSubtitleRange":
+    "The subtitle timeline must fall within the referenced video duration.",
+  "errors.generationFailure.audioSubtitleScope":
+    "A subtitle file is used only when dubbing a referenced video.",
+  "errors.generationFailure.audioSubtitleTransport":
+    "A subtitle file needs a fetchable address. Configure object storage before dubbing with subtitles.",
+  "errors.generationFailure.audioStorageRequired":
+    "This task needs object storage first. Ark can only fetch media from an address it can reach. Fill in the access key, secret key, bucket and region in the service settings, then retry.",
+  "errors.generationFailure.audioStorageUpload":
+    "The media could not be uploaded to object storage. Check the bucket, region and access keys, then retry.",
+  "errors.generationFailure.audioDubbingSource":
+    "Dubbing needs a source video to re-voice.",
+  "errors.generationFailure.audioVoiceScope":
+    "Voice selection applies to speech or voice-reference generation only. Dubbing keeps the source voice and separation has no voice.",
+  "errors.generationFailure.audioOutputVideoScope":
+    "A playable re-voiced video needs a referenced video with speech or voice-reference generation.",
+  "errors.generationFailure.audioSeparationVideo":
+    "Track separation takes one audio input and no video.",
   "errors.generationFailure.download":
     "The generated result could not be downloaded.",
   "errors.generationFailure.downloadAddress":

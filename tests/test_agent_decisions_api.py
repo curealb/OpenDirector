@@ -222,6 +222,103 @@ def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, f
             assert run.earlier_references == expected_earlier
 
 
+def test_revised_stopped_ask_starts_a_new_task_without_superseded_context(configured_agent, monkeypatch):
+    original_id, revised_id = str(uuid4()), str(uuid4())
+    stoppable = threading.Event()
+    runs = []
+
+    async def stream(runtimes, run):
+        runs.append(run)
+        gateway = ToolGateway(runtimes.business, run)
+        try:
+            if str(run.turn_id) == original_id:
+                saved = await gateway.call('old-plan', 'update_plan', {
+                    'summary': 'OLD-PLAN', 'steps': [{'content': 'Old inspection', 'kind': 'inspection'}],
+                })
+                assert saved.error is None, saved.error
+                yield {'type': 'task', 'task': saved.value['task']}
+                yield {'type': 'sources', 'sources': [
+                    {'id': 'turn1search0', 'url': 'https://example.test/old', 'title': 'OLD-SOURCE'},
+                ]}
+                yield {'type': 'delta', 'text': 'OLD-REPLY'}
+                stoppable.set()
+                await asyncio.Event().wait()
+            elif run.task_stage == 'planning':
+                assert str(run.task_id) == revised_id
+                assert run.current_plan is None
+                yield await ask_event(gateway, 'new-question')
+            elif run.task_stage == 'resuming':
+                saved = await gateway.call('new-plan', 'update_plan', {
+                    'summary': 'Revised plan', 'steps': [{'content': 'Inspect new reference', 'kind': 'inspection'}],
+                })
+                assert saved.error is None, saved.error
+                yield {'type': 'task', 'task': saved.value['task']}
+            elif run.task_stage == 'executing':
+                step = run.current_plan['steps'][0]
+                result = await gateway.call(f"cli:{step['operationId']}", 'complete_step', {
+                    'stepId': step['id'], 'summary': 'Inspected',
+                })
+                assert result.error is None, result.error
+            yield {'type': 'delta', 'text': 'Done.\ue200cite\ue202turn1search0\ue201'}
+        finally:
+            await gateway.close()
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'Revise stopped Ask')
+        asset_ids = []
+        for name in ('earlier.txt', 'OLD-ATTACHMENT.txt', 'revised.txt'):
+            written = client.post(root + '/commands', json={
+                'type': 'asset.writeText', 'projectId': pid, 'commandId': str(uuid4()),
+                'payload': {'name': name, 'text': name},
+            })
+            assert written.status_code == 200 and written.json()['status'] == 'applied', written.text
+            asset_ids.append(written.json()['changed'][0]['id'])
+        earlier = frames(client.post(root + '/assistant/turns', json={
+            'id': str(uuid4()), 'runtime': 'default', 'text': 'Surviving discussion', 'assets': [asset_ids[0]],
+        }))[-1]
+        assert earlier['error'] is None
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            original = pool.submit(client.post, root + '/assistant/turns', json={
+                'id': original_id, 'runtime': 'default', 'mode': 'ask',
+                'text': 'OLD-REQUEST', 'assets': [asset_ids[1]],
+            })
+            try:
+                assert stoppable.wait(10), 'the first plan did not reach its stop point'
+            finally:
+                assert client.post(root + f'/assistant/turns/{original_id}/stop').status_code == 200
+            stopped = frames(original.result(timeout=10))[-1]['conversation']
+        assert stopped['messages'][-1]['status'] == 'stopped'
+        assert stopped['tasks'][0]['planRevision'] == 1
+
+        revised = ask_turn(client, root, 'Revised request', turn_id=revised_id,
+                           revisionOf=original_id, expectedRevision=stopped['revision'], assets=[asset_ids[2]])
+        assert revised['revision'] == stopped['revision'] + 1
+        assert revised['messages'][-2]['revisionOf'] == original_id
+        new_task = next(task for task in revised['tasks'] if task['taskId'] == revised_id)
+        assert new_task['planRevision'] == 0
+        decision = next(item for item in revised['decisions'] if item['taskId'] == revised_id)
+        answer = submit_answer(client, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
+        continued = frames(client.post(root + f"/assistant/continuations/{answer['continuationId']}"))[-1]
+        assert continued['error'] is None
+        assert continued['conversation']['revision'] == revised['revision'] + 1
+        confirmed_url = root + f'/assistant/tasks/{revised_id}/confirm-plan'
+        completed = frames(client.post(confirmed_url, json={'planRevision': 1}))[-1]
+        assert completed['error'] is None
+        assert completed['conversation']['revision'] == continued['conversation']['revision'] + 1
+        replay = frames(client.post(confirmed_url, json={'planRevision': 1}))[-1]
+        assert replay['conversation']['revision'] == completed['conversation']['revision']
+        for run in runs[2:]:
+            assert str(run.task_id) == revised_id
+            assert 'OLD-' not in json.dumps(run.messages)
+            assert [str(ref.asset.assetId) for ref in run.turn_references] == [asset_ids[2]]
+            assert [str(ref.asset.assetId) for ref in run.earlier_references] == [asset_ids[0]]
+        assert len(runs[2:]) == 3  # Revised turn, continuation, execution; replay launches nothing.
+        messages = completed['conversation']['messages']
+        assert any(item['id'] == original_id for item in messages)
+        assert all(not item.get('sources') for item in messages if item.get('taskId') == revised_id)
+
+
 @pytest.mark.parametrize(('runtime', 'mode', 'plan_only', 'expected_code'), [
     ('default', 'auto', False, None),
     ('claude', 'auto', False, None),

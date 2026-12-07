@@ -1,14 +1,18 @@
 """Shared HTTP/Agent command and query schemas. No operation is executed here."""
+import json
+import shlex
 from typing import Annotated, Literal, Union
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, TypeAdapter, create_model, model_validator
+from pydantic_core import PydanticCustomError
 
 from .assets import AssetRef, MediaMetadata
 from .base import CanvasColor, Contract, Digest, GenerationKind, MediaKind, NonNegative, ObjectVersion, Point, Positive, Revision, digest, unique
 from .segment_run import SegmentRunPlan
 from .canvas import GroupAssembly, CanvasItem
-from .editors import EditorDocument
+from .contract_messages import contract_error, contract_text, kebab
+from .editors import EditorDocument, TimelineDocument
 from .pipeline import PipelineCachePolicy, PipelineScope
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
 from .generation import GenerationSpec, Job, PromptPart, Reference
@@ -175,6 +179,31 @@ class CanvasPresentationUpdate(CanvasPlacement):
 
     @model_validator(mode='after')
     def validate_placement(self):
+        if self.position is not None and not self.preserveCanvasPosition and 'parentId' not in self.model_fields_set:
+            def document(kind, payload, revision):
+                body = json.dumps({'type': kind, 'payload': payload}, separators=(',', ':'), ensure_ascii=False)
+                return (f'{body[:-1]},"expectedVersions":[{{"objectType":"canvas_item",'
+                        f'"id":"{self.itemId}","revision":{revision}}}]}}')
+            entry = {'itemId': str(self.itemId), 'position': self.position.model_dump(mode='json'),
+                     **({'positionSpace': self.positionSpace} if self.positionSpace else {})}
+            items = json.dumps([entry], separators=(',', ':'))
+            rest = [name for name in type(self).model_fields if name in self.model_fields_set
+                    and name not in {'itemId', 'position', 'positionSpace'}]
+            unlock = bool(rest) and self.locked is False
+            move_revision, update_revision = ('NEXT_REVISION', 'REVISION') if unlock else ('REVISION', 'NEXT_REVISION')
+            command = document('canvas.move', {'items': [entry]}, move_revision)
+            cli = f"opendirector canvas move --items '{items}' --expected-version canvas_item:{self.itemId}:{move_revision}"
+            if not rest:
+                raise contract_error('use_canvas_move', command=command, cli=cli)
+            payload = self.model_dump(mode='json', include={'itemId', *rest})
+            update = document('canvas.update', payload, update_revision)
+            options = ' '.join(f'--{kebab(name)} {shlex.quote(value if isinstance(value, str) else json.dumps(value))}'
+                               for name, value in payload.items() if name != 'itemId')
+            update_cli = (f'opendirector canvas update --item-id {self.itemId} {options} '
+                          f'--expected-version canvas_item:{self.itemId}:{update_revision}')
+            steps = ((update, update_cli), (command, cli)) if unlock else ((command, cli), (update, update_cli))
+            raise contract_error('split_canvas_update', fields=', '.join(rest), first=steps[0][0], first_cli=steps[0][1],
+                                 second=steps[1][0], second_cli=steps[1][1])
         if (self.position is not None or self.preserveCanvasPosition) and 'parentId' not in self.model_fields_set:
             raise ValueError('An explicit reparent placement requires parentId')
         if self.preserveCanvasPosition and self.position is not None:
@@ -247,6 +276,13 @@ class PipelineAdopt(Contract):
     jobId: UUID = Field(description='Succeeded candidate job ID to adopt.')
 
 
+class TimelineCreate(Contract):
+    document: TimelineDocument = Field(description='New editable timeline document. Assign a fresh document ID.')
+    itemId: UUID = Field(description='Fresh canvas node ID, distinct from the document ID.')
+    title: str = Field(default='', max_length=255, description='User-visible canvas node title.')
+    position: Point = Field(default_factory=Point, description='Position on the root canvas.')
+
+
 class TimelinePublishRender(Contract):
     itemId: UUID = Field(description='Canvas item ID.')
     editorId: UUID = Field(description='Editable document ID.')
@@ -277,8 +313,8 @@ class CanvasPublishMedia(Contract):
     def distinct_outputs(self):
         unique([output.itemId for output in self.outputs], 'output item IDs')
         unique([output.asset.assetId for output in self.outputs], 'output asset IDs')
-        if self.document.kind not in {'media_edit', 'director'}:
-            raise ValueError('Local publication requires a media edit or director snapshot')
+        if self.document.kind not in {'media_edit', 'director', 'motion'}:
+            raise ValueError('Local publication requires a media edit, director, or motion snapshot')
         return self
 
 
@@ -310,6 +346,13 @@ class SpecPromptWrite(Contract):
     specId: UUID = Field(description='Generation configuration ID.')
     prompt: str = Field(max_length=PROMPT_MAX_LENGTH, description='Generation prompt text.')
     promptContent: tuple[PromptPart, ...] | None = Field(default=None, description='Structured prompt text and reference tokens.')
+
+
+class NodeVersionExport(Contract):
+    itemId: UUID = Field(description='Canvas item owning the historical generated video.')
+    asset: AssetRef = Field(description='Historical generated video asset.')
+    outputId: UUID = Field(description='New video generation item ID.')
+    position: Point = Field(description='Canvas position for the exported item.')
 
 
 class SpecWrite(Contract):
@@ -386,9 +429,9 @@ class CommandBase(Contract):
         if self.type == 'asset.delete' and self.expectedPreview is None:
             raise ValueError('Asset deletion requires an impact preview fingerprint')
         versions = {(version.objectType, version.id): version.revision for version in self.expectedVersions}
-        missing = [f'{kind}:{identity}' for kind, identity in required if (kind, identity) not in versions]
-        if missing:
-            raise ValueError('expectedVersions missing current versions for ' + ', '.join(missing))
+        if any(key not in versions for key in self.parse_required_versions()):
+            raise PydanticCustomError('version_required', '{message}',
+                                      {'message': self.missing_versions_message(versions)})
         if self.type == 'generation.submit' and versions[('generation_spec', payload.specId)] != payload.expectedSpecRevision:
             raise ValueError('Submission version differs from expected spec version')
         if self.type == 'timeline.publishRender' and payload.expectedOutputRevision is not None and versions[('canvas_item', payload.outputId)] != payload.expectedOutputRevision:
@@ -418,6 +461,8 @@ class CommandBase(Contract):
                 required.append(('canvas_item', payload.outputId))
         elif self.type in {'canvas.update', 'canvas.hide', 'canvas.materialize', 'canvas.applyEdit', 'canvas.configure', 'canvas.attachEditor', 'canvas.detachEditor', 'canvas.applyVersion'}:
             required = [('canvas_item', payload.itemId)]
+        elif self.type == 'canvas.exportVersion':
+            required = [('canvas_item', payload.itemId), ('asset', payload.asset.assetId)]
         elif self.type == 'canvas.move':
             required = [('canvas_item', item.itemId) for item in payload.items]
         elif self.type == 'asset.updateMetadata':
@@ -434,11 +479,31 @@ class CommandBase(Contract):
             required = [('generation_spec', payload.reference.targetSpecId)]
         elif self.type == 'generation.submit':
             required = [('generation_spec', payload.specId)]
+            if payload.originItemId is not None:
+                required.append(('canvas_item', payload.originItemId))
         elif self.type == 'result.select':
             required = [('generation_spec', payload.specId)]
         elif self.type == 'editor.save':
             required = [('editor_document', payload.document.id)]
         return required
+
+    def parse_required_versions(self) -> list[tuple[str, UUID]]:
+        required = self.required_versions()
+        if self.type == 'generation.submit':
+            return [key for key in required if key[0] != 'canvas_item']
+        return required
+
+    def missing_versions_message(self, supplied) -> str:
+        known = ({('generation_spec', self.payload.specId): self.payload.expectedSpecRevision}
+                 if self.type == 'generation.submit' else {})
+        entries, options = [], []
+        for kind, identity in dict.fromkeys(self.required_versions()):
+            if (kind, identity) in supplied:
+                continue
+            revision = known.get((kind, identity))
+            entries.append(f'{{"objectType":"{kind}","id":"{identity}","revision":{revision or "REVISION"}}}')
+            options.append(f'--expected-version {kind}:{identity}:{revision or "REVISION"}')
+        return contract_text('version_required', entries=', '.join(entries), options=' '.join(options))
 
 
 # HTTP/application contracts; Agent tool registration is a separate boundary.
@@ -465,6 +530,7 @@ _COMMANDS = (
     ('CanvasApplyEditCommand', 'canvas.applyEdit', CanvasApplyEdit, 'Apply an editor result to a canvas item.'),
     ('VideoTrimCommand', 'video.trim', VideoTrim, 'Trim a source canvas video using its exact asset version, then publish a new video node and its edit snapshot.'),
     ('CanvasPublishMediaCommand', 'canvas.publishMedia', CanvasPublishMedia, 'Publish edited media outputs with their editor snapshot.'),
+    ('TimelineCreateCommand', 'timeline.create', TimelineCreate, 'Create an editable timeline and its visible canvas node in one command.'),
     ('TimelinePublishRenderCommand', 'timeline.publishRender', TimelinePublishRender, 'Publish a rendered timeline result.'),
     ('PipelineStartCommand', 'pipeline.start', PipelineStart, 'Compile and start a durable concurrent Pipeline execution in the background.'),
     ('PipelinePauseCommand', 'pipeline.pause', PipelineControl, 'Pause an active Pipeline execution after its in-flight steps finish.'),
@@ -473,6 +539,7 @@ _COMMANDS = (
     ('PipelineRetryCommand', 'pipeline.retry', PipelineRetry, 'Retry failed or skipped steps of a settled Pipeline execution while reusing succeeded steps.'),
     ('PipelineAdoptCommand', 'pipeline.adopt', PipelineAdopt, 'Adopt a candidate job for an awaiting Pipeline step and continue downstream execution.'),
     ('NodeVersionApplyCommand', 'canvas.applyVersion', NodeVersionApply, 'Apply a historical asset version and its reference policy to a canvas item.'),
+    ('NodeVersionExportCommand', 'canvas.exportVersion', NodeVersionExport, 'Export a generated video version to a new generation node with its reference assets and source links.'),
     ('CanvasConfigureCommand', 'canvas.configure', CanvasConfigure, 'Bind a generation configuration to a canvas item.'),
     ('CanvasEditorAttachCommand', 'canvas.attachEditor', CanvasEditorAttach, 'Attach an editor document to a canvas item.'),
     ('CanvasEditorDetachCommand', 'canvas.detachEditor', CanvasEditorAttach, 'Detach an editor document from a canvas item.'),
@@ -489,7 +556,7 @@ _COMMANDS = (
     ('JobRecoverCommand', 'job.recover', JobControl, 'Recover an existing job without creating a new attempt.'),
     ('JobCheckpointCommand', 'job.checkpoint', JobCheckpoint, 'Persist a job execution checkpoint.'),
     ('ResultSelectCommand', 'result.select', ResultSelect, 'Adopt an existing generation result.'),
-    ('EditorCreateCommand', 'editor.create', EditorWrite, 'Create an editable document.'),
+    ('EditorCreateCommand', 'editor.create', EditorWrite, 'Create an editable document only. Use timeline create for a visible timeline.'),
     ('EditorSaveCommand', 'editor.save', EditorWrite, 'Save an editable document.'),
     ('HistoryUndoCommand', 'history.undo', HistoryReplay, 'Undo a recorded reversible command.'),
     ('HistoryRedoCommand', 'history.redo', HistoryReplay, 'Reapply an undone command.'),
@@ -501,7 +568,7 @@ for _name, _type, _payload, _description in _COMMANDS:
     COMMAND_MODELS[_type] = _model
     globals()[_name] = _model
 
-_BATCH_TYPES = {'canvas.createGeneration', 'canvas.show', 'canvas.move', 'canvas.update', 'canvas.layoutRuns', 'canvas.layoutPipelines', 'canvas.hide', 'canvas.materialize', 'canvas.applyEdit',
+_BATCH_TYPES = {'canvas.createGeneration', 'timeline.create', 'canvas.show', 'canvas.move', 'canvas.update', 'canvas.layoutRuns', 'canvas.layoutPipelines', 'canvas.hide', 'canvas.materialize', 'canvas.applyEdit',
                 'canvas.configure', 'canvas.attachEditor', 'canvas.detachEditor', 'generationSpec.create', 'generationSpec.update',
                 'reference.add', 'reference.update', 'reference.restore', 'reference.remove', 'editor.create', 'editor.save', 'result.select', 'generationSpec.setPrompt'}
 _OPERATIONS = tuple(create_model(name + 'Operation', __base__=Contract,
@@ -535,7 +602,7 @@ def command_fingerprint(command: Command) -> str:
 
 from opendirector.domain.timeline_errors import TimelineIssueCode
 
-IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'revision_conflict', 'role_restricted', 'canvas_run_layout_group', 'canvas_run_layout_conflict', 'canvas_run_layout_extent', 'canvas_run_layout_shared_object', 'missing_object', 'reference_invalid', 'image_quality_unsupported',
+IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'revision_conflict', 'version_required', 'role_restricted', 'canvas_run_layout_group', 'canvas_run_layout_conflict', 'canvas_run_layout_extent', 'canvas_run_layout_shared_object', 'missing_object', 'reference_invalid', 'result_not_adoptable', 'image_quality_unsupported',
                     'keyframe_unsupported', 'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
                     'bigmodel_video_model', 'bigmodel_video_output', 'bigmodel_video_image',
                     'bigmodel_video_frames', 'bigmodel_video_prompt', 'bigmodel_video_cancel',
@@ -545,6 +612,14 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'revision_conflict', 'ro
                     'higgsfield_reference_count', 'higgsfield_reference_changed', 'higgsfield_frames', 'higgsfield_references', 'higgsfield_prompt',
                     'capability_unavailable', 'capability_paused', 'capability_connection_changed',
                     'capability_unsupported', 'preview_expired', 'storage_unavailable', 'submission_unknown', 'provider_error',
+                    'audio_music_unsupported', 'audio_mode_required', 'audio_task_unsupported', 'seed_audio_base_url',
+                    'audio_reference_image', 'audio_reference_audio', 'audio_reference_count', 'audio_reference_mix',
+                    'audio_reference_video', 'audio_dubbing_video', 'audio_dubbing_source', 'audio_separation_video',
+                    'audio_subtitle_scope', 'audio_subtitle_asset', 'audio_subtitle_transport',
+                    'audio_subtitle_encoding', 'audio_subtitle_format', 'audio_subtitle_order', 'audio_subtitle_range',
+                    'audio_voice_scope', 'audio_output_video_scope',
+                    'seed_audio_storage', 'seed_audio_storage_rejected', 'seed_audio_storage_timeout',
+                    'seed_audio_storage_unreachable',
                     'moss_speech_text', 'moss_speech_voice', 'moss_speech_reference', 'moss_prompt_limit',
                     'moss_image_size', 'moss_image_reference', 'moss_layout_reference',
                     'bigmodel_image_size', 'bigmodel_image_reference', 'bigmodel_image_prompt',
@@ -556,7 +631,7 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'revision_conflict', 'ro
                     'voice_not_found', 'voice_delete_unsupported',
                     'voice_consent_required', 'voice_name_invalid', 'voice_audio_invalid', 'voice_format',
                     'voice_size', 'voice_duration', 'voice_provider_protocol', 'voice_provider_error', 'voice_provider_timeout', 'voice_model_unsupported',
-                    'voice_name_taken', 'voice_provider_quota']
+                    'voice_name_taken', 'voice_provider_quota', 'model_storage_invalid', 'model_storage_incomplete']
 
 
 class ContractIssue(Contract):
@@ -608,6 +683,13 @@ class QueryBase(Contract):
 
 class ProjectQuery(QueryBase):
     type: Literal['project.get'] = Field(description='Read the current project.')
+    view: Literal['full', 'summary'] = Field(default='full', description='Full snapshot or compact object summary.')
+    itemIds: tuple[UUID, ...] = Field(default=(), max_length=100, description='Canvas item IDs to scope the returned objects.')
+
+    @model_validator(mode='after')
+    def distinct_items(self):
+        unique(self.itemIds, 'queried canvas item IDs')
+        return self
 
 
 class ObjectQuery(QueryBase):
@@ -642,7 +724,7 @@ class CanvasStatusQuery(QueryBase):
 
 
 class JobStatusQuery(QueryBase):
-    type: Literal['job.status'] = Field(description='Read several generation jobs, optionally waiting for terminal states.')
+    type: Literal['job.status'] = Field(description='Read several generation jobs, optionally waiting for terminal states. Each delivery lists the adopted output and every further artifact the job produced (audio tracks, subtitles).')
     objectIds: tuple[UUID, ...] = Field(default=(), max_length=50, description='Generation job IDs; every unfinished project job when empty.')
     waitSeconds: float = Field(default=0, ge=0, le=300, description='Wait for terminal states; zero returns immediately.')
     until: Literal['all', 'any'] = Field(default='all', description='Return after every selected job or any job reaches a terminal state.')
@@ -651,6 +733,11 @@ class JobStatusQuery(QueryBase):
 class AssetPreviewQuery(QueryBase):
     type: Literal['asset.preview'] = Field(description='Preview an asset; does not establish model observation.')
     objectId: UUID = Field(description='Asset ID.')
+
+
+class ReceiptQuery(QueryBase):
+    type: Literal['receipt.get'] = Field(description='Read the persisted receipt for a command ID or current-turn operation ID.')
+    objectId: UUID = Field(description='Command ID or operation ID to inspect.')
 
 
 class PipelinePlanQuery(QueryBase):
@@ -672,9 +759,19 @@ class PipelineExecutionsQuery(QueryBase):
         description='Optional canvas group ID filter.')
 
 
+class GenerationPrecheckQuery(QueryBase):
+    type: Literal['generation.precheck'] = Field(description='Validate and estimate generation configurations without creating jobs.')
+    specIds: tuple[UUID, ...] = Field(min_length=1, max_length=50, description='Target generation configuration IDs.')
+
+    @model_validator(mode='after')
+    def distinct_specs(self):
+        unique(self.specIds, 'precheck configuration IDs')
+        return self
+
+
 Query = Annotated[ProjectQuery | ObjectQuery | VersionsQuery | AssetSearchQuery | AssetUsageQuery |
-                  CanvasStatusQuery | JobStatusQuery | AssetPreviewQuery | PipelinePlanQuery |
-                  PipelineExecutionQuery | PipelineExecutionsQuery, Field(discriminator='type')]
+                  CanvasStatusQuery | JobStatusQuery | AssetPreviewQuery | ReceiptQuery | PipelinePlanQuery |
+                  PipelineExecutionQuery | PipelineExecutionsQuery | GenerationPrecheckQuery, Field(discriminator='type')]
 
 
 class ChangedObject(Contract):

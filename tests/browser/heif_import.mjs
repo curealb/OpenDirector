@@ -6,6 +6,7 @@ import { launchBrowser } from "./engine.mjs";
 
 const base = process.env.CREATION_WEB_URL ?? "http://127.0.0.1:5179";
 const api = process.env.CREATION_API_URL ?? "http://127.0.0.1:8019";
+const clipboardModifier = process.platform === "darwin" ? "Meta" : "Control";
 const headers = { "X-OpenDirector-Request": "1", "Content-Type": "application/json" };
 async function call(path, body) {
   const response = await fetch(api + path, { headers,
@@ -116,7 +117,8 @@ try {
     for (const asset of originals) {
       const node = imported.canvasItems.find(item => item.binding.objectRef?.assetId === asset.id);
       assert.ok(node, JSON.stringify(imported.canvasItems));
-      const pixels = await page.locator(`.react-flow__node[data-id="${node.id}"] img.cw-image-preview`).evaluate(async image => {
+      const revealed = await reveal(node.id);
+      const pixels = await revealed.locator("img.cw-image-preview").evaluate(async image => {
         await image.decode();
         const canvas = document.createElement("canvas");
         canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
@@ -248,7 +250,7 @@ try {
   await page.locator(".cw-timeline-dialog").waitFor({ state: "hidden" });
   await page.locator(`.react-flow__node[data-id="${originalNode.id}"]`).click();
   await page.locator(".cw-workspace").focus();
-  await page.keyboard.press("Control+c");
+  await page.keyboard.press(`${clipboardModifier}+c`);
   await page.getByRole("button", { name: "Switch project", exact: true }).click();
   await page.getByRole("menuitemradio", { name: targetName, exact: true }).click();
   await page.locator(".cw-project-name").filter({ hasText: targetName }).waitFor();
@@ -257,7 +259,7 @@ try {
   await page.route("**/uploads/*/copy", route => route.fulfill({ status: 404,
     contentType: "application/json", body: JSON.stringify({ detail: "Source unavailable" }) }));
   await page.locator(".cw-workspace").focus();
-  await page.keyboard.press("Control+v");
+  await page.keyboard.press(`${clipboardModifier}+v`);
   const pasted = await until(() => call(`/api/creation/projects/${targetId}`),
     value => value.canvasItems.length === 1 && value.assets.length === 1, "HEIF cross-project paste");
   const pastedBytes = await fetch(`${api}/api/creation/projects/${targetId}/assets/${pasted.assets[0].id}/content`, { headers });

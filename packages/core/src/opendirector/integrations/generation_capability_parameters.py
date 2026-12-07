@@ -6,6 +6,7 @@ may be checked against a service's request contract.
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import MUSIC_SECONDS_INITIAL
 from opendirector.domain.voices import effective_speech_voice
+from opendirector.integrations.ark_parameters import normalize_ark_parameters
 
 
 def generation_capability_parameters(config, kind, parameters, *, has_images=False,
@@ -48,7 +49,9 @@ def generation_capability_parameters(config, kind, parameters, *, has_images=Fal
         else:
             result['voice'] = effective_speech_voice(config, parameters.get('voice'))
     elif kind == 'video':
-        if profile == 'vllm-omni-h3':
+        if config.get('protocol') == 'volcengine':
+            result = normalize_ark_parameters(parameters)
+        elif profile == 'vllm-omni-h3':
             from opendirector.integrations.vllm_omni import capability_parameters, generation_fields, timeline_guide_fields
             result = capability_parameters(*generation_fields(parameters, video_mode, has_images=has_images,
                 has_audio=has_audio, continue_size=continue_size))

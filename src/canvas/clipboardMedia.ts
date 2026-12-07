@@ -13,9 +13,6 @@ const KINDS = new Set<CanvasResource["kind"]>([
   "file",
 ]);
 
-/** Media copied with a fragment. Switching projects revokes the source's object
- * URLs, so the bytes are read while the copy is made; saved assets also keep
- * their source identity, so a paste can copy them on the server. */
 export interface ClipboardMedia {
   projectId: string;
   blobs: Map<string, Promise<Blob>>;
@@ -43,9 +40,14 @@ export type RegisterMedia = (
   source?: MediaSource,
 ) => Promise<RegisteredMedia>;
 
+const API_PROJECT_ASSET_RE =
+  /^\/api\/creation\/projects\/([0-9a-f-]{8,64})\/assets\/([0-9a-f-]{8,64})\/(?:content|browser-image)$/i;
+
 const isTemporary = (value: unknown): value is string =>
   typeof value === "string" &&
-  (/^(blob|data):/i.test(value) || Boolean(parseAssetSource(value)));
+  (/^(blob|data):/i.test(value) ||
+    Boolean(parseAssetSource(value)) ||
+    API_PROJECT_ASSET_RE.test(value));
 
 /** The saved asset a media field shows: a node's own source or a nested resource's. */
 function savedAssetId(
@@ -83,7 +85,6 @@ async function readBlob(src: string): Promise<Blob> {
   return response.blob();
 }
 
-/** Starts reading every inline media field before the source project can close. */
 export function captureClipboardMedia(
   projectId: string,
   fragment: CanvasFragment,
@@ -96,18 +97,23 @@ export function captureClipboardMedia(
     resolve?: (
       src: string,
       assetId: string | undefined,
-    ) => Omit<MediaSource, "projectId"> | undefined;
+    ) => (Omit<MediaSource, "projectId"> & { cacheBytes?: boolean }) | undefined;
   } = {},
 ): ClipboardMedia {
   const blobs = new Map<string, Promise<Blob>>();
   const sources = new Map<string, MediaSource>();
   for (const node of fragment.nodes)
     visitMedia(node, (record, key, src) => {
+      if (sources.has(src)) return;
       const saved =
         key === "src"
           ? resolve(src, savedAssetId(node, record, key))
           : undefined;
-      if (saved && !sources.has(src)) sources.set(src, { projectId, ...saved });
+      if (saved) {
+        const { assetId, fingerprint, cacheBytes } = saved;
+        sources.set(src, { projectId, assetId, fingerprint });
+        if (cacheBytes === false) return;
+      }
       if (blobs.has(src)) return;
       const pending = read(src, key === "src" && typeof record.mimeType === "string" ? record.mimeType : undefined);
       // A failed read is reported by the paste that needs it.
@@ -128,9 +134,36 @@ export async function transferClipboardMedia(
   media: ClipboardMedia,
   targetProjectId: string,
   register: RegisterMedia,
+  registerSaved?: (source: MediaSource) => Promise<RegisteredMedia>,
 ): Promise<CanvasFragment> {
   const copy = structuredClone(fragment);
   const registrations: Promise<void>[] = [];
+  const rewrittenUrls = new Map<string, string>();
+  const recordUrlRewrite = (fromUrl: string, toUrl: string) => {
+    if (!fromUrl || fromUrl === toUrl) return;
+    const targetAsset = parseAssetSource(toUrl);
+    const webTarget = targetAsset
+      ? `/api/creation/projects/${targetAsset.projectId}/assets/${targetAsset.assetId}/content`
+      : toUrl;
+    rewrittenUrls.set(fromUrl, webTarget);
+    const fromAsset = parseAssetSource(fromUrl);
+    if (fromAsset) {
+      rewrittenUrls.set(
+        `/api/creation/projects/${fromAsset.projectId}/assets/${fromAsset.assetId}/content`,
+        webTarget,
+      );
+      rewrittenUrls.set(
+        `/api/creation/projects/${fromAsset.projectId}/assets/${fromAsset.assetId}/browser-image`,
+        webTarget,
+      );
+    }
+    try {
+      const parsed = new URL(fromUrl, "http://127.0.0.1");
+      if (parsed.pathname.startsWith("/api/creation/projects/")) {
+        rewrittenUrls.set(parsed.pathname, webTarget);
+      }
+    } catch {}
+  };
   for (const node of copy.nodes) {
     delete node.data.backendAssetId;
     delete node.data.copiedSourceId;
@@ -139,7 +172,7 @@ export async function transferClipboardMedia(
       : undefined;
     visitMedia(node, (record, key, src) => {
       const blob = media.blobs.get(src);
-      if (!blob) throw new Error(tNow("errors.files.clipboardExpired"));
+      const source = media.sources.get(src);
       const title =
         typeof record.title === "string" ? record.title : node.data.title;
       const kind =
@@ -152,23 +185,28 @@ export async function transferClipboardMedia(
       const cacheKey = `${targetProjectId}\n${src}`;
       let pending = media.registered.get(cacheKey);
       if (!pending) {
-        pending = blob
-          .then((bytes) =>
-            register(
-              bytes,
-              title,
-              kind ?? mediaKind(bytes.type),
-              media.sources.get(src),
-            ),
-          )
-          .catch((error) => {
-            media.registered.delete(cacheKey);
-            throw error;
-          });
+        const copySaved = source && registerSaved
+          ? () => registerSaved(source)
+          : undefined;
+        if (blob) {
+          pending = blob.then(
+            (bytes) => register(bytes, title, kind ?? mediaKind(bytes.type), source),
+            copySaved,
+          );
+        } else if (copySaved) {
+          pending = copySaved();
+        } else {
+          throw new Error(tNow("errors.files.clipboardExpired"));
+        }
+        pending = pending.catch((error) => {
+          media.registered.delete(cacheKey);
+          throw error;
+        });
         media.registered.set(cacheKey, pending);
       }
       registrations.push(
         pending.then((registered) => {
+          recordUrlRewrite(src, registered.src);
           record[key] = registered.src;
           if (record === node.data && key === "src")
             node.data.backendAssetId = registered.assetId;
@@ -185,6 +223,24 @@ export async function transferClipboardMedia(
     (result) => result.status === "rejected",
   );
   if (failed) throw failed.reason;
+  if (rewrittenUrls.size > 0) {
+    const rewriteWebStr = (s: string) => {
+      let cur = s;
+      for (const [oldU, newU] of rewrittenUrls) {
+        if (cur.includes(oldU)) cur = cur.split(oldU).join(newU);
+      }
+      return cur;
+    };
+    for (const node of copy.nodes) {
+      const web = node.data.motion?.web;
+      if (web) {
+        web.html = rewriteWebStr(web.html);
+        web.css = rewriteWebStr(web.css);
+        if (web.script) web.script = rewriteWebStr(web.script);
+      }
+    }
+  }
+  if (media.projectId === targetProjectId) return copy;
   const materialized = new Set<string>();
   for (const node of copy.nodes)
     if (

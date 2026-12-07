@@ -10,6 +10,7 @@ import {
 import {
   useFloatingAssistant,
   type AssistantSurface,
+  type DockSide,
 } from "./useFloatingAssistant";
 import type { WorkspaceMode } from "./workspaceMode";
 
@@ -19,7 +20,6 @@ const MAX_WIDTH = 720;
 const COLLAPSE_AT = 200;
 const GUTTER = 28;
 
-type DockSide = "left" | "right";
 type DockPreference = { width: number | null; side: DockSide };
 
 function readDockPreference(): DockPreference {
@@ -28,10 +28,10 @@ function readDockPreference(): DockPreference {
     const width = saved?.width;
     return {
       width: typeof width === "number" && Number.isFinite(width) && width > COLLAPSE_AT ? width : null,
-      side: saved?.side === "right" ? "right" : "left",
+      side: saved?.side === "left" ? "left" : "right",
     };
   } catch {
-    return { width: null, side: "left" };
+    return { width: null, side: "right" };
   }
 }
 
@@ -72,6 +72,7 @@ export function useAssistantLayout(
     mode === "canvas" && open && !mobile,
     surface,
     width,
+    side => setDock(previous => ({ ...previous, side })),
   );
   const stop = () => {
     drag.current = null;
@@ -166,10 +167,6 @@ export function useAssistantLayout(
     surface,
     preferredWidth,
     side,
-    dockTo(next: DockSide) {
-      setDock(previous => ({ ...previous, side: next }));
-      if (floatingLayout.floating) floatingLayout.toggleFloating();
-    },
     width,
     maxWidth,
     mobile,

@@ -1058,7 +1058,8 @@
         "fingerprint": "sha256:000000000000000000000000000000000000000000000000000000000000000f",
         "kind": "image"
       },
-      "inputFingerprint": "e74318d3b8ecd3052b04b10df4a542b9f51c0456d2b05cd7dea1223e96fc0474"
+      "inputFingerprint": "e74318d3b8ecd3052b04b10df4a542b9f51c0456d2b05cd7dea1223e96fc0474",
+      "role": "primary"
     }
   ],
   "eventCursor": 0,

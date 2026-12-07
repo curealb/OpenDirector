@@ -66,6 +66,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._publication_locks = {}
         self._publication_locks_guard = threading.Lock()
         self._records_cache = OrderedDict()
+        self._history_facts_cache = OrderedDict()
         self._records_cache_bytes = 0
         # Windows ctime is creation time. Verify bytes there before reusing a
         # parsed record, including when an external writer restores its mtime.

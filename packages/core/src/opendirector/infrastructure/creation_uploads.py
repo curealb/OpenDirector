@@ -59,7 +59,7 @@ def inspect_file(path: Path, name: str, *, expected_kind=None):
     if suffix in {'.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'} or prefix[:4] in FONT_SIGNATURES:
         font = inspect_font(path)
         return 'file', MediaMetadata(size=size, mimeType=font.mimeType)
-    if suffix in {'.txt', '.md'} or expected_kind == 'text':
+    if suffix in {'.txt', '.md', '.srt'} or expected_kind == 'text':
         if size > MAX_CREATION_TEXT_BYTES:
             raise ProjectError('文本素材应不超过 1 MiB。', 413)
         try:
@@ -68,7 +68,8 @@ def inspect_file(path: Path, name: str, *, expected_kind=None):
             raise ProjectError('文本素材需使用 UTF-8 编码。') from None
         if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
             raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
-        return 'text', MediaMetadata(size=size, mimeType='text/markdown' if suffix == '.md' else 'text/plain')
+        mime = {'md': 'text/markdown', 'srt': 'application/x-subrip'}.get(suffix.lstrip('.'), 'text/plain')
+        return 'text', MediaMetadata(size=size, mimeType=mime)
     with path.open('rb') as stream:
         prefix = stream.read(16)
     image_bytes = (prefix.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))

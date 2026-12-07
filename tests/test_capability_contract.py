@@ -81,13 +81,15 @@ EXECUTION = {'state': 'unpaused', 'scope': 'worker', 'observed_at': OBSERVED}
 # the tables is a visible decision rather than a silent presentation change.
 VOCABULARY_ORDER = ['text.chat', 'image.generate', 'image.edit', 'video.generate', 'video.first_frame', 'video.edit',
                     'audio.speech', 'audio.music', 'image.segment', 'video.matting', 'video.motion_capture',
-                    'audio.score', 'image.cutout', 'audio.separate']
+                    'video.camera', 'video.body_capture', 'audio.score', 'image.cutout', 'audio.separate']
 
 # Every capability id that no upstream profile can express, with its reason.
 UNROUTED_EXPECTED = {
     'image.segment': 'no_upstream_profile',
     'video.matting': 'no_upstream_profile',
     'video.motion_capture': 'no_upstream_profile',
+    'video.camera': 'no_upstream_profile',
+    'video.body_capture': 'no_upstream_profile',
     'audio.score': 'no_upstream_operation',
     'image.cutout': 'parameter_only',
     'audio.separate': 'no_local_adapter',

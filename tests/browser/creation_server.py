@@ -146,10 +146,12 @@ if args.http_generation_fixture:
                 raise ProjectError('HTTP browser fixtures require a loopback test service')
             super().validate(kind, config)
 
-        async def generate(self, config, task, submitted, *, result_ready=None):
+        async def generate(self, config, task, submitted, *, result_ready=None, recovery_cache=None,
+                           extra_ready=None):
             self.validate(task['kind'], config)
             http_generation_calls.append(dict(id=task['id'], kind=task['kind']))
-            return await super().generate(config, task, submitted, result_ready=result_ready)
+            return await super().generate(config, task, submitted, result_ready=result_ready,
+                                          recovery_cache=recovery_cache, extra_ready=extra_ready)
 
     # Preserve the runtime's ProviderMedia wiring for frozen continuation inputs.
     creation_generation.GenerationProviders = HttpFixtureProvider

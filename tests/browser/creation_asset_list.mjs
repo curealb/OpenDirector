@@ -259,9 +259,11 @@ try {
   assert.equal(await dialog.getByRole("checkbox").count(), 200);
   await dialog.getByRole("status").filter({ hasText: "200/201" }).waitFor();
   const layout = await dialog.boundingBox();
+  const canvas = await page.locator(".cw-canvas-region").boundingBox();
+  const rightGap = canvas.x + canvas.width - (layout.x + layout.width);
   assert.ok(
-    layout.x > 1000 && layout.y < 100,
-    "Panel must float in the upper right",
+    rightGap >= 0 && rightGap <= 32 && layout.y >= canvas.y && layout.y - canvas.y < 100,
+    "Asset list must float in the upper right of the canvas",
   );
   assert.equal(
     await page
@@ -292,7 +294,7 @@ try {
   await dialog
     .getByRole("checkbox", { name: "选择资产：Asset 200", exact: true })
     .waitFor();
-  await page.mouse.click(700, 700);
+  await page.mouse.click(canvas.x + 120, canvas.y + canvas.height - 120);
   assert.equal(await dialog.count(), 0);
   await page.getByRole("button", { name: "资产列表", exact: true }).click();
   await dialog

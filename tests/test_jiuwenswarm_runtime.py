@@ -57,6 +57,8 @@ prompt = request['input']
 assert '3 to 5 distinct suggestions' in prompt, 'missing suggested reply count'
 assert 'at most 80 characters per suggestion' in prompt, 'missing suggested reply length limit'
 assert '[opendirector-replies]: #' in prompt.splitlines(), 'missing suggested reply marker'
+assert 'Run opendirector capabilities once' in prompt, 'missing single discovery call'
+assert 'opendirector --help' not in prompt, 'per-command help discovery contradicts SYSTEM'
 sid='native-session'
 if 'Continue plan' in prompt:
  assert request['session_id']==sid and 'Save plan' not in prompt

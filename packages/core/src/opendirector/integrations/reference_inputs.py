@@ -2,10 +2,12 @@
 import base64
 import hashlib
 import json
+import re
 
 from opendirector.domain.input_rules import MAX_REFERENCES, input_rules
 from opendirector.domain.rule_facts import (
-    CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, REFERENCE_MEDIA_SECONDS, TEXT_REFERENCE_BYTES, keyframe_frame,
+    CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, REFERENCE_MEDIA_SECONDS, SEED_AUDIO_DUBBING_MS, SEED_AUDIO_SEPARATION_MS, SEED_AUDIO_SEPARATION_TOTAL_MS, SEED_AUDIO_REFERENCE_BYTES, SEED_AUDIO_SUBTITLE_BYTES, SEED_AUDIO_REFERENCE_MS,
+    SEED_AUDIO_REFERENCE_TOTAL_MS, TEXT_REFERENCE_BYTES, keyframe_frame,
 )
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.minimax_image import validate_minimax_image_reference
@@ -82,6 +84,119 @@ def reference_content(store, owner, message, *, manifest=None, overrides=None):
     return content
 
 
+_SRT_TIMING = re.compile(
+    r'^\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*'
+    r'(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})')
+
+
+def subtitle_cues(data, duration_ms):
+    """Parse an SRT file so the provider never has to reject a range it cannot reach."""
+    try:
+        text = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ProjectError('字幕文件需使用 UTF-8 编码。', 422, code='audio_subtitle_encoding') from None
+    cues = []
+    for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        match = _SRT_TIMING.match(line)
+        if not match:
+            continue
+        start = (int(match.group(1)) * 3_600_000 + int(match.group(2)) * 60_000
+                 + int(match.group(3)) * 1_000 + int(match.group(4).ljust(3, '0')[:3]))
+        end = (int(match.group(5)) * 3_600_000 + int(match.group(6)) * 60_000
+               + int(match.group(7)) * 1_000 + int(match.group(8).ljust(3, '0')[:3]))
+        cues.append((start, end))
+    if not cues:
+        raise ProjectError('字幕文件需为有效的 SRT，每条字幕需包含“开始 --> 结束”时间行。', 422,
+                           code='audio_subtitle_format')
+    if any(end < start for start, end in cues):
+        raise ProjectError('字幕条目的结束时间不能早于开始时间。', 422, code='audio_subtitle_range')
+    if any(later[0] <= earlier[0] for earlier, later in zip(cues, cues[1:])):
+        raise ProjectError('字幕条目的开始时间必须按顺序递增。', 422, code='audio_subtitle_order')
+    if duration_ms is not None and max(end for _, end in cues) > duration_ms + 500:
+        raise ProjectError('字幕时间轴超出视频时长，请改用与该视频对应的 SRT。', 422, code='audio_subtitle_range')
+    return cues
+
+
+def seed_audio_references(store, task, rules, result, overrides):
+    total_ms = 0
+    parameters = task.get('parameters') or {}
+    operation = parameters.get('taskType')
+    dubbing = operation == 'dubbing'
+    separating = operation == 'separation'
+    voice = parameters.get('voice')
+    if voice and operation not in {'text2audio', 'reference'}:
+        raise ProjectError('音色选择只用于文生音频或参考生音频；翻配沿用原片音色，分轨不选择音色。', 422,
+                           code='audio_voice_scope')
+    output_video = bool(parameters.get('output_video'))
+    low_ms, high_ms = SEED_AUDIO_SEPARATION_MS if separating else SEED_AUDIO_REFERENCE_MS
+    budget_ms = SEED_AUDIO_SEPARATION_TOTAL_MS if separating else SEED_AUDIO_REFERENCE_TOTAL_MS
+    result['audio_role'] = 'separate_audio' if separating else 'reference_audio'
+    for data, meta, source_kind in references(store, task['projectId'], task['referenceIds'], overrides):
+        entry = {'assetId': meta['id'], 'fingerprint': meta['fingerprint'], 'kind': source_kind, 'transmission': 'content'}
+        if source_kind == 'image':
+            mime = image_type(data)
+            if mime not in {'image/png', 'image/jpeg', 'image/webp'} or len(data) > rules['imageBytes']:
+                raise ProjectError(f'“{meta["name"]}”不能作为参考图片：需为 PNG、JPEG 或 WEBP，且不超过大小限制。', 422, code='audio_reference_image')
+            if len(result['images']) >= rules['maxImages']:
+                raise ProjectError(f'Seed Audio 1.5 最多引用 {rules["maxImages"]} 张图片。', 422, code='audio_reference_count')
+            result['images'].append(data_uri(data, mime))
+            result['imageRoles'].append('reference_image')
+            result['manifest'].append({**entry, 'role': 'reference_image'})
+        elif source_kind == 'audio':
+            if meta['type'] not in {'audio/wav', 'audio/x-wav', 'audio/mpeg'} or len(data) > SEED_AUDIO_REFERENCE_BYTES:
+                raise ProjectError('参考音频需为不超过 15 MB 的 WAV 或 MP3。', 422, code='audio_reference_audio')
+            duration = meta.get('durationMs')
+            low, high = low_ms, high_ms
+            if duration is None or not low <= duration <= high:
+                raise ProjectError(f'参考音频需为 {low // 1000}—{high // 1000} 秒。', 422, code='audio_reference_audio')
+            total_ms += duration
+            if len(result['audios']) >= rules['maxAudios'] or total_ms > budget_ms:
+                raise ProjectError(f'参考音频最多 {rules["maxAudios"]} 段、合计不超过 {budget_ms // 1000} 秒。', 422, code='audio_reference_count')
+            mime = {'audio/x-wav': 'audio/wav', 'audio/mpeg': 'audio/mp3'}.get(meta['type'], meta['type'])
+            result['audios'].append(data_uri(data, mime))
+            result['manifest'].append({**entry, 'role': result['audio_role']})
+        elif source_kind == 'video':
+            if separating:
+                raise ProjectError('分轨只接收一段音频，不支持视频。', 422, code='audio_separation_video')
+            duration = meta.get('durationMs')
+            low, high = SEED_AUDIO_DUBBING_MS
+            accepted = {'video/mp4'} if dubbing else {'video/mp4', 'video/quicktime'}
+            if meta.get('type') not in accepted or duration is None or not low <= duration <= high:
+                if dubbing:
+                    raise ProjectError('翻配视频需为 MP4，时长 4 秒至 6 分钟。', 422, code='audio_dubbing_video')
+                raise ProjectError('参考视频需为 MP4 或 MOV，时长 4 秒至 6 分钟。', 422, code='audio_reference_video')
+            if len(result['videos']) >= rules['maxVideos']:
+                raise ProjectError('Seed Audio 1.5 一次只能引用一段视频。', 422, code='audio_reference_count')
+            result['videos'].append(data)
+            result['videoDurationMs'] = duration
+            result['manifest'].append({**entry, 'role': 'dubbing_video' if dubbing else 'reference_video'})
+        else:
+            raise ProjectError(f'“{meta["name"]}”：Seed Audio 1.5 不接受这个素材。', 422, code='audio_reference_mix')
+    subtitle_id = (task.get('parameters') or {}).get('subtitleAssetId')
+    if subtitle_id:
+        if not dubbing or not result['videos']:
+            raise ProjectError('字幕文件只在翻配视频时使用。', 422, code='audio_subtitle_scope')
+        data, meta = store.asset(task['projectId'], str(subtitle_id))
+        if meta.get('type') not in {'text/plain', 'application/x-subrip'} or len(data) > SEED_AUDIO_SUBTITLE_BYTES:
+            raise ProjectError('字幕文件需为不超过 2 MB 的 SRT。', 422, code='audio_subtitle_asset')
+        subtitle_cues(data, result.get('videoDurationMs'))
+        result['subtitle'] = data
+        result['manifest'].append({'assetId': meta['id'], 'fingerprint': meta['fingerprint'], 'kind': 'text',
+                                   'transmission': 'content', 'role': 'custom_subtitle'})
+    if voice and len(result['audios']) >= rules['maxAudios']:
+        raise ProjectError(f'音色与参考音频合计最多 {rules["maxAudios"]} 段。', 422, code='audio_reference_count')
+    if output_video and not (result['videos'] and operation in {'text2audio', 'reference'}):
+        raise ProjectError('可播放配音成片需要引用一段视频，并选择文生音频或参考生音频。', 422,
+                           code='audio_output_video_scope')
+    if result['videos'] and result['images']:
+        raise ProjectError('Seed Audio 1.5 的视频参考与图片参考不能同时使用。', 422, code='audio_reference_mix')
+    if dubbing and result['audios']:
+        raise ProjectError('翻配视频不能再搭配音频参考，请改用普通音频参考生成。', 422, code='audio_reference_mix')
+    if result['images'] and result['audios']:
+        raise ProjectError('Seed Audio 1.5 的图片参考与音频参考不能同时使用。', 422, code='audio_reference_mix')
+    return result
+
+
 def continuation_source(store, project_id, meta, config):
     """Remote job ID of an earlier clip this same H3 service generated; its latents stay server-side."""
     message = f'“{meta["name"]}”不能接续：需引用由当前 vLLM-Omni H3 服务生成并已完成的视频，上传或其他模型生成的视频不能接续。'
@@ -102,7 +217,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     rules = input_rules({**config, 'kind': 'agent' if kind == 'text' else kind})
     mode = task.get('videoMode', 'first_frame')
     prompt = project_content(task['promptContent'], speech=kind == 'audio')[0] if task.get('promptContent') is not None else task['prompt']
-    result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'manifest': [], 'rules': rules, 'continueFrom': None, 'continueSize': None, 'control': None, 'guides': []}
+    result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'manifest': [], 'subtitle': None, 'rules': rules, 'continueFrom': None, 'continueSize': None, 'control': None, 'guides': [], 'videoDurationMs': None}
     if kind == 'text':
         result['content'] = reference_content(store, task['projectId'], {'text': task['prompt'], 'content': task.get('promptContent'), 'assets': [{'id': asset_id} for asset_id in task['referenceIds']]}, manifest=result['manifest'], overrides=overrides)
         request_size(result['content'], rules['requestBytes'])
@@ -114,6 +229,8 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
             if rules['profile'] == 'zhipu-speech':
                 raise ProjectError('GLM-TTS 不支持参考素材，请直接填写朗读文本并选择音色。', 422, code='zhipu_speech_reference')
             raise ProjectError('MOSS 语音生成不支持参考素材，请直接填写朗读文本和音色 ID。', 422, code='moss_speech_reference')
+        if rules.get('referencesAllowed'):
+            return seed_audio_references(store, task, rules, result, overrides)
         # Historical context remains recorded; it is never appended to speech.
         result['manifest'] = [{'assetId': meta['id'], 'fingerprint': meta['fingerprint'], 'kind': source_kind, 'transmission': 'context_only'}
                               for _, meta, source_kind in references(store, task['projectId'], task['referenceIds'], overrides)]

@@ -10,11 +10,16 @@ from opendirector.domain.projects import ProjectError
 APPENDIX = (
     'Video creation work belongs to the OpenDirector project: change it only through the '
     'opendirector command on PATH, never by editing project storage directly or with built-in '
-    'image generation. Pass --operation-id to every command that changes project content.\n'
+    'image generation. For every command that changes project content, place --operation-id <UUID> '
+    'immediately after opendirector and before the subcommand, using a valid UUID rather than a '
+    'custom label (for example: opendirector --operation-id <UUID> editor create --file payload.json).\n'
+    'When calling opendirector ... --help-field, always single-quote any path containing shell '
+    'metacharacters such as [] or @ (for example: '
+    "opendirector editor create --help-field 'payload.document@motion.data.inputs.[]').\n"
     'Other commands run in the terminal sandbox. Run each opendirector command by itself '
     '(without shell chaining, pipes, or command substitution) outside the sandbox, because '
     'it connects to the running OpenDirector app and only opendirector is allowed there.\n'
-    'For local visual inspection, use the native view_file tool on image files. '
+    'For local visual inspection, use the native read_file tool on image files. '
     'Extract video frames into the execution directory with FFmpeg before viewing them. '
     'Obtain audio and other media facts through project media commands before describing them; '
     'never claim to have watched a video or heard audio.\n'

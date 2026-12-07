@@ -76,6 +76,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     setTextEditingId,
     setTextWindowId,
     setZoomMenu,
+    projectInstallVersion,
     switchPending,
     switching,
     t,
@@ -278,6 +279,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
 
   const installDocument = useCallback(
     (next: CanvasDocument, fit = false) => {
+      projectInstallVersion.current++;
       importAbort.current?.abort();
       importAbort.current = null;
       resultBinding.current = null;
@@ -323,7 +325,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
         );
       }
     },
-    [flow, setSaveStatus],
+    [flow, projectInstallVersion, setSaveStatus],
   );
 
   const switchDocument = useCallback(

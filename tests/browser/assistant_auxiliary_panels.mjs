@@ -137,8 +137,8 @@ try {
     );
     if (await assistant.isVisible() && chat && page.viewportSize().width >= chat.width + box.width + 52)
       assert.ok(
-        box.x >= chat.x + chat.width + 10,
-        `with room available, auxiliary panel must sit right of chat: ${JSON.stringify({ width: page.viewportSize().width, chat, panel: box })}`,
+        chat.x + chat.width + 10 <= box.x || box.x + box.width + 10 <= chat.x,
+        `with room available, auxiliary panel must sit beside chat: ${JSON.stringify({ width: page.viewportSize().width, chat, panel: box })}`,
       );
     // A visible DOM node can still be hidden behind the assistant.
     await panel.locator("button").first().click({ trial: true });
