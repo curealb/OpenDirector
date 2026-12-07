@@ -849,6 +849,7 @@ export function useAssistantChat(
           setValue((previous) => ({
             ...previous,
             messages: restoreConversation(projectId, saved).messages,
+            revision: saved.revision,
             decisions: saved.decisions,
             tasks: saved.tasks,
           }));

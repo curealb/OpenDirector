@@ -109,6 +109,30 @@ try {
   await editButton.waitFor();
   assert.equal(await panel.getByRole("button", { name: "编辑并重发", exact: true }).count(), 1);
 
+  const preview = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 1000 } });
+  try {
+    await preview.addInitScript(() => {
+      localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
+      localStorage.setItem("opendirector.locale.v1", "zh-CN");
+    });
+    const writes = [];
+    preview.on("request", request => {
+      if (request.method() !== "GET" && request.url().includes(path + "/")) writes.push(request.url());
+    });
+    await preview.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
+    await preview.locator('.cw-workspace[data-edit-mode="preview"][aria-busy="false"]').waitFor();
+    const previewPanel = preview.locator("#canvas-assistant");
+    if (!(await previewPanel.isVisible()))
+      await preview.getByRole("button", { name: "与 AI 对话", exact: true }).click();
+    await previewPanel.getByText("已停止回复", { exact: true }).waitFor();
+    assert.equal(await previewPanel.locator(".cw-assistant-message-edit").count(), 0,
+      "read-only previews cannot edit and resend stopped messages");
+    assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate(element => element.inert), true);
+    assert.deepEqual(writes, [], "previewing a stopped turn must not mutate the conversation");
+  } finally {
+    await preview.close();
+  }
+
   await editButton.click();
   await panel.getByText("正在编辑已停止的消息，发送后会作为新的尝试。", { exact: true }).waitFor();
   assert.equal(await editorText(), "第一版：海边短片");
@@ -148,6 +172,7 @@ try {
   await panel.getByRole("button", { name: "发送消息", exact: true }).click();
   const body = (await submit).postDataJSON();
   assert.equal(body.id, failedAttempt.id, "the retry reuses the pending turn id");
+  assert.equal(body.mode, "auto", "edit requests retain the composer interaction mode");
   assert.equal(body.revisionOf, original, "the edit names the stopped turn");
   assert.equal(typeof body.expectedRevision, "number", "the edit carries the conversation revision");
   assert.equal(body.text, "第二版：森林短片");
@@ -353,7 +378,7 @@ try {
   );
   assert.equal(eventReads, 3, "each retry makes one attach request");
   assert.deepEqual(errors, [], `page errors: ${errors.join("; ")}`);
-  console.log(JSON.stringify({ passed: true, checks: 23 }));
+  console.log(JSON.stringify({ passed: true, checks: 27 }));
 } finally {
   await browser.close();
 }
