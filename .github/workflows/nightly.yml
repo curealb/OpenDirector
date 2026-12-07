@@ -314,7 +314,8 @@ jobs:
       - name: Production-build browser journeys
         run: |
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
-          mkdir -p "$RUNNER_TEMP/production-logs"
+          export CREATION_BROWSER_EVIDENCE="$RUNNER_TEMP/production-evidence"
+          mkdir -p "$CREATION_BROWSER_EVIDENCE/logs"
           python tests/browser/creation_server.py --port 8019 --assistant-fixture >"$RUNNER_TEMP/creation-server.log" 2>&1 &
           api_pid=$!
           OPENDIRECTOR_API_URL="$CREATION_API_URL" npm run preview -- --port 5179 --strictPort >"$RUNNER_TEMP/preview.log" 2>&1 &
@@ -333,21 +334,22 @@ jobs:
             node -e 'const m=require("./tests/browser/manifest.json");for(const s of m.scripts)if((s.lanes||[]).includes("production"))console.log([s.file,...(s.args||[])].join(" "))'
           )
           failed=0
-          : > production-results.txt
+          results="$CREATION_BROWSER_EVIDENCE/production-results.txt"
+          : > "$results"
           for entry in "${scripts[@]}"; do
-            log="$RUNNER_TEMP/production-logs/$(echo "$entry" | tr ' .' '_').log"
+            log="$CREATION_BROWSER_EVIDENCE/logs/$(echo "$entry" | tr ' .' '_').log"
             if node tests/browser/$entry >"$log" 2>&1; then
-              echo "pass $entry" >> production-results.txt
+              echo "pass $entry" >> "$results"
             else
-              echo "fail $entry" >> production-results.txt
+              echo "fail $entry" >> "$results"
               failed=1
             fi
           done
-          cat production-results.txt
+          cat "$results"
           if [ "$failed" -ne 0 ]; then
             for entry in "${scripts[@]}"; do
-              log="$RUNNER_TEMP/production-logs/$(echo "$entry" | tr ' .' '_').log"
-              if grep -Fq "fail $entry" production-results.txt; then
+              log="$CREATION_BROWSER_EVIDENCE/logs/$(echo "$entry" | tr ' .' '_').log"
+              if grep -Fq "fail $entry" "$results"; then
                 echo "===== $entry ====="
                 tail -n 40 "$log"
               fi
@@ -365,7 +367,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: production-browser-results
-          path: production-results.txt
+          path: ${{ runner.temp }}/production-evidence/
           if-no-files-found: ignore
 
   # Lane 5: output verification and performance sampling. The render probe is
@@ -448,7 +450,7 @@ jobs:
         if: always()
         run: |
           mkdir -p nightly-perf/profiles
-          for profile in /tmp/opendirector-drag-nightly-*.cpuprofile; do
+          for profile in /tmp/opendirector-drag-*/opendirector-drag-nightly-*.cpuprofile; do
             if [ -f "$profile" ]; then cp "$profile" nightly-perf/profiles/; fi
           done
       - name: Upload perf and output report

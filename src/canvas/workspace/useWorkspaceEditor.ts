@@ -14,14 +14,17 @@ import { prepareProjectEditorItem, resolveProjectEditorItem, type ProjectEditorT
 import type { CanvasItem, ProjectSnapshot } from "../../contracts/generated.ts";
 import { lockedNodeIds } from "../hierarchy";
 import { captureEditorSource, validateNodeActionSource, type LinkedMediaResult, type ResultSource } from "../linkedResults";
-import { type CanvasDocument, type CanvasNode, type CanvasNodeData } from "../model";
+import { type CanvasDocument, type CanvasNode, type CanvasNodeData, type MotionData } from "../model";
+import {
+  abortMotionRunsMissingNodes,
+  abortMotionRunsNotInProject,
+} from "../motion/motionRunStore.ts";
 import { continuesOwnClip, createVideoExtensionDraft } from "../nodeActionWorkflow";
 import { getNodeGenerationSettings } from "../NodeComposer";
 import { resourceFromNode } from "../operations";
 
 import { persistCurrentDocument } from "../projectManagement";
 import { createCanvasToolTask, type CanvasToolId, type CanvasToolTask, type ToolParameters } from "../toolCatalog";
-
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import type { EditorMode } from "./workspaceChrome.tsx";
 
@@ -39,6 +42,7 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
     editorSaving,
     editorSession,
     focusSelection,
+    generationByNode,
     historyRef,
     invalidateScheduledAutosave,
     lockedIds,
@@ -66,6 +70,32 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
     if (actionSession && !actionNode) setActionSession(null);
   }, [actionSession, actionNode]);
   useEffect(() => () => quickAction.current?.abort(), [doc.id]);
+  useEffect(() => {
+    abortMotionRunsNotInProject(doc.id);
+  }, [doc.id]);
+  useEffect(() => {
+    abortMotionRunsMissingNodes(
+      doc.id,
+      new Set(doc.nodes.map((node) => node.id)),
+    );
+  }, [doc.id, doc.nodes]);
+
+  const motionWriteQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const backgroundMotionCommitRef = useRef(false);
+  const enqueueMotionWrite = <T,>(task: () => Promise<T>): Promise<T> => {
+    const run = motionWriteQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        let spins = 0;
+        while (editorSaving.current && spins < 200) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          spins += 1;
+        }
+        return task();
+      });
+    motionWriteQueueRef.current = run.catch(() => undefined);
+    return run;
+  };
 
   useEffect(() => {
     if (readOnly || editing?.type !== "timeline" || editorSession.current) return;
@@ -112,13 +142,17 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
       notify(t("canvas.workspace.toast.unlockFirst"));
       return;
     }
+    if (node.type === "motion" && generationByNode.has(node.id)) {
+      notify(t("motion.ai.generating"));
+      return;
+    }
     if (node.type === "text") {
       setPreview(node);
       return;
     }
     const projectId = historyRef.current.present.id;
     if (
-      ["image", "timeline", "stack", "tool", "external"].includes(node.type)
+      ["image", "timeline", "stack", "tool", "external", "motion"].includes(node.type)
     ) {
       if (
         !(await persistCurrentDocument(
@@ -178,12 +212,15 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
   };
 
   const closeEditor = () => {
-    if (editorSaving.current) return;
+    if (editorSaving.current && !backgroundMotionCommitRef.current) return;
     setEditing(null);
     editorSession.current = null;
     editorOrigin.current = null;
   };
   const commitEditorData = async (data: Partial<CanvasNodeData>) => {
+    if (editorSaving.current && backgroundMotionCommitRef.current) {
+      await motionWriteQueueRef.current.catch(() => undefined);
+    }
     const session = editorSession.current;
     if (!session || editorSaving.current)
       throw new Error(t("canvas.workspace.error.editorUnavailable"));
@@ -233,12 +270,17 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
     source: ResultSource,
     outputs: readonly LinkedMediaResult[],
     sourceTask?: CanvasToolTask,
+    internalOpts?: { fromMotionQueue?: boolean },
   ) => {
+    if (!internalOpts?.fromMotionQueue && editorSaving.current && backgroundMotionCommitRef.current) {
+      await motionWriteQueueRef.current.catch(() => undefined);
+    }
     if (editorSaving.current) throw Error(t("canvas.workspace.error.editorSaving"));
     if (historyRef.current.present.id !== source.documentId)
       throw Error(t("canvas.workspace.error.resultNotCommitted"));
     invalidateScheduledAutosave();
     editorSaving.current = true;
+    if (internalOpts?.fromMotionQueue) backgroundMotionCommitRef.current = true;
     try {
       await saveQueue.current!.wait();
       const current = historyRef.current.present;
@@ -281,7 +323,11 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
         projection.baseline = merged;
         projection.basis = snapshot;
         setHistory((h) => ({ ...h, present: merged }));
-        if (ids.length) setSelected(ids);
+        if (editorSession.current) {
+          editorSession.current.projection.baseline = merged;
+          editorSession.current.projection.basis = snapshot;
+        }
+        if (ids.length && !editorSession.current) setSelected(ids);
       }
       notify(
         t("canvas.workspace.toast.resultsSaved", {
@@ -290,11 +336,84 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
       );
       return true;
     } finally {
+      if (internalOpts?.fromMotionQueue) backgroundMotionCommitRef.current = false;
       editorSaving.current = false;
       const client = creationClient(source.documentId);
       if (client.snapshot) client.install(client.snapshot);
     }
   };
+  const commitNodeMotion = (
+    projectId: string,
+    nodeId: string,
+    motion: MotionData,
+    opts?: { silent?: boolean },
+  ): Promise<boolean> =>
+    enqueueMotionWrite(async () => {
+      if (historyRef.current.present.id !== projectId) return false;
+      invalidateScheduledAutosave();
+      const isBg = Boolean(opts?.silent);
+      editorSaving.current = true;
+      if (isBg) backgroundMotionCommitRef.current = true;
+      const client = creationClient(projectId);
+      try {
+        await saveQueue.current!.wait();
+        const current = historyRef.current.present;
+        if (current.id !== projectId) return false;
+        if (!current.nodes.some((item) => item.id === nodeId)) return false;
+        if (!(await persist(current))) {
+          throw new Error(t("canvas.workspace.error.editorDraftSaveFailed"));
+        }
+        const latestDoc = historyRef.current.present;
+        if (latestDoc.id !== projectId) return false;
+        if (!latestDoc.nodes.some((item) => item.id === nodeId)) return false;
+        const nodeSession = new CreationEditorSession(client, latestDoc, nodeId);
+        await nodeSession.apply({ motion });
+        const projection = workspaceProjection(projectId);
+        const snapshot = client.snapshot;
+        let next: CanvasDocument;
+        try {
+          next = await projection.read(snapshot);
+        } catch {
+          throw new Error(t("canvas.workspace.error.editorRefreshFailed"));
+        }
+        if (historyRef.current.present.id === projectId) {
+          const cur = historyRef.current.present;
+          const merged = {
+            ...next,
+            viewport: cur.viewport,
+            settings: cur.settings,
+          };
+          projection.baseline = merged;
+          projection.basis = snapshot;
+          setHistory((history) => ({ ...history, present: merged }));
+          if (editorSession.current) {
+            editorSession.current.projection.baseline = merged;
+            editorSession.current.projection.basis = snapshot;
+          }
+          const updatedNode = merged.nodes.find((item) => item.id === nodeId);
+          if (updatedNode && editorOrigin.current?.nodeId === nodeId) {
+            editorOrigin.current = captureEditorSource(projectId, updatedNode);
+          }
+        }
+        if (!opts?.silent) {
+          notify(t("canvas.workspace.toast.editorSaved"));
+        }
+        return true;
+      } finally {
+        if (isBg) backgroundMotionCommitRef.current = false;
+        editorSaving.current = false;
+        if (client.snapshot) client.install(client.snapshot);
+      }
+    });
+
+  const publishNodeMotionResult = (
+    source: ResultSource,
+    result: LinkedMediaResult,
+  ): Promise<boolean> =>
+    enqueueMotionWrite(() =>
+      addLinkedOutputs(source, [result], undefined, { fromMotionQueue: true }),
+    );
+
   const editorOutputs = (
     outputs: readonly LinkedMediaResult[],
     task?: CanvasToolTask,
@@ -438,11 +557,14 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
       if (quickAction.current === controller) quickAction.current = null;
     }
   };
+
   rt.resources = resources;
   rt.openEditor = openEditor;
   rt.openProjectEditor = openProjectEditor;
   rt.closeEditor = closeEditor;
   rt.commitEditorData = commitEditorData;
+  rt.commitNodeMotion = commitNodeMotion;
+  rt.publishNodeMotionResult = publishNodeMotionResult;
   rt.addLinkedOutputs = addLinkedOutputs;
   rt.editorOutputs = editorOutputs;
   rt.sourceFor = sourceFor;

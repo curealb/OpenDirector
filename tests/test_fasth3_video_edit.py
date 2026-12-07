@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 
 from opendirector.domain.capabilities import EditMask, MediaResult, VideoEditRequest
@@ -163,3 +164,44 @@ def test_the_final_picture_is_found_when_the_sound_runs_longer(tmp_path):
     assert blue > 200 and red < 60
     red, green, blue = Image.open(BytesIO(FastH3VideoEdit._last_edited_frame(clip.read_bytes(), 0.5))).convert('RGB').getpixel((32, 24))
     assert red > 200 and blue < 60
+
+
+def test_vllm_omni_video_poll_retries_transient_500_without_resubmitting():
+    from opendirector.domain.capabilities import VideoRequest
+    from opendirector.domain.generation import GenerationError
+
+    calls, accepted = [], []
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        if request.method == 'POST':
+            return httpx.Response(200, json={'id': 'remote-adapter-1', 'status': 'queued'})
+        if request.url.path.endswith('/content'):
+            return httpx.Response(200, content=b'mp4-bytes')
+        polls = [p for m, p in calls if m == 'GET' and p == '/v1/videos/remote-adapter-1']
+        if len(polls) == 1:
+            return httpx.Response(500, json={'error': {'message': 'temporary outage'}})
+        if len(polls) == 2:
+            raise httpx.ReadTimeout('poll timeout', request=request)
+        return httpx.Response(200, json={'id': 'remote-adapter-1', 'object': 'video', 'status': 'completed'})
+
+    adapter = VllmOmniVideo(httpx.MockTransport(handle), poll_interval=0, retry_delays=(0, 0))
+    async def on_submitted(external_id):
+        accepted.append(external_id)
+    result = asyncio.run(adapter.video(CONFIG, VideoRequest(prompt='test', seconds=5), submitted=on_submitted))
+    assert result.data == b'mp4-bytes' and result.suffix == 'mp4'
+    assert accepted == ['remote-adapter-1']
+    assert sum(method == 'POST' for method, _ in calls) == 1
+    assert sum(method == 'GET' and path == '/v1/videos/remote-adapter-1' for method, path in calls) == 3
+
+    terminal_calls = []
+    def terminal(request):
+        terminal_calls.append(request.method)
+        if request.method == 'POST':
+            return httpx.Response(200, json={'id': 'remote-adapter-2', 'status': 'queued'})
+        return httpx.Response(500, json={'id': 'remote-adapter-2', 'object': 'video', 'status': 'failed',
+            'error': {'code': 500, 'message': 'fatal'}})
+    terminal_adapter = VllmOmniVideo(httpx.MockTransport(terminal), poll_interval=0, retry_delays=(0, 0))
+    with pytest.raises(GenerationError) as caught:
+        asyncio.run(terminal_adapter.video(CONFIG, VideoRequest(prompt='test', seconds=5)))
+    assert caught.value.details.providerStatus == 'failed'
+    assert terminal_calls == ['POST', 'GET']

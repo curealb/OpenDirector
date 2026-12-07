@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from PIL import Image
 
 from opendirector.domain.capabilities import (
-    ChatRequest, CutoutRequest, DepthRequest, ImageRequest, SegmentRequest, TrackRequest,
-    Tracks, VideoEditRequest, VideoRequest,
+    BodyCapture, BodyRequest, CameraRequest, CameraTrack, ChatRequest, CutoutRequest, DepthRequest, ImageRequest,
+    SegmentRequest, TrackRequest, Tracks, VideoEditRequest, VideoRequest,
 )
 from opendirector.domain.projects import ProjectError
 from opendirector.media import processing as media
@@ -45,7 +45,7 @@ class ToolContext:
     def __init__(self, *, sources, mask, boxes, parameters, image_model, video_model, progress, video_submitted=None, cutout_model=None,
                  edit_model=None, edit_seconds=(4.0, 15.0), chat_model=None, segment_model=None, track_model=None,
                  edit_keeps_layout=True, annotation=None, edit_max_images=1, segment_available=False, depth_model=None,
-                 native_mask=False, video_execution=None):
+                 native_mask=False, video_execution=None, camera_model=None, body_model=None):
         self.sources: list[Source] = sources
         self.mask: bytes | None = mask
         self.annotation: bytes | None = annotation
@@ -57,6 +57,7 @@ class ToolContext:
         self.parameters: dict = parameters
         self._image, self._video, self._cutout, self._edit = image_model, video_model, cutout_model, edit_model
         self._segment, self._track, self._depth = segment_model, track_model, depth_model
+        self._camera, self._bodies = camera_model, body_model
         # img2img models redraw in place by strength; instruction editors recompose the picture.
         self.edit_keeps_layout = edit_keeps_layout
         # Shortest and longest clip one redraw accepts; longer sources are processed piecewise.
@@ -118,6 +119,12 @@ class ToolContext:
     async def depth(self, clip: bytes) -> bytes:
         """A grayscale depth video of clip at its size and rate; near is bright."""
         return (await self._depth(DepthRequest(video=clip))).data
+
+    async def camera(self, clip: bytes, frames: int) -> CameraTrack:
+        return await self._camera(CameraRequest(video=clip, frames=frames))
+
+    async def bodies(self, clip: bytes, tracks: Tracks, intrinsics) -> BodyCapture:
+        return await self._bodies(BodyRequest(video=clip, tracks=tracks, intrinsics=intrinsics))
 
     async def concepts(self, text: str, default: tuple[str, ...]) -> list[tuple[str, str]]:
         """(English concept, label) pairs from a comma-separated description; segmentation models read English."""

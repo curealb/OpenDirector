@@ -116,6 +116,14 @@ const icons: Record<string, ReactNode> = {
       <path d="M3 5h18v15H3ZM3 9h18M5 5l3 4M11 5l3 4M17 5l3 4M9 13l6 3-6 3Z" />
     </>
   ),
+  motion: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M6 15c2.2-5 4.2-5 6 0s3.8 5 6-5" />
+      <circle cx="9" cy="10" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="14" r="1.2" fill="currentColor" stroke="none" />
+    </>
+  ),
   plus: <path d="M12 5v14M5 12h14" />,
   cube: <path d="m12 3 9 5v8l-9 5-9-5V8Zm-9 5 9 5 9-5M12 13v8" />,
   collapse: <path d="m21 3-6 6m0-5v5h5M3 21l6-6m-5 0h5v5" />,
@@ -210,6 +218,7 @@ const icons: Record<string, ReactNode> = {
   arrowDown: <path d="M12 4v16m-6-6 6 6 6-6" />,
   arrowRight: <path d="M4 12h16m-6-6 6 6-6 6" />,
   arrowUpRight: <path d="M7 17 17 7M7 7h10v10" />,
+  openInNewTab: <path d="M12 6H4v14h14v-8M11 13l9-9M13 4h7v7" />,
   arrowLeft: <path d="M20 12H4m6-6-6 6 6 6" />,
   swapHorizontal: <path d="M5 8h14m-4-4 4 4-4 4M19 16H5m4-4-4 4 4 4" />,
   referenceArrowsHorizontal: <path d="M3 9h18l-5-4M21 15H3l5 4" />,
@@ -301,6 +310,12 @@ const icons: Record<string, ReactNode> = {
   trash: (
     <>
       <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+    </>
+  ),
+  exportToCanvas: (
+    <>
+      <path d="M8 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-4" />
+      <path d="M9 15v-3.5a5 5 0 0 1 8.5-3.5l3.5 3.5m0-6v6h-6" />
     </>
   ),
   duplicate: (

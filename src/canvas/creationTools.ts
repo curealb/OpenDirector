@@ -13,6 +13,7 @@ export const CANVAS_CREATION_TOOLS: readonly {
   { kind: "video", labelKey: "canvas.kind.video", icon: "video" },
   { kind: "audio", labelKey: "canvas.kind.audio", icon: "audio" },
   { kind: "timeline", labelKey: "canvas.kind.timeline", icon: "timeline" },
+  { kind: "motion", labelKey: "canvas.kind.motion", icon: "motion" },
   { kind: "subject", labelKey: "canvas.kind.subject", icon: "subject" },
   {
     kind: "tool",

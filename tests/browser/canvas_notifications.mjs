@@ -77,8 +77,9 @@ try {
   // The toast mechanics below need a repeatable notification without side
   // effects: cutting with nothing selected reports that nothing can be cut.
   const pane = page.locator(".react-flow__pane");
+  const bounds = await pane.boundingBox();
   const notifyOnce = async () => {
-    await pane.click({ position: { x: 1200, y: 160 } });
+    await pane.click({ position: { x: bounds.width - 55, y: 160 } });
     await page.keyboard.press("ControlOrMeta+x");
   };
   await notifyOnce();

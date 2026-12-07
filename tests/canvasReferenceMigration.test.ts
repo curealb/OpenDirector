@@ -40,7 +40,7 @@ const kinds = [
 const allowed: Record<(typeof kinds)[number], readonly CanvasNodeKind[]> = {
   text: ["text", "image", "video"],
   image: ["text", "image", "video", "audio", "subject", "timeline"],
-  video: ["text", "video", "subject", "timeline"],
+  video: ["text", "video", "audio", "subject", "timeline"],
   audio: ["text", "video", "audio", "timeline"],
   subject: ["image", "video", "audio"],
   timeline: [],

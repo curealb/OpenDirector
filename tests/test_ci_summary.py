@@ -10,6 +10,7 @@ import pytest
 
 pytestmark = [pytest.mark.cpu, pytest.mark.ready]
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/ci/summarize_checks.py'
+LANES = ['static', 'python', 'python-native', 'frontend', 'browser', 'desktop']
 
 
 def run_summary(tmp_path, statuses, enabled=True, *, scope=None, event='pull_request'):
@@ -28,16 +29,15 @@ def run_summary(tmp_path, statuses, enabled=True, *, scope=None, event='pull_req
 
 
 def test_success_writes_summary(tmp_path):
-    result, summary = run_summary(tmp_path, dict.fromkeys(
-        ['static', 'python', 'frontend', 'browser'], 'success'))
+    result, summary = run_summary(tmp_path, dict.fromkeys(LANES, 'success'))
     assert result.returncode == 0, result.stderr
     assert '| browser | success |' in summary.read_text(encoding='utf-8')
 
 
-@pytest.mark.parametrize('lane', ['static', 'python', 'frontend', 'browser'])
+@pytest.mark.parametrize('lane', LANES)
 @pytest.mark.parametrize('status', ['failure', 'cancelled', 'skipped'])
 def test_unsuccessful_required_lane_blocks_merge(tmp_path, lane, status):
-    statuses = dict.fromkeys(['static', 'python', 'frontend', 'browser'], 'success')
+    statuses = dict.fromkeys(LANES, 'success')
     statuses[lane] = status
     result, _ = run_summary(tmp_path, statuses)
     assert result.returncode != 0
@@ -46,30 +46,30 @@ def test_unsuccessful_required_lane_blocks_merge(tmp_path, lane, status):
 
 def test_static_failure_and_skipped_test_jobs_do_not_pass(tmp_path):
     result, _ = run_summary(tmp_path, {
-        'static': 'failure', 'python': 'skipped',
-        'frontend': 'skipped', 'browser': 'skipped',
+        'static': 'failure', 'python': 'skipped', 'python-native': 'skipped',
+        'frontend': 'skipped', 'browser': 'skipped', 'desktop': 'skipped',
     })
     assert result.returncode != 0
 
 
 def test_intentionally_disabled_static_lane_is_allowed(tmp_path):
     result, _ = run_summary(tmp_path, {
-        'static': 'skipped', 'python': 'success',
-        'frontend': 'success', 'browser': 'success',
+        'static': 'skipped', 'python': 'success', 'python-native': 'success',
+        'frontend': 'success', 'browser': 'success', 'desktop': 'success',
     }, enabled=False)
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('missing', ['static', 'python', 'frontend', 'browser'])
+@pytest.mark.parametrize('missing', LANES)
 def test_missing_receipt_fails_closed(tmp_path, missing):
-    statuses = dict.fromkeys(['static', 'python', 'frontend', 'browser'], 'success')
+    statuses = dict.fromkeys(LANES, 'success')
     del statuses[missing]
     result, _ = run_summary(tmp_path, statuses)
     assert result.returncode != 0
 
 
-DOC_SCOPE = {'run-heavy': 'false', 'scope-reason': 'docs_only', 'changed-files': '2'}
-DOC_RESULTS = {'static': 'success', 'python': 'skipped', 'frontend': 'skipped', 'browser': 'skipped'}
+DOC_SCOPE = {'run-heavy': 'false', 'run-desktop': 'false', 'scope-reason': 'docs_only', 'changed-files': '2'}
+DOC_RESULTS = {**dict.fromkeys(LANES, 'skipped'), 'static': 'success'}
 
 
 @pytest.mark.parametrize('event', ['pull_request', 'merge_group'])
@@ -81,7 +81,7 @@ def test_proven_docs_only_skip_succeeds_and_reports_reason(tmp_path, event):
     assert '| browser | skipped |' in text
 
 
-@pytest.mark.parametrize('lane', ['static', 'python', 'frontend', 'browser'])
+@pytest.mark.parametrize('lane', LANES)
 @pytest.mark.parametrize('status', ['failure', 'cancelled'])
 @pytest.mark.parametrize('event', ['pull_request', 'merge_group'])
 def test_docs_only_never_hides_failed_or_cancelled_jobs(tmp_path, lane, status, event):
@@ -110,9 +110,25 @@ def test_disabled_static_cannot_authorize_heavy_skip(tmp_path):
     assert result.returncode != 0
 
 
-@pytest.mark.parametrize('missing', ['static', 'python', 'frontend', 'browser'])
+@pytest.mark.parametrize('missing', LANES)
 def test_docs_only_still_requires_every_lane_receipt(tmp_path, missing):
     statuses = dict(DOC_RESULTS)
     del statuses[missing]
     result, _ = run_summary(tmp_path, statuses, scope=DOC_SCOPE if missing != 'static' else None)
     assert result.returncode != 0
+
+
+@pytest.mark.parametrize('event,reason', [
+    ('pull_request', 'non_documentation'),
+    ('merge_group', 'non_documentation'),
+    ('push', 'event_requires_full'),
+])
+@pytest.mark.parametrize('status', ['skipped', 'failure', 'cancelled'])
+def test_only_proven_desktop_skip_can_pass(tmp_path, event, reason, status):
+    statuses = {**dict.fromkeys(LANES, 'success'), 'desktop': status}
+    scope = {'run-heavy': 'true', 'run-desktop': 'false', 'scope-reason': reason, 'changed-files': '2'}
+    result, _ = run_summary(tmp_path, statuses, scope=scope, event=event)
+    assert (result.returncode == 0) == (status == 'skipped')
+
+    unproven, _ = run_summary(tmp_path, statuses, scope={**scope, 'changed-files': '0'}, event=event)
+    assert unproven.returncode != 0

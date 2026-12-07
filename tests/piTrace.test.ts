@@ -60,3 +60,15 @@ test("an unfinished call still shows, unknown records are kept and broken lines 
   assert.equal(normalizePiTrace('{"native":'), "");
   assert.equal(normalizePiTrace('{"native":{"type":"message_end"}}\nnot json'), "");
 });
+
+test("compaction failures surface as error rows and empty length agent_end is preserved", () => {
+  const rows = parse([
+    { native: { type: "agent_end", messages: [{ role: "assistant", content: [], stopReason: "length" }], willRetry: false } },
+    { native: { type: "compaction_start", reason: "overflow" } },
+    { native: { type: "compaction_end", reason: "overflow", aborted: false, willRetry: false,
+      errorMessage: "Context overflow recovery failed: Summarization failed" } },
+    { native: { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false, result: { tokensBefore: 112000 } } },
+  ]);
+  assert.deepEqual(kinds(rows), ["agent_end:-", "compaction_start:-", "error:-", "compaction_end:-"]);
+  assert.equal(rows[2].native.part.text, "Context overflow recovery failed: Summarization failed");
+});

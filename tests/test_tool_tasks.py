@@ -2,21 +2,26 @@ import asyncio
 import base64
 import io
 import json
+import random
 import subprocess
 import time
-from uuid import uuid4
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from PIL import Image
 
+from opendirector.agent.tools import AgentTools
 from opendirector.application.tool_tasks import ToolTasks
+from opendirector.domain.capabilities import TrackRequest
 from opendirector.domain.projects import ProjectError
 from opendirector.application.creation_tool_assets import CreationToolAssets
 from generation_helpers import new_project
 from opendirector.infrastructure.local_projects import LocalProjects, child
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.model_adapters import OpenAIImages, adapter_for, capabilities_of
+from opendirector.media import processing
 
 
 pytestmark = pytest.mark.cpu
@@ -835,9 +840,10 @@ def tracking_server(log, *, empty=False):
     return handle
 
 
-def probe(path, entries):
-    return json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', entries, '-of', 'json', str(path)],
-                                     capture_output=True, check=True).stdout)['streams'][0]
+def probe(path, entries, *options):
+    value = json.loads(subprocess.run(['ffprobe', '-v', 'error', *options, '-select_streams', 'v:0', '-show_entries', entries, '-of', 'json', str(path)],
+                                      capture_output=True, check=True).stdout)
+    return value['streams'][0] | value.get('format', {})
 
 
 def test_video_matting_keeps_the_tracked_subject_over_the_chosen_background(project, tmp_path):
@@ -876,7 +882,7 @@ def configure_depth(store):
     return configs
 
 
-def depth_server(log, tmp_path, *, metric=False, shade=40, meters=(0.0, 1.0)):
+def depth_server(log, tmp_path, *, metric=False, shade=40, meters=(0.0, 1.0), extra_frames=0):
     """Answers /videos/depth with a flat gray clip of the uploaded clip's size and frame count."""
     def handle(request):
         assert request.url.path == '/v1/videos/depth'
@@ -898,7 +904,7 @@ def depth_server(log, tmp_path, *, metric=False, shade=40, meters=(0.0, 1.0)):
         log.append({**fields, 'width': info['width'], 'height': info['height'], 'frames': int(info['nb_read_frames'])})
         color = f'0x{shade:02x}{shade:02x}{shade:02x}'
         video = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f"color=c={color}:size={info['width']}x{info['height']}:rate=24",
-                                '-frames:v', str(info['nb_read_frames']), '-pix_fmt', 'yuv420p', '-f', 'mp4',
+                                '-frames:v', str(int(info['nb_read_frames']) + extra_frames), '-pix_fmt', 'yuv420p', '-f', 'mp4',
                                 '-movflags', 'frag_keyframe+empty_moov', 'pipe:1'], capture_output=True, check=True).stdout
         return httpx.Response(200, json={'width': info['width'], 'height': info['height'], 'num_frames': int(info['nb_read_frames']),
                                          'fps': 24.0, 'metric': metric, 'depth_min': meters[0], 'depth_max': meters[1],
@@ -972,6 +978,242 @@ def test_depth_capture_rejects_long_clips_and_unknown_resolutions_before_calling
                {'tool': 'video-depth-capture', 'sourceAssetIds': [short], 'parameters': {'resolution': '1080P'}})
     assert task['status'] == 'failed' and '不在可选范围内' in task['error']
     assert log == []
+
+
+def configure_structure_reference(store):
+    configs = configure(store, SAM3)
+    configs.save(*VDA, '', connection_type='self_hosted', protocol='vllm_omni_depth')
+    return configs
+
+
+def uploaded_frames(request, tmp_path, name):
+    boundary = request.headers['content-type'].split('boundary=', 1)[1].encode()
+    part = next(item for item in request.read().split(b'--' + boundary) if b'name="video"' in item.split(b'\r\n\r\n', 1)[0])
+    path = tmp_path / name
+    path.write_bytes(part.partition(b'\r\n\r\n')[2][:-2])
+    return int(probe(path, 'stream=nb_read_frames', '-count_frames')['nb_read_frames'])
+
+
+def structure_reference_server(prompts, depths, tmp_path, *, empty=False, extra_tracked_frames=0, extra_depth_frames=0):
+    depth = depth_server(depths, tmp_path, extra_frames=extra_depth_frames)
+
+    def track(request):
+        prompt = request.read().split(b'name="prompt"\r\n\r\n', 1)[1].split(b'\r\n', 1)[0].decode()
+        count = uploaded_frames(request, tmp_path, f'tracked-{len(prompts)}.mp4') + extra_tracked_frames
+        prompts.append(prompt)
+        instance = {'id': 0, 'score': 0.9, 'box': [0, 0, 32, 36], 'mask': {'size': [36, 64], 'counts': [0, 32 * 36, 32 * 36]}}
+        frames = [{'frame_index': index, 'instances': [] if empty else [instance]} for index in range(count)]
+        return httpx.Response(200, json={'width': 64, 'height': 36, 'num_frames': count, 'fps': 24.0, 'objects': [], 'frames': frames})
+    return lambda request: (track if request.url.path == '/v1/videos/segmentations' else depth)(request)
+
+
+def output_frames(store, project_id, task, tmp_path):
+    path = tmp_path / f"reference-{task['id']}.mp4"
+    path.write_bytes(CreationToolAssets(store).read_bytes(project_id, task['outputs'][0]['id']))
+    frames = [Image.open(item).convert('RGB') for item in processing.frames_of(path, tmp_path / f"frames-{task['id']}")]
+    return frames, probe(path, 'stream=r_frame_rate,codec_name:format=duration')
+
+
+def structure_reference(store, configs, server, project_id, session, source, **parameters):
+    return run(store, configs, httpx.MockTransport(server), project_id, session,
+               {'tool': 'video-structure-reference', 'sourceAssetIds': [source], 'parameters': parameters})
+
+
+@pytest.mark.parametrize(('instance', 'expected'), [({'id': 4}, ((4,),) * 24), ({}, ()), ({'id': '4'}, ())],
+                         ids=['integer-identities', 'no-identities', 'non-integer-identities'])
+def test_tracking_reports_identities_only_when_every_instance_has_an_integer_one(project, instance, expected):
+    store, _, _ = project
+    config = configure(store, SAM3).list()[0]
+    config = ModelConfigs(store.local.repository).resolve(config['id'], config['kind'])
+
+    def handle(request):
+        value = {'score': 0.9, 'box': [0, 0, 32, 36], 'mask': {'size': [36, 64], 'counts': [0, 32 * 36, 32 * 36]}, **instance}
+        frames = [{'frame_index': index, 'instances': [value]} for index in range(24)]
+        return httpx.Response(200, json={'width': 64, 'height': 36, 'num_frames': 24, 'fps': 24.0, 'objects': [], 'frames': frames})
+
+    tracks = asyncio.run(adapter_for(config, httpx.MockTransport(handle), 0).track(config, TrackRequest(video=b'clip', concepts=('person',))))
+    assert tracks.identities == expected and len(tracks.frames) == 24
+
+
+def test_structure_reference_needs_both_a_tracking_and_a_depth_model(project):
+    store, _, _ = project
+    tools = {item['id']: item for item in ToolTasks(store.local, configure(store, SAM3), None, projects=store).catalog()['tools']}
+    assert not tools['video-structure-reference']['available']
+    assert tools['video-structure-reference']['reason'] == '需要接入具备「深度动作捕捉」能力的模型。'
+    tools = {item['id']: item for item in ToolTasks(store.local, configure_structure_reference(store), None, projects=store).catalog()['tools']}
+    assert tools['video-structure-reference']['available']
+    assert [item['capability'] for item in tools['video-structure-reference']['requires']] == ['video.matting', 'video.motion_capture']
+
+
+def test_structure_reference_keeps_every_frame_and_colours_the_tracked_subject(project, tmp_path):
+    store, project_id, session = project
+    source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
+    prompts, depths = [], []
+    server = structure_reference_server(prompts, depths, tmp_path)
+    task = structure_reference(store, configure_structure_reference(store), server, project_id, session, source, resolution='480P')
+    assert task['status'] == 'succeeded', task['error']
+    assert prompts == ['person'] and [(item['width'], item['height'], item['frames']) for item in depths] == [(64, 36, 24)]
+    assert task['modelConfigIds'].keys() == {'video.matting', 'video.motion_capture'}
+    output = task['outputs'][0]
+    assert output['type'] == 'video/mp4' and (output['width'], output['height']) == (64, 36) and output['title'] == '结构参考 480P'
+    frames, stream = output_frames(store, project_id, task, tmp_path)
+    assert len(frames) == 24 and (stream['codec_name'], stream['r_frame_rate']) == ('h264', '24/1')
+    for frame in (frames[0], frames[-1]):
+        red, green, blue = frame.getpixel((12, 18))
+        assert red > 120 and green < 70 and blue < 70
+        red, green, blue = frame.getpixel((52, 18))
+        assert abs(red - green) < 12 and abs(green - blue) < 12 and 90 < green < 200
+
+
+def test_structure_reference_puts_a_variable_frame_rate_source_on_a_constant_timeline(project, tmp_path):
+    store, project_id, session = project
+    path = tmp_path / 'variable.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=10:duration=2',
+                    '-vf', "select='lt(n,3)+eq(n,9)+eq(n,14)+eq(n,19)'", processing._frame_sync_option(), 'passthrough',
+                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
+    shown = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_frames', '-of', 'json', str(path)]))['frames']
+    assert [float(frame['best_effort_timestamp_time']) for frame in shown] == pytest.approx([0, 0.1, 0.2, 0.9, 1.4, 1.9], abs=0.0001)
+    source = upload(store, project_id, session, 'variable.mp4', path.read_bytes())
+    depths = []
+    server = structure_reference_server([], depths, tmp_path)
+    task = structure_reference(store, configure_structure_reference(store), server, project_id, session, source)
+    assert task['status'] == 'succeeded', task['error']
+    frames, stream = output_frames(store, project_id, task, tmp_path)
+    assert len(frames) == depths[0]['frames'] == 20 and stream['r_frame_rate'] == '10/1'
+    assert float(stream['duration']) == pytest.approx(2.0, abs=0.01)
+
+
+def test_structure_reference_without_a_subject_keeps_the_scene_unless_one_was_named(project, tmp_path):
+    store, project_id, session = project
+    source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
+    configs = configure_structure_reference(store)
+    prompts, depths = [], []
+    server = structure_reference_server(prompts, depths, tmp_path, empty=True)
+    for parameters in ({}, {'prompt': ' ，, '}):
+        task = structure_reference(store, configs, server, project_id, session, source, **parameters)
+        assert task['status'] == 'succeeded', task['error']
+        frames, _ = output_frames(store, project_id, task, tmp_path)
+        red, green, blue = frames[0].getpixel((12, 18))
+        assert len(frames) == 24 and abs(red - green) < 12 and abs(green - blue) < 12
+    task = structure_reference(store, configs, server, project_id, session, source, prompt='猫咪')
+    assert task['status'] == 'failed' and task['errorDetails'] == {'code': 'tool_no_video_match', 'params': {'label': '猫咪'}}
+    assert prompts == ['person', 'person', 'cat'] and len(depths) == 2
+
+
+@pytest.mark.parametrize(('clip', 'parameters', 'code', 'text'), [
+    ((31, '24'), {}, 'tool_structure_reference_duration', '不超过 30 秒'),
+    ((25, '90'), {}, 'tool_structure_reference_frames', '最多处理 2048 帧'),
+    ((1, '24'), {'resolution': '1080P'}, 'invalid_input', '不在可选范围内'),
+    ((31, '24'), {'prompt': '三花猫'}, 'tool_structure_reference_duration', '不超过 30 秒'),
+], ids=['too-long', 'too-many-frames', 'unknown-resolution', 'too-long-with-a-subject-to-translate'])
+def test_structure_reference_rejects_unusable_input_before_calling_any_model(project, tmp_path, clip, parameters, code, text):
+    store, project_id, session = project
+    seconds, rate = clip
+    data = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=c=gray:size=64x36:rate={rate}', '-t', str(seconds),
+                           '-pix_fmt', 'yuv420p', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', 'pipe:1'],
+                          capture_output=True, check=True).stdout
+    source = upload(store, project_id, session, 'clip.mp4', data)
+    requests = []
+
+    def server(request):
+        requests.append(request.url.path)
+        return httpx.Response(500)
+
+    configs = configure_structure_reference(store)
+    configs.save(*CHAT, '', connection_type='self_hosted', protocol='openai')
+    task = structure_reference(store, configs, server, project_id, session, source, **parameters)
+    assert task['status'] == 'failed' and text in task['error'] and task['errorDetails']['code'] == code
+    assert requests == [] and task['outputs'] == []
+
+
+@pytest.mark.parametrize(('service', 'extra'), [('tracked', 1), ('tracked', -1), ('depth', 1), ('depth', -1)])
+def test_structure_reference_refuses_a_tracking_or_depth_answer_with_another_frame_count_than_the_clip(project, tmp_path, service, extra):
+    store, project_id, session = project
+    source = upload(store, project_id, session, 'clip.mp4', mp4(1))
+    depths = []
+    server = structure_reference_server([], depths, tmp_path, **{f'extra_{service}_frames': extra})
+    task = structure_reference(store, configure_structure_reference(store), server, project_id, session, source)
+    assert task['status'] == 'failed' and task['errorDetails']['code'] == 'tool_structure_reference_misaligned' and task['outputs'] == []
+    assert len(depths) == (1 if service == 'depth' else 0)
+
+
+@pytest.mark.parametrize(('last', 'refused'), [(2047, False), (2048, True)], ids=['2048-frames', '2049-frames'])
+def test_structure_reference_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused):
+    store, project_id, session = project
+    path = tmp_path / 'variable.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=c=gray:size=64x36:rate=100:duration={(last + 1) / 100}',
+                    '-vf', f"select='lt(n,8)+eq(n,{last})'", processing._frame_sync_option(), 'passthrough',
+                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
+    source = upload(store, project_id, session, 'variable.mp4', path.read_bytes())
+    stated = processing.video_info
+    monkeypatch.setattr(processing, 'video_info', lambda clip: {**stated(clip), 'duration': 10.0})
+    requests = []
+
+    def server(request):
+        requests.append((request.url.path, uploaded_frames(request, tmp_path, 'sent.mp4')))
+        return httpx.Response(500)
+
+    configs = configure_structure_reference(store)
+    configs.save(*CHAT, '', connection_type='self_hosted', protocol='openai')
+    task = structure_reference(store, configs, server, project_id, session, source, **({'prompt': '三花猫'} if refused else {}))
+    assert task['status'] == 'failed' and task['outputs'] == []
+    if refused:
+        assert task['errorDetails']['code'] == 'tool_structure_reference_frames' and requests == []
+    else:
+        assert requests == [('/v1/videos/segmentations', 2048)]
+
+
+def test_structure_reference_runs_from_the_agent_tools_and_publishes_a_video_node(project, tmp_path):
+    store, project_id, session = project
+    source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
+    configs = configure_structure_reference(store)
+    assets = CreationToolAssets(store)
+    transport = httpx.MockTransport(structure_reference_server([], [], tmp_path))
+
+    async def go():
+        service = ToolTasks(store.local, configs, assets, transport=transport, poll_interval=0, projects=store)
+        agent = AgentTools(store, SimpleNamespace(tool_tasks=service), configs)
+
+        async def call(name, **arguments):
+            return await agent.execute(UUID(project_id), uuid4(), session, str(uuid4()), name, arguments, [], None)
+        try:
+            task_id = str(uuid4())
+            arguments = dict(taskId=task_id, sourceAssetId=source, resolution='480P', subjects='person, dog')
+            assert (await call('video_structure_reference', **arguments))['status'] in {'queued', 'running'}
+            await asyncio.gather(*service.jobs.values())
+            done = await call('structure_reference_task', taskId=task_id, action='get')
+            assert done['status'] == 'succeeded', done
+            assert done['tool'] == 'video-structure-reference' and done['parameters'] == {'resolution': '480P', 'prompt': 'person, dog'}
+            assert (await call('video_structure_reference', **arguments))['outputs'] == done['outputs'] and len(service.list(project_id)) == 1
+            output = done['outputs'][0]
+            assert output['type'] == 'video/mp4' and (output['width'], output['height']) == (64, 36)
+            assert (await call('structure_reference_task', taskId=task_id, action='publish'))['placement'] == 'placed'
+            placed = [item for item in store.snapshot(project_id).canvasItems if item.kind == 'video']
+            assert [str(item.binding.objectRef.assetId) for item in placed] == [output['id']]
+            with pytest.raises(ProjectError, match='Select a video compression task.'):
+                await call('compression_task', taskId=task_id, action='get')
+            compression = str(uuid4())
+            await call('video_compress', taskId=compression, sourceAssetId=source, preset='preview')
+            await asyncio.gather(*service.jobs.values())
+            with pytest.raises(ProjectError, match='Select a structure reference task.'):
+                await call('structure_reference_task', taskId=compression, action='publish')
+            waiting = str(uuid4())
+            await call('video_structure_reference', taskId=waiting, sourceAssetId=source, resolution='720P')
+            await call('structure_reference_task', taskId=waiting, action='cancel')
+            await asyncio.gather(*service.jobs.values(), return_exceptions=True)
+            assert (await call('structure_reference_task', taskId=waiting, action='get'))['status'] == 'cancelled'
+        finally:
+            await service.close()
+    asyncio.run(go())
+
+
+def test_a_bitrate_ceiling_bounds_the_size_of_an_encoded_frame_sequence(tmp_path):
+    for index in range(48):
+        Image.frombytes('RGB', (320, 180), random.randbytes(320 * 180 * 3)).save(tmp_path / f'{index:05d}.png', compress_level=1)
+    pattern = str(tmp_path / '%05d.png')
+    free = processing.encode_frames(pattern, 24, tmp_path / 'free.mp4', crf=20)
+    capped = processing.encode_frames(pattern, 24, tmp_path / 'capped.mp4', crf=20, max_megabits=1)
+    assert len(capped) < len(free) / 2 and len(capped) < 2 * 1_000_000 / 8 * 2
 
 
 def test_cancel_drains_an_inflight_write_so_the_task_never_stays_running(project):

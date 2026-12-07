@@ -1,6 +1,8 @@
 import type { Asset, ProjectSnapshot } from "../contracts/generated.ts";
 import type { ReferenceAsset } from "./chatReferenceContent.ts";
 
+export type PinnedReferenceAsset = ReferenceAsset & { referenceId: string };
+
 export function pinnedReferenceAsset(asset: Asset): ReferenceAsset {
   return {
     id: asset.id,
@@ -17,7 +19,7 @@ export function pinnedReferenceAsset(asset: Asset): ReferenceAsset {
 export function pinnedReferenceAssets(
   snapshot: ProjectSnapshot,
   specId: string,
-): ReferenceAsset[] {
+): PinnedReferenceAsset[] {
   return snapshot.references.flatMap((ref) => {
     if (
       ref.binding !== "pinned" ||

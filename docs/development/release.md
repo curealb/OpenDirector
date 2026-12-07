@@ -14,7 +14,7 @@ Public tags are `vMAJOR.MINOR.PATCH`. Keep a single public stream. Do not add Ca
 
 A published tag is immutable and points at one `main` commit: the commit after the version-bump pull request merges. Do not retag. Do not create a floating `latest` git tag.
 
-Ship a GitHub Release with the tag. Notes are English and list the merges since the previous tag.
+Pushing the tag starts [Desktop release](../../.github/workflows/desktop-release.yml). Wait for it to attach both verified installers and their checksums to the draft, then publish the GitHub Release. Notes are English and list the merges since the previous tag.
 
 ## When to cut
 

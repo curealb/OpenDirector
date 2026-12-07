@@ -9,7 +9,7 @@ export const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_FILES = 512;
 const REQUEST_TIMEOUT_MS = 60_000;
 const TOTAL_TIMEOUT_MS = 10 * 60_000;
-const SOURCES = new Set(["opencode", "model", "codex", "claude", "jiuwenswarm", "deepseek", "antigravity"]);
+const SOURCES = new Set(["opencode", "model", "codex", "claude", "jiuwenswarm", "deepseek", "pi", "antigravity"]);
 const encoder = new TextEncoder();
 
 export type TraceExportErrorCode =

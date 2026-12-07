@@ -13,10 +13,12 @@ export type AssistantSurface = {
   width: number;
   height: number;
 };
+export type DockSide = "left" | "right";
 type Position = { x: number; y: number };
 type Preference = { floating: boolean; position: Position };
 const KEY = "opendirector.assistant-floating.v1";
 const GUTTER = 14;
+const DOCK_EDGE = 36;
 const clamp = (value: number, max: number) => Math.min(Math.max(0, value), max);
 
 function readPreference(): Preference {
@@ -48,6 +50,8 @@ type Move = {
   startX: number;
   startY: number;
   origin: Position;
+  surfaceOrigin: Position;
+  dockSide: DockSide | null;
   point: Position;
   active: boolean;
 };
@@ -62,9 +66,11 @@ export function useFloatingAssistant(
   available: boolean,
   surface: AssistantSurface,
   dockedWidth: number,
+  onDock: (side: DockSide) => void,
 ) {
   const [preference, setPreference] = useState(readPreference);
   const [moving, setMoving] = useState(false);
+  const [dockPreview, setDockPreview] = useState<DockSide | null>(null);
   const gesture = useRef<Move | null>(null);
   const frame = useRef<number | null>(null);
   const floating = available && (preference.floating || moving);
@@ -109,6 +115,18 @@ export function useFloatingAssistant(
       },
     });
   }
+  function commitDock(side: DockSide) {
+    onDock(side);
+    if (preference.floating) save({ ...preference, floating: false });
+  }
+  function dockAt(move: Move, event: PointerEvent<HTMLElement>): DockSide | null {
+    const x = event.clientX - move.surfaceOrigin.x;
+    const y = event.clientY - move.surfaceOrigin.y;
+    if (x < 0 || x > surface.width || y < 0 || y > surface.height) return null;
+    if (x <= DOCK_EDGE) return "left";
+    if (surface.width - x <= DOCK_EDGE) return "right";
+    return null;
+  }
   function finish(commit: boolean) {
     const move = gesture.current;
     if (!move) return;
@@ -118,7 +136,11 @@ export function useFloatingAssistant(
     if (move.handle.hasPointerCapture(move.pointerId)) {
       move.handle.releasePointerCapture(move.pointerId);
     }
-    if (move.active && commit) savePosition(move.point);
+    if (move.active && commit) {
+      if (move.dockSide) commitDock(move.dockSide);
+      else savePosition(move.point);
+    }
+    setDockPreview(null);
     move.panel.style.removeProperty("--cw-chat-drag-x");
     move.panel.style.removeProperty("--cw-chat-drag-y");
     setMoving(false);
@@ -158,6 +180,11 @@ export function useFloatingAssistant(
       panel,
       handle: event.currentTarget,
       origin,
+      surfaceOrigin: {
+        x: rect.left - panel.offsetLeft + surface.left,
+        y: rect.top - panel.offsetTop + surface.top,
+      },
+      dockSide: null,
       point: origin,
       active: false,
     };
@@ -168,8 +195,13 @@ export function useFloatingAssistant(
     const dx = event.clientX - move.startX;
     const dy = event.clientY - move.startY;
     move.point = place(move.origin.x + dx, move.origin.y + dy);
+    if (!move.active && Math.hypot(dx, dy) < 5) return;
+    const side = dockAt(move, event);
+    if (side !== move.dockSide) {
+      move.dockSide = side;
+      setDockPreview(side);
+    }
     if (!move.active) {
-      if (Math.hypot(dx, dy) < 5) return;
       move.active = true;
       // On detachment the next render must start at the grip, even before its first frame.
       paintMove(move);
@@ -222,6 +254,11 @@ export function useFloatingAssistant(
   return {
     floating,
     floatingStyle,
+    dockPreview: available ? dockPreview : null,
+    dockTo(side: DockSide) {
+      finish(false);
+      commitDock(side);
+    },
     enableFloating() {
       finish(false);
       save({ ...preference, floating: true });
@@ -243,6 +280,7 @@ export function useFloatingAssistant(
           move.origin.x + event.clientX - move.startX,
           move.origin.y + event.clientY - move.startY,
         );
+        move.dockSide = dockAt(move, event);
         finish(true);
       },
       onPointerCancel: (event: PointerEvent<HTMLElement>) => {

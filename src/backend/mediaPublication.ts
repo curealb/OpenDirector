@@ -127,7 +127,27 @@ export class MediaPublication {
           )!;
           if (original.kind !== "director")
             throw Error(tNow("errors.backend.notDirectorStage"));
-          document = { ...original, id: executionId, revision: 1 };
+          document = {
+            ...original,
+            id: executionId,
+            revision: 1,
+            inputConnections: [],
+          };
+          sourceEditorId = original.id;
+          versions.push(objectVersion("editor_document", original));
+        } else if (item.kind === "motion" && item.binding.role === "editor") {
+          const editorId = item.binding.objectRef.id;
+          const original = this.basis.editorDocuments.find(
+            (d) => d.id === editorId,
+          );
+          if (!original || original.kind !== "motion")
+            throw Error(tNow("errors.backend.editSourceUnsaved"));
+          document = {
+            ...original,
+            id: executionId,
+            revision: 1,
+            inputConnections: [],
+          };
           sourceEditorId = original.id;
           versions.push(objectVersion("editor_document", original));
         } else {

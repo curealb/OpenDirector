@@ -13,12 +13,17 @@ from opendirector.domain.timeline_errors import timeline_error_message
 from opendirector.domain.url_import import url_import_message
 
 from opendirector.domain.creation.commands import CommandReceipt
+from opendirector.domain.creation.contract_messages import contract_message
 from opendirector.domain.capabilities import Capability
 from opendirector.domain.capability_messages import english_capability_message, missing_tool_model_message
 
 from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
 
 ENGLISH_BY_CODE = {
+    'model_storage_invalid': 'The object storage settings are not valid. Check the access key, secret key, bucket and region.',
+    'model_storage_incomplete': 'Object storage needs an access key, secret key, bucket and region. Fill in all four or leave them empty.',
+    'video_compression_preset': 'Choose a valid compression preset.',
+    'video_compression_source': 'Select one video to compress.',
     **ASSET_DOWNLOAD_ENGLISH,
     'keyframe_unsupported': 'This model or mode does not support keyframes. Clear the keyframe times or choose another model.',
     'keyframe_mode': 'Keyframes work in Universal reference mode only, not with first/last frames, continuation or structure control.',
@@ -27,6 +32,9 @@ ENGLISH_BY_CODE = {
     'keyframe_needs_reference': 'Keyframes also need at least one ordinary reference image or video.',
     'keyframe_time': 'Each keyframe needs its own time, earlier than the end of the video and at least 1/24 second from the others.',
     'keyframe_image': 'A keyframe must be a PNG, JPEG or WebP image within the size limit.',
+    'agent_cli_login': 'The Agent CLI is not signed in, or its credential was rejected. Sign in with that CLI, or choose another runtime in the Agent panel.',
+    'agent_cli_exit': 'The Agent CLI exited before this turn finished. Check its sign-in and configuration; this turn\'s trace keeps its output.',
+    'agent_cli_output_invalid': 'The Agent CLI produced no usable output. Check its sign-in and configuration; this turn\'s trace keeps its output.',
     'higgsfield_model': 'Choose MAGI-2 with the official Higgsfield Open API address.',
     'higgsfield_key': 'Enter your Higgsfield Open KEY_ID:KEY_SECRET.',
     'higgsfield_output': 'MAGI-2 supports 1080p and whole-second durations from 4 to 30 seconds.',
@@ -54,6 +62,31 @@ ENGLISH_BY_CODE = {
     'prompt_optimization_result': 'The model did not return a usable prompt. Your original text was kept.',
     'prompt_optimization_provider': 'The text model could not optimize the prompt. Check its settings and try again. Your original text was kept.',
     'image_quality_unsupported': 'This model does not support the selected image quality. Choose Auto or select another model.',
+    'audio_music_unsupported': 'Seed Audio creates narration and dialogue only. Use a music model for instrumental music.',
+    'audio_mode_required': 'Seed Audio needs the all-purpose dubbing mode.',
+    'audio_task_unsupported': 'This Seed Audio adapter does not implement that audio task yet.',
+    'seed_audio_base_url': 'Seed Audio 1.5 needs the Ark content-generation base URL ending in /api/v3. Add the Seed Audio preset instead.',
+    'audio_reference_image': 'That reference cannot be sent: Seed Audio takes PNG, JPEG or WEBP images within the size limit.',
+    'audio_reference_audio': 'Voice references must be WAV or MP3 and 2 to 30 seconds long.',
+    'audio_reference_count': 'Seed Audio takes at most one image, one video, or six voice references up to 180 seconds in total.',
+    'audio_reference_mix': 'Seed Audio cannot combine these inputs: send one image, one video with optional voice clips, or voice clips alone.',
+    'audio_reference_video': 'A video reference must be MP4 or MOV, 4 seconds to 6 minutes.',
+    'audio_dubbing_video': 'A dubbing source must be an MP4 clip of 4 seconds to 6 minutes.',
+    'audio_dubbing_source': 'Dubbing needs a source video to re-voice.',
+    'audio_separation_video': 'Track separation takes one audio input and no video.',
+    'audio_subtitle_scope': 'A subtitle file is used only when dubbing a referenced video.',
+    'audio_subtitle_asset': 'The subtitle must be an SRT file within the size limit.',
+    'audio_subtitle_encoding': 'The subtitle file must use UTF-8 encoding.',
+    'audio_subtitle_format': 'The subtitle must be valid SRT: each cue needs a start --> end timing line.',
+    'audio_subtitle_order': 'Subtitle cue start times must increase in file order.',
+    'audio_subtitle_range': 'The subtitle timeline must fall within the referenced video duration.',
+    'audio_subtitle_transport': 'A subtitle file needs a fetchable address: configure object storage before dubbing with subtitles.',
+    'seed_audio_storage': 'This task needs media the provider can fetch. Configure the model account object storage first.',
+    'seed_audio_storage_rejected': 'Object storage rejected the upload. Check the bucket, region and access keys.',
+    'seed_audio_storage_timeout': 'The object storage upload timed out. Check the network and try again.',
+    'seed_audio_storage_unreachable': 'Object storage could not be reached. Check the endpoint, network and proxy settings.',
+    'audio_voice_scope': 'Voice selection applies to speech or voice-reference generation only. Dubbing keeps the source voice and separation has no voice.',
+    'audio_output_video_scope': 'A playable re-voiced video needs a referenced video with speech or voice-reference generation.',
     'bigmodel_video_model': 'The BigModel video protocol supports CogVideoX-3 only.',
     'bigmodel_video_output': 'Choose a supported CogVideoX-3 pixel size and a 5- or 10-second duration. The size determines the aspect ratio.',
     'bigmodel_video_image': 'CogVideoX-3 frame images must be valid PNG or JPEG files, up to 5 MB each.',
@@ -79,6 +112,13 @@ ENGLISH_BY_CODE = {
     'capability_connection_changed': 'The model connection changed during the capability check. Submit again.',
     'tool_concept_translation': 'Use a short English subject description, or add a chat model in Models to translate it automatically.',
     'tool_no_video_match': 'The requested subject was not found in the video. Try a different description.',
+    'tool_structure_reference_duration': 'Structure reference needs a clip no longer than 30 seconds. Trim the video first.',
+    'tool_structure_reference_frames': 'Structure reference processes at most 2048 frames at a time. Trim the video or lower its frame rate first.',
+    'tool_structure_reference_misaligned': 'Tracking or depth returned a different number of frames than the video, so the frames cannot be aligned. Try again.',
+    'tool_blockout_duration': 'Video blockout needs a clip no longer than 30 seconds. Trim the video first.',
+    'tool_blockout_frames': 'Video blockout processes at most 2048 frames at a time. Trim the video or lower its frame rate first.',
+    'tool_blockout_people': 'Video blockout handles at most 8,192 person-frames (each person on each frame counts once) at a time. Trim the video or use a shot with fewer people.',
+    'tool_blockout_misaligned': 'Tracking and the video differ in frame count or picture size, so they cannot be aligned frame by frame. Re-export the video as a constant-frame-rate H.264 MP4 and process that.',
     'voice_upload_type': 'Upload the voice recording using multipart/form-data.',
     'voice_upload_form': 'Check the recording, form fields and text lengths, then try the upload again.',
     'voice_model_unsupported': 'This checkpoint does not accept uploaded voices. Choose a Base model for voice cloning or a compatible built-in voice.',
@@ -137,15 +177,50 @@ ENGLISH_BY_CODE = {
     "antigravity_failed": "Antigravity did not finish this turn. Check its sign-in, the selected model, or the native trace.",
     "antigravity_denied": "Antigravity requested a tool outside OpenDirector's allowed scope. It was denied and this turn has no reply.",
     "antigravity_empty": "Antigravity returned no reply for this turn. Check the native trace.",
+    "pi_context_limit": "Pi reached the context or output token limit without generating a reply. Start a new conversation or switch to a model with a larger context window.",
     "agent_dependency_unavailable": "Bundled Agent is unavailable. Reinstall with pip install --force-reinstall opendirector; for a source checkout, use pip install -e .",
+    "motion_model_missing": "No chat/agent model is configured. Add an Agent model in Model Settings first.",
+    "motion_media_missing": "One or more connected media assets referenced by this composition are missing or unreadable. Reconnect the media node and try again.",
+    "motion_chrome_not_found": "Chrome or Chromium is required for Web Motion MP4 export. Install Google Chrome or set OPENDIRECTOR_CHROME_BIN.",
+    "motion_ffmpeg_not_found": "FFmpeg is required for Web Motion MP4 export. Install ffmpeg and ensure it is on PATH.",
+    "motion_render_not_found": "Render job not found.",
+    "motion_render_not_ready": "Render job is not finished yet.",
+    "motion_render_missing": "Rendered video file is missing.",
+    "motion_render_failed": "Web Motion MP4 render failed.",
+    "motion_render_cancelled": "Web Motion MP4 render was cancelled.",
+    "motion_render_project_mismatch": "Render job does not belong to the target project.",
+    "motion_inspect_failed": "Frame inspection failed. Please try again.",
+    "motion_inspect_cancelled": "Frame inspection was cancelled.",
+    "motion_inspect_timeout": "Frame inspection timed out. Please try again.",
+    "motion_chat_failed": "Motion Director chat failed. Please try again.",
+    "motion_api_unavailable": "Motion commands require a running API. Start the API and check OPENDIRECTOR_API_URL.",
+    "motion_provider_input": "The model service rejected the input or parameters. Check your request and model capabilities.",
+    "motion_provider_reference": "The model service rejected the reference media. Replace the reference asset and try again.",
+    "motion_provider_authentication": "Model service authentication failed. Check the API key in Model Settings.",
+    "motion_provider_permission": "The model service denied access. Check your API key, model permissions, and safety policy.",
+    "motion_provider_quota": "Model account balance or quota is insufficient. Check your account quota and try again.",
+    "motion_provider_rate_limit": "The model service is busy or rate-limited. Wait a moment and try again.",
+    "motion_provider_temporary": "The model service is temporarily unavailable. Please try again later.",
+    "motion_provider_protocol": "The model service returned an invalid response. Check the model configuration and try again.",
+    "motion_provider_error": "The model service could not complete the request. Please try again.",
+    "motion_empty_message": "Enter a motion instruction before sending.",
+    "motion_output_length_limit": "The generated motion code exceeded the model's single-turn output limit and was truncated. Try lowering Thinking effort (or turning it off), or break the request into smaller steps.",
+    "motion_thinking_length_limit": "Model reasoning exhausted the single-turn output limit before producing motion code. Lower Thinking effort to Off or Low and try again.",
+    "chat_thinking_length_limit": "The model's reasoning exhausted the maximum output token limit before producing a reply. Increase the max output tokens or lower the thinking effort and try again.",
+    "chat_output_length_limit": "The model response reached the maximum output token limit and was truncated. Increase the max output tokens and try again.",
+    "chat_content_filtered": "The model response was blocked by the provider's content safety rules. Adjust the prompt and try again.",
+    "chat_incomplete_response": "The model response did not finish normally (it may have hit a length limit or content filter). Any generated content has been preserved.",
     "invalid_input": "The request is invalid. Check the required fields and their formats.",
     "invalid_project": "The project or asset identifier is invalid.",
+    "command_conflict": "This operation ID was already used with different input. Use a new operation ID for changed input, or inspect the original receipt.",
+    "missing_receipt": "No committed receipt was found for this command or operation ID.",
     "missing_object": "The requested item no longer exists.",
     "not_found": "The requested item no longer exists.",
     "revision_conflict": "This item changed since it was loaded. Reload it and try again.",
     "preview_expired": "The preview expired. Generate it again.",
     "reference_invalid": "A reference is no longer valid. Select it again and retry.",
     "role_restricted": "This item does not allow that operation.",
+    "result_not_adoptable": "A side artifact such as an audio track or subtitle cannot replace the adopted result. Generate again or adopt the primary output.",
     "canvas_run_layout_extent": "Canvas positions or dimensions are too large to arrange. Resize the affected items.",
     "canvas_run_layout_group": "Run layout is only available for top-level groups.",
     "canvas_run_layout_conflict": "Locked Run areas overlap. Unlock one of the groups and try again.",
@@ -191,6 +266,32 @@ def wants_english(request: Request) -> bool:
     return wants_english_language(request.headers.get("accept-language"))
 
 
+MODEL_LIST_HINTS = {
+    401: "the key is invalid, expired, or not allowed for this address",
+    403: "this key may not access the address, or the endpoint is closed for the account",
+    404: "the address has no /models endpoint; check the Base URL, which usually ends with /v1",
+    405: "the address does not accept GET /models; check the Base URL",
+    429: "the service is rate limiting or out of quota",
+}
+
+
+def model_list_message(chinese: str) -> str | None:
+    upstream_status = re.search(r'HTTP ([0-9]{3})', chinese)
+    if not upstream_status:
+        return None
+    status = int(upstream_status[1])
+    queried = re.search(r'GET (\S+?)[）)]', chinese)
+    where = f", GET {queried[1]}" if queried else ""
+    if status >= 500:
+        hint = "the service is temporarily unavailable"
+    else:
+        hint = MODEL_LIST_HINTS.get(status, "the service returned an unexpected status")
+    return (
+        f"Could not load the model list (HTTP {status}{where}): {hint}. "
+        "Nothing was changed."
+    )
+
+
 def localized_error_for_language(
     language: str | None,
     *,
@@ -199,7 +300,8 @@ def localized_error_for_language(
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
 ) -> str:
-    specific = timeline_error_message(code, language) or url_import_message(code, language, chinese)
+    specific = (timeline_error_message(code, language) or url_import_message(code, language, chinese)
+                or contract_message(code, language, chinese))
     if specific is not None:
         return specific
     if not wants_english_language(language):
@@ -207,13 +309,17 @@ def localized_error_for_language(
     if code == 'tool_model_missing':
         return missing_tool_model_message(required_capability, english=True)
     if code == 'model_list_http_error':
-        upstream_status = re.search(r'HTTP ([0-9]{3})', chinese)
-        if upstream_status:
-            return f'Could not load the model list (HTTP {upstream_status[1]}).'
+        translated = model_list_message(chinese)
+        if translated:
+            return translated
     if code.startswith(('capability_', 'image_input_', 'tool_source_')):
         translated = english_capability_message(chinese)
         if translated:
             return translated
+    if code == 'command_conflict' and chinese == '该工程标识已经使用。':
+        return 'This project ID is already in use.'
+    if code == 'invalid_input' and chinese == '对象标识已存在。':
+        return 'This object ID is already in use.'
     if code == 'invalid_input' and chinese == '聊天引用超过数量上限，请移除部分引用。':
         return 'The chat reference limit was exceeded. Remove some references and retry.'
     if code == 'invalid_input' and chinese == '视频裁切需要视频来源节点。':
@@ -222,6 +328,8 @@ def localized_error_for_language(
         return 'The trim ends after the source video. Choose an end time within the source duration.'
     if status == 409 and chinese == '此视频裁切正在进行，请等待结果。':
         return 'This trim is already running. Wait for its result.'
+    if status == 409 and chinese == '此动效发布正在进行，请等待结果。':
+        return 'This motion publication is already running. Wait for its result.'
     if code == 'reference_invalid':
         chat = re.fullmatch(r'聊天引用 ([0-9a-f-]+) 的来源或素材版本已失效，请重新选择此引用。', chinese)
         if chat:
@@ -234,6 +342,9 @@ def localized_error_for_language(
     if generic and status in {413, 502, 504}:
         return ENGLISH_BY_STATUS[status]
     specific = None if code == "operation_rejected" else ENGLISH_BY_CODE.get(code)
+    if code.startswith('agent_cli_'):
+        detail = chinese.split('CLI 输出：', 1)[-1].strip() if 'CLI 输出：' in chinese else ''
+        return specific + (' CLI output: ' + detail if detail else '')
     if code == 'voice_provider_error':
         from opendirector.domain.voices import VOICE_MESSAGES
         detail = chinese.removeprefix(VOICE_MESSAGES[code]).strip()

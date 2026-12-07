@@ -41,6 +41,7 @@ const NODE_KINDS: CanvasNodeKind[] = [
   "stack",
   "tool",
   "external",
+  "motion",
 ];
 const failure = <T>(
   code: CanvasStorageError["code"],

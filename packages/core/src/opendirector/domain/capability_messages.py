@@ -11,7 +11,8 @@ _TOOL_OPERATIONS = {
     'video.first_frame': 'first-frame video generation', 'video.edit': 'video inpainting',
     'audio.speech': 'speech synthesis', 'audio.music': 'music generation', 'audio.score': 'music transcription',
     'image.segment': 'image segmentation', 'video.matting': 'video matting',
-    'video.motion_capture': 'depth motion capture', 'audio.separate': 'audio separation',
+    'video.motion_capture': 'depth motion capture', 'video.camera': 'camera and scene estimation',
+    'video.body_capture': '3D body reconstruction', 'audio.separate': 'audio separation',
 }
 
 

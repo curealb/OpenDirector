@@ -1,5 +1,6 @@
 /** Isolated fixture + Vite: selection geometry and real batch reference writes. */
 import assert from "node:assert/strict";
+import { collapseCanvasAssistant } from "./canvas_creation.mjs";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE ?? "playwright-core"
 );
@@ -94,6 +95,7 @@ try {
   await page.unroute(bootstrap);
   await page.goto(`${base}/ai-tool/ai-canvas/${f.id}`);
   await page.getByText("已保存到本机", { exact: true }).waitFor();
+  await collapseCanvasAssistant(page);
   const node = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
   const plus = page.getByRole("button", {
     name: "批量连接所选节点",

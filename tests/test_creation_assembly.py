@@ -6,12 +6,17 @@ from uuid import uuid4
 import wave
 
 from PIL import Image
+from pydantic import TypeAdapter
 import pytest
 
+from opendirector.agent.context import RunContext
+from opendirector.agent.gateway import ToolGateway
+from opendirector.agent.tools import AgentTools
 from opendirector.application.creation_assets import CreationAssets
 from opendirector.application.creation_canvas import DOWNSTREAM, asset_ref, resolved_inputs
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.model_configs import ModelConfigs
 from test_creation_canvas_service import project, media, send, ver
 
 
@@ -67,6 +72,65 @@ def editor(project, kind, asset, source, **changes):
         data = dict(fps=30, width=1920, height=1080, tracks=tracks)
     return dict(id=uuid4(), projectId=pid, kind=kind, data=data,
         inputConnections=[dict(id=uuid4(), sourceId=source.id, slotId=slot, asset=asset_ref(asset))], **changes)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('with_clip', [False, True], ids=['empty', 'image-clip'])
+async def test_agent_creates_visible_timeline_and_replays_after_reopen(project, tmp_path, with_clip):
+    store, pid, session = project
+    document = dict(id=uuid4(), projectId=pid, kind='timeline', data=dict(fps=30, width=1920, height=1080,
+        tracks=[dict(id='visual', kind='visual', title='Visual', clips=[])]))
+    if with_clip:
+        source, asset = upload_source(project, tmp_path, 'image')
+        document = editor(project, 'timeline', asset, source)
+    item_id = uuid4()
+    request = dict(type='timeline.create', payload=dict(document=document, itemId=item_id,
+        title='Editable timeline', position=dict(x=180, y=240)))
+    arguments = TypeAdapter(dict).dump_python(request, mode='json')
+    run = RunContext(runtime='codex', project_id=pid, turn_id=uuid4(), session=session, directory=tmp_path,
+        config=None, messages=[], selected_skills=[])
+    gateway = ToolGateway(AgentTools(store, None, ModelConfigs(tmp_path)), run)
+    try:
+        help_result = await gateway.call('help', 'command_schema', {'type': 'timeline.create'})
+        assert help_result.error is None, help_result.value
+        result = await gateway.call('create-timeline', 'execute_command', arguments)
+        assert result.error is None, result.value
+        assert result.value['status'] == 'applied'
+        assert {(obj['objectType'], obj['id']) for obj in result.value['changed']} == {
+            ('editor_document', str(document['id'])), ('canvas_item', str(item_id)),
+        }
+    finally:
+        await gateway.close()
+
+    reopened = CreationProjects(LocalProjects(store.local.repository))
+    before_retry = reopened.snapshot(pid)
+    saved, = before_retry.editorDocuments
+    item, = (item for item in before_retry.canvasItems if item.kind == 'timeline')
+    assert (item.id, item.title, item.position.x, item.position.y) == (item_id, 'Editable timeline', 180, 240)
+    assert item.visible and item.binding.objectRef.id == saved.id == document['id']
+    assert len(saved.data.tracks[0].clips) == int(with_clip)
+    if with_clip:
+        assert saved.data.tracks[0].clips[0].resource.asset.assetId == asset.id
+        assert saved.inputConnections[0].sourceId == source.id
+    assert not before_retry.jobs
+    gateway = ToolGateway(AgentTools(reopened, None, ModelConfigs(tmp_path)), run)
+    try:
+        replay = await gateway.call('create-timeline', 'execute_command', arguments)
+        assert replay.value == result.value
+    finally:
+        await gateway.close()
+    assert reopened.snapshot(pid) == before_retry
+
+
+def test_timeline_create_rolls_back_when_the_canvas_identity_is_already_used(project, tmp_path):
+    store, pid, session = project
+    source, asset = upload_source(project, tmp_path, 'image')
+    document = editor(project, 'timeline', asset, source)
+    before = store.snapshot(pid)
+    receipt = send(store, pid, 'timeline.create', session=session, document=document, itemId=source.id)
+    assert receipt.status == 'rejected'
+    assert not receipt.changed and not receipt.jobIds
+    assert CreationProjects(LocalProjects(store.local.repository)).snapshot(pid) == before
 
 
 @pytest.mark.parametrize(('source_kind', 'target_kind'), [

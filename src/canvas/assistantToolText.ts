@@ -23,6 +23,12 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "批量命令包含未开放的 Agent 操作。": "assistant.reply.toolForbidden",
 };
 
+const BY_CODE: Record<string, MessageKey> = {
+  capability_paused: "errors.capability.paused",
+  command_conflict: "assistant.reply.toolIdConflict",
+  missing_receipt: "assistant.reply.missingReceipt",
+};
+
 /** Keep English tool errors and codes; replace Chinese detail in English UI. */
 export function assistantToolText(
   text: string,
@@ -33,6 +39,6 @@ export function assistantToolText(
   const capability = capabilityErrorText(text, t);
   if (capability) return capability;
   // Codes describe the category; known detail above always takes priority.
-  if (code === "capability_paused") return t("errors.capability.paused");
+  if (code && BY_CODE[code]) return t(BY_CODE[code]);
   return t(BY_MESSAGE[text] ?? "assistant.reply.toolError");
 }

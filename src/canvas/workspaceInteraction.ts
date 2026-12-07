@@ -172,10 +172,8 @@ export type CanvasKeyAction =
   | { type: "edit-text" }
   | { type: "history"; forward: boolean }
   | { type: "select-all" }
-  | { type: "copy" }
-  | { type: "cut" }
   | { type: "reorder"; direction: "front" | "back" | "forward" | "backward" }
-  | { type: "paste"; duplicate: boolean }
+  | { type: "duplicate" }
   | { type: "group"; ungroup: boolean }
   | { type: "save" }
   | { type: "import" }
@@ -192,7 +190,6 @@ export function canvasKeyAction(input: {
   code: string;
   mod: boolean;
   shift: boolean;
-  hasClipboard: boolean;
   editText: boolean;
   hasSingle: boolean;
 }): CanvasKeyAction | null {
@@ -202,8 +199,6 @@ export function canvasKeyAction(input: {
   if (input.mod && key === "z") return { type: "history", forward: input.shift };
   if (input.mod && key === "y") return { type: "history", forward: true };
   if (input.mod && key === "a") return { type: "select-all" };
-  if (input.mod && key === "c") return { type: "copy" };
-  if (input.mod && key === "x") return { type: "cut" };
   if (
     input.mod &&
     (input.code === "BracketLeft" || input.code === "BracketRight")
@@ -219,9 +214,7 @@ export function canvasKeyAction(input: {
             ? "front"
             : "forward",
     };
-  if (input.mod && key === "v" && input.hasClipboard)
-    return { type: "paste", duplicate: false };
-  if (input.mod && key === "d") return { type: "paste", duplicate: true };
+  if (input.mod && key === "d") return { type: "duplicate" };
   if (input.mod && key === "g") return { type: "group", ungroup: input.shift };
   if (input.mod && key === "s") return { type: "save" };
   if (input.mod && key === "o") return { type: "import" };

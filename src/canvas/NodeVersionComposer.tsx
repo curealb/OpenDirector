@@ -132,6 +132,26 @@ function HistoricalOptions({
         .map(([key, value]) => `${key}: ${value}`)
         .join(" · ");
   }
+  if (spec.kind === "video") {
+    return (
+      <dl className="cw-video-version-options">
+        <div>
+          <dt>{t("canvasNodes.versionComposer.videoModel")}</dt>
+          <dd>{frozen.model.modelId}
+            {available === false && t("canvasNodes.versionComposer.modelUnavailable")}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("canvasNodes.versionComposer.videoParameters")}</dt>
+          <dd>{summary}</dd>
+        </div>
+        <div>
+          <dt>{t("canvasNodes.versionComposer.videoMode")}</dt>
+          <dd>{mode}</dd>
+        </div>
+      </dl>
+    );
+  }
   return (
     <div className="cw-composer-footer cw-version-options">
       <div className="cw-composer-options">

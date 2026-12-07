@@ -22,8 +22,6 @@ import { validateNodeActionSource, type ResultSource } from "../linkedResults";
 import { newNodeGenerationSettings } from "../modelResolution.ts";
 import { preferredMediaModel } from "../agentPreferences.ts";
 import { type CanvasDocument, type CanvasNode, type CanvasNodeData, type CanvasNodeKind, type Point } from "../model";
-import { type CanvasFragment } from "../operations";
-import { type ClipboardMedia } from "../clipboardMedia.ts";
 
 import { CanvasPointerGesture } from "../pointerGesture";
 import { type SubjectMediaSlot } from "../subjectMedia.ts";
@@ -87,6 +85,7 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
   );
   const versionCounts = useNodeVersionCounts(doc.id, ready && !store.switching);
   const switchPending = useRef(false);
+  const projectInstallVersion = useRef(0);
   const revealCreatedNodes = useRef<(nodes: CanvasNode[], allNodes: CanvasNode[]) => void>(() => {});
   const viewportMoving = useRef(false);
   const selectedRef = useRef(selected);
@@ -213,10 +212,6 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
       ),
     [activeGenerations, doc.id, doc.nodes, jobs],
   );
-  const clipboard = useRef<CanvasFragment | null>(null);
-  const clipboardMedia = useRef<ClipboardMedia | null>(null);
-  const pasting = useRef(false);
-  const pasteCount = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadTarget = useRef<string | null>(null);
   const uploadSource = useRef<{
@@ -335,6 +330,7 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
   runtime.liveCanvas = liveCanvas;
   runtime.versionCounts = versionCounts;
   runtime.switchPending = switchPending;
+  runtime.projectInstallVersion = projectInstallVersion;
   runtime.revealCreatedNodes = revealCreatedNodes;
   runtime.viewportMoving = viewportMoving;
   runtime.selectedRef = selectedRef;
@@ -370,10 +366,6 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
   runtime.theme = theme;
   runtime.serviceRuns = serviceRuns;
   runtime.generationByNode = generationByNode;
-  runtime.clipboard = clipboard;
-  runtime.clipboardMedia = clipboardMedia;
-  runtime.pasting = pasting;
-  runtime.pasteCount = pasteCount;
   runtime.fileInput = fileInput;
   runtime.uploadTarget = uploadTarget;
   runtime.uploadSource = uploadSource;

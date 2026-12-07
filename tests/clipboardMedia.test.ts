@@ -132,6 +132,16 @@ test("copied media survives the source project revoking its object URLs", async 
   assert.equal(clip.data.src, urls[1]);
 });
 
+test("restoring previews in a second tab of the same project keeps generation intent and references", async () => {
+  const { fragment, generated } = fixture();
+  const media = captureClipboardMedia("project-a", fragment);
+  const restored = await transferClipboardMedia(fragment, media, "project-a", registrar().register);
+  assert.equal(restored.nodes[0]?.data.src, "blob:target/1");
+  assert.equal(restored.nodes[0]?.data.mediaRole, "generation");
+  assert.equal(restored.nodes[0]?.data.prompt, generated.data.prompt);
+  assert.deepEqual(restored.edges, fragment.edges);
+});
+
 test("a generated image pastes into another project as material without its task", async () => {
   const { fragment } = fixture();
   const media = captureClipboardMedia("project-a", fragment);
@@ -250,4 +260,39 @@ test("saved source assets are offered for a server-side copy", async () => {
   ]);
   assert.equal(pasted.nodes[1]!.data.backendAssetId, "copy-of-镜头");
   assert.equal(pasted.nodes[2]!.data.subject!.main!.assetId, "copy-of-正脸");
+});
+
+test("saved media can paste without copying bytes through the browser", async () => {
+  const video = createNode("video", undefined, {
+    src: "opendirector-asset://source/video",
+    backendAssetId: "video",
+  });
+  const image = createNode("image", undefined, {
+    src: "opendirector-asset://source/image",
+    backendAssetId: "image",
+  });
+  const fragment = { nodes: [video, image], edges: [] };
+  const reads: string[] = [];
+  const media = captureClipboardMedia("source", fragment, {
+    read: async (src) => {
+      reads.push(src);
+      throw Error("Browser could not read the fallback bytes");
+    },
+    resolve: (_src, assetId) => assetId
+      ? { assetId, fingerprint: `sha256:${assetId}`, cacheBytes: assetId === "image" }
+      : undefined,
+  });
+  const copies: string[] = [];
+  const registerSaved = async ({ assetId }: MediaSource) => {
+    copies.push(assetId);
+    return { assetId: `copy-of-${assetId}`, src: `opendirector-asset://target/copy-of-${assetId}` };
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const pasted = await transferClipboardMedia(fragment, media, "target", async () => {
+      assert.fail("Server-side copy needs the saved handle only");
+    }, registerSaved);
+    assert.deepEqual(pasted.nodes.map(({ data }) => data.backendAssetId), ["copy-of-video", "copy-of-image"]);
+  }
+  assert.deepEqual(reads, [image.data.src]);
+  assert.deepEqual(copies.sort(), ["image", "video"]);
 });

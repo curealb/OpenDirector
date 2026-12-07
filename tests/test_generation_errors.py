@@ -10,6 +10,7 @@ import pytest
 from opendirector.application.creation_generation import CreationGeneration
 from generation_helpers import new_project, prepared, tasks
 from opendirector.domain.generation import GenerationError
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.chat_completions import ChatCompletions
@@ -208,6 +209,31 @@ def test_local_processing_failure_is_distinct_from_provider_failure(project, mon
         assert receipt['status'] == 'failed' and receipt['errorDetails']['category'] == 'local'
         assert receipt['errorDetails']['stage'] == 'save' and provider.calls == 1
         assert SECRET not in json.dumps(receipt) and 'secret-signature' not in json.dumps(receipt)
+        await generation.close()
+    asyncio.run(run())
+
+
+def test_a_local_input_refusal_is_reported_as_input_not_a_provider_failure(project):
+    store, value, session = project
+    configs = ModelConfigs(store.local.repository)
+    config = configs.save('image', 'https://ark.test', 'image', SECRET)
+    message = '字幕时间轴超出视频时长，请改用与该视频对应的 SRT。'
+    class Provider:
+        calls = 0
+        def validate(self, kind, config): pass
+        async def generate(self, config, task, submitted):
+            self.calls += 1
+            raise ProjectError(message, 422, code='audio_subtitle_range')
+    provider = Provider()
+    async def run():
+        generation = CreationGeneration(store, configs, provider)
+        generation._launch(*prepared(generation, (store, value['id'], session), config))
+        await asyncio.gather(*(job.future for job in generation.jobs.values()))
+        receipt = tasks(generation, value['id'])[0]
+        details = receipt['errorDetails']
+        assert receipt['status'] == 'failed' and provider.calls == 1
+        assert details['category'] == 'input' and details['stage'] == 'submit'
+        assert details['message'] == message and '调整' in details['suggestion']
         await generation.close()
     asyncio.run(run())
 

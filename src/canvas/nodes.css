@@ -96,6 +96,10 @@
      overrides this so a new node does not read as a hole in the canvas. */
   background: var(--cw-media-well, #202124);
 }
+.cw-node.cw-node-image:has(> .cw-node-media > .cw-image-preview),
+.cw-node-image > .cw-node-media {
+  background: transparent;
+}
 .cw-image-preview,
 .cw-video-preview {
   display: block;

@@ -10,6 +10,7 @@ from opendirector.domain.generation import GenerationError, GenerationFailure
 from opendirector.ports.gateway import gateway
 from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 from opendirector.integrations.generation_errors import transport_failure
+from opendirector.integrations.providers import GeneratedArtifact
 
 def _self_hosted_video(task):
     profile = (task.get('referenceInputs') or {}).get('profile', '')
@@ -17,6 +18,8 @@ def _self_hosted_video(task):
 
 
 def _execution_timeout(task):
+    if task['kind'] == 'audio' and (task.get('referenceInputs') or {}).get('profile') == 'seed-audio':
+        return 3600
     return 4 * 3600 if _self_hosted_video(task) else 1800
 
 
@@ -99,6 +102,29 @@ class GenerationRuntime(ABC):
         return 'review'
 
 
+    async def _produce(self, config, task, submitted, result_ready, cache):
+        if hasattr(self.provider, 'generate_all'):
+            return tuple(await self.provider.generate_all(config, task, submitted,
+                result_ready=result_ready, recovery_cache=cache))
+        if task.get('protocol') == 'higgsfield_open':
+            suffix, data = await self.provider.generate(config, task, submitted,
+                result_ready=result_ready, recovery_cache=cache)
+        elif hasattr(self.provider, 'resume_result'):
+            suffix, data = await self.provider.generate(config, task, submitted, result_ready=result_ready)
+        else:
+            suffix, data = await self.provider.generate(config, task, submitted)
+        return (GeneratedArtifact(suffix, data),)
+
+    async def _resume_artifacts(self, config, task, cache, primary):
+        if not hasattr(self.provider, 'resume_artifacts'):
+            return ()
+        if await asyncio.to_thread(cache.artifacts):
+            return ()
+        records = await asyncio.to_thread(cache.artifact_locators)
+        if not records:
+            return ()
+        return await self.provider.resume_artifacts(config, task, records, primary=primary)
+
     async def _run(self, task, pinned, config, mode='submit'):
         stage = 'save'
         cache = gateway().results(pinned, task['id'])
@@ -155,6 +181,7 @@ class GenerationRuntime(ABC):
                 await save()
                 asset = await asyncio.to_thread(self._result_asset, task, pinned)
                 cached = await asyncio.to_thread(cache.data) if asset is None else None
+                extras = ()
                 if asset is None and cached is None:
                     if mode == 'local':
                         raise ProjectError('本地结果缺失，请保留任务并核对；不会重新生成。', 409)
@@ -162,19 +189,17 @@ class GenerationRuntime(ABC):
                         stage = 'download'
                         metadata = cache.metadata()
                         suffix, data = await self.provider.resume_result(config, metadata['suffix'], metadata['url'])
+                        extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
                     else:
                         stage = 'poll' if task.get('externalTaskId') else 'submit'
                         task['phase'] = stage
                         await save()  # Mark submission before entering any provider call.
-                        if task.get('protocol') == 'higgsfield_open':
-                            suffix, data = await self.provider.generate(config, task, submitted,
-                                result_ready=result_ready, recovery_cache=cache)
-                        elif hasattr(self.provider, 'resume_result'):
-                            suffix, data = await self.provider.generate(config, task, submitted, result_ready=result_ready)
-                        else:
-                            suffix, data = await self.provider.generate(config, task, submitted)
+                        produced = await self._produce(config, task, submitted, result_ready, cache)
+                        suffix, data = produced[0].suffix, produced[0].data
+                        extras = produced[1:]
                 elif cached:
                     suffix, data = cached
+                    extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
                 # Preserve complete bytes before catalog/link writes. Cancellation
                 # waits for local commit; recovery reconciles partial commits.
                 with anyio.CancelScope(shield=True):
@@ -182,9 +207,14 @@ class GenerationRuntime(ABC):
                         raise asyncio.CancelledError()
                     self.committing.add(task["id"])
                     stage = 'save'
-                    if asset is None and cached is None:
+                    if asset is None and (cached is None or extras):
                         task['phase'] = 'save'
-                        await asyncio.to_thread(cache.save, suffix, data)
+                        if extras:
+                            await asyncio.to_thread(cache.save_artifacts, [
+                                {'role': item.role, 'variant': item.variant, 'track': item.track,
+                                 'suffix': item.suffix, 'data': item.data} for item in extras])
+                        if cached is None:
+                            await asyncio.to_thread(cache.save, suffix, data)
                         await save()
                     try:
                         asset = await asyncio.to_thread(self._commit_output, task, pinned, suffix if asset is None else None, data if asset is None else None)
@@ -229,8 +259,13 @@ class GenerationRuntime(ABC):
                 if task.get('externalTaskId'):
                     details = details.model_copy(update={'message': task['error']})
             else:
-                details = GenerationFailure(category='local' if stage in {'save', 'adopt'} else 'provider', stage=stage,
-                    message=task['error'], suggestion='请检查本地项目、磁盘和采用状态，保留已有结果。' if stage in {'save', 'adopt'} else '请核对原任务和模型服务后再处理。')
+                refused_input = stage not in {'save', 'adopt'} and getattr(failure, 'status', None) == 422
+                details = GenerationFailure(
+                    category='local' if stage in {'save', 'adopt'} else 'input' if refused_input else 'provider',
+                    stage=stage, message=task['error'],
+                    suggestion='请检查本地项目、磁盘和采用状态，保留已有结果。' if stage in {'save', 'adopt'}
+                    else '请调整提示词、参数或参考素材后重新提交。' if refused_input
+                    else '请核对原任务和模型服务后再处理。')
             task['errorDetails'] = details.model_dump(mode='json')
         except Exception:
             # Do not leak provider responses, signed download URLs or credentials.

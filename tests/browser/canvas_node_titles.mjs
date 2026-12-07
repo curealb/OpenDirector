@@ -1,5 +1,5 @@
 /** Isolated API/Vite: hidden sources reserve default node numbers. */
-import { addCanvasNode } from "./canvas_creation.mjs";
+import { addCanvasNode, canvasNodeButton } from "./canvas_creation.mjs";
 import assert from "node:assert/strict";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE ?? "playwright-core"
@@ -92,8 +92,7 @@ try {
   await addCanvasNode(page, "图片");
   await savedTitle("图片 5");
   // Two requests in one browser callback must use sequential applied state.
-  await page.getByRole("button", { name: "添加节点", exact: true }).click();
-  await page.getByRole("menuitem", { name: "图片", exact: true }).evaluate((button) => {
+  await canvasNodeButton(page, "图片").evaluate((button) => {
     button.click();
     button.click();
   });

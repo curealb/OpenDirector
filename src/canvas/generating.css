@@ -125,7 +125,8 @@
 .cw-node-generating > .cw-node-placeholder {
   visibility: hidden;
 }
-.cw-node-result-arrival > .cw-node-media {
+.cw-node-result-arrival > .cw-node-media,
+.cw-node-result-arrival > .cw-domain-card-motion {
   animation: cw-generation-reveal 800ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
 }
 @keyframes cw-generation-drift {
@@ -177,6 +178,7 @@
   .cw-generating-sheen,
   .cw-generating-indicator,
   .cw-node-result-arrival > .cw-node-media,
+  .cw-node-result-arrival > .cw-domain-card-motion,
   .cw-composer .cw-running-dot {
     animation: none;
   }

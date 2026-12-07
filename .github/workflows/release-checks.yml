@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       run-heavy: ${{ steps.scope.outputs.run-heavy }}
+      run-desktop: ${{ steps.scope.outputs.run-desktop }}
       scope-reason: ${{ steps.scope.outputs.scope-reason }}
       changed-files: ${{ steps.scope.outputs.changed-files }}
     steps:
@@ -59,9 +60,85 @@ jobs:
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PUSH_BASE_SHA: ${{ github.event.before }}
         run: python scripts/ci/select_checks.py
 
+  desktop:
+    needs: static
+    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-desktop != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    uses: ./.github/workflows/desktop-installers.yml
+
   python:
+    needs: static
+    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, agent-cli, media]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install media and runtime tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg bubblewrap ripgrep
+          rg --version
+          ffmpeg -version
+          ffprobe -version
+          ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+      - id: install
+        name: Install locked dependencies
+        run: |
+          git rev-parse HEAD
+          node --version
+          npm --version
+          python --version
+          python -m pip install -v -r requirements.txt
+          npm exec --no -- opencode --version
+          python -m pip check
+      - name: Check layer imports
+        if: always() && steps.install.outcome == 'success' && matrix.shard == 'core'
+        run: lint-imports
+      # Runs before the Python suite: a failing or hanging test run must not hide
+      # whether the checked-in contracts still match the models.
+      - name: Check generated contracts
+        if: always() && steps.install.outcome == 'success' && matrix.shard == 'core'
+        run: python scripts/generate_contracts.py --check
+      - name: Collect full Python inventory / 收集完整 Python 清单
+        if: always() && steps.install.outcome == 'success' && matrix.shard == 'core' && inputs.python-mark-expression == ''
+        run: python -m pytest tests --collect-only -q -m cpu --ci-profile=test-results/inventory.json
+      - name: Python tests (${{ matrix.shard }})
+        if: always() && steps.install.outcome == 'success'
+        env:
+          PYTEST_MARK_EXPRESSION: ${{ inputs.python-mark-expression }}
+          PYTHON_SHARD: ${{ matrix.shard }}
+        run: |
+          shard_list="$(python scripts/ci/check_test_layers.py --list-shard "$PYTHON_SHARD")"
+          files=()
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then files+=("$path"); fi
+          done <<< "$shard_list"
+          python -m pytest "${files[@]}" -q -ra -m "cpu${PYTEST_MARK_EXPRESSION:+ and ($PYTEST_MARK_EXPRESSION)}" --durations=50 --junitxml="test-results/python-${PYTHON_SHARD}.xml" --ci-profile="test-results/python-${PYTHON_SHARD}.json"
+      - name: Upload Python timing evidence / 上传 Python 耗时证据
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-test-evidence-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: warn
+
+  python-native:
     needs: static
     if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     runs-on: ubuntu-22.04
@@ -95,14 +172,6 @@ jobs:
           python -m pip install -v -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
-      - name: Check layer imports
-        if: always() && steps.install.outcome == 'success'
-        run: lint-imports
-      # Runs before the Python suite: a failing or hanging test run must not hide
-      # whether the checked-in contracts still match the models.
-      - name: Check generated contracts
-        if: always() && steps.install.outcome == 'success'
-        run: python scripts/generate_contracts.py --check
       - name: Bundled OpenCode model gateway regression
         if: always() && steps.install.outcome == 'success'
         timeout-minutes: 5
@@ -130,19 +199,11 @@ jobs:
           python -m pytest tests/test_agent_visual_gate.py::test_harness_native_visual_input -m cpu -q -ra
           --basetemp "$RUNNER_TEMP/harness-visual-pytest"
           --junitxml=test-results/harness-visual.xml --ci-profile=test-results/harness-visual.json
-      - name: Python tests
-        if: always() && steps.install.outcome == 'success'
-        env:
-          PYTEST_MARK_EXPRESSION: ${{ inputs.python-mark-expression }}
-        run: python -m pytest tests -q -ra -m "cpu${PYTEST_MARK_EXPRESSION:+ and ($PYTEST_MARK_EXPRESSION)}" --durations=50 --junitxml=test-results/python.xml --ci-profile=test-results/python.json
-      - name: Check full layer inventory / 核对完整分层清单
-        if: always() && steps.install.outcome == 'success' && inputs.python-mark-expression == ''
-        run: python scripts/ci/check_test_layers.py --profile test-results/python.json --require-executed
-      - name: Upload Python timing evidence / 上传 Python 耗时证据
+      - name: Upload native CLI timing evidence / 上传原生 CLI 耗时证据
         if: always() && steps.install.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: python-test-evidence-${{ github.run_attempt }}
+          name: python-native-evidence-${{ github.run_attempt }}
           path: test-results/
           retention-days: 14
           if-no-files-found: warn
@@ -324,7 +385,7 @@ jobs:
   # cancelled or unexpectedly skipped lanes, including static-gate failures.
   checks:
     if: always()
-    needs: [static, python, frontend, browser]
+    needs: [static, python, python-native, frontend, browser, desktop]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -334,3 +395,17 @@ jobs:
           CHECK_RESULTS: ${{ toJSON(needs) }}
           STATIC_ENABLED: ${{ toJSON(inputs.static-checks) }}
         run: python scripts/ci/summarize_checks.py
+      - name: Download Python shard evidence / 下载 Python 分片证据
+        if: needs.python.result == 'success' && inputs.python-mark-expression == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: python-test-evidence-*-${{ github.run_attempt }}
+          path: python-evidence
+          merge-multiple: true
+      - name: Check full layer inventory / 核对完整分层清单
+        if: needs.python.result == 'success' && inputs.python-mark-expression == ''
+        run: >-
+          python scripts/ci/check_test_layers.py
+          --profile python-evidence/inventory.json
+          --shard-profiles python-evidence/python-core.json python-evidence/python-agent-cli.json python-evidence/python-media.json
+          --require-executed

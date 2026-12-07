@@ -1,7 +1,9 @@
 import asyncio
 from contextlib import aclosing
 import json
+import logging
 from pathlib import Path
+import sys
 from uuid import uuid4
 
 import pytest
@@ -53,8 +55,11 @@ def message(role, stop='stop', text='', error=None):
               'errorMessage': error, 'content': [{'type': 'text', 'text': text}]}}
 def delta(text):
     return {'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'delta': text}}
-def end(stop='stop', error=None):
-    return {'type': 'agent_end', 'messages': [{'role': 'assistant', 'stopReason': stop, 'errorMessage': error}]}
+def end(stop='stop', error=None, content=None, will_retry=False):
+    msg = {'role': 'assistant', 'stopReason': stop, 'errorMessage': error}
+    if content is not None:
+        msg['content'] = content
+    return {'type': 'agent_end', 'messages': [msg], 'willRetry': will_retry}
 emit({'type': 'session', 'version': 3, 'id': 'pi-session-1', 'cwd': os.getcwd()})
 emit({'type': 'agent_start'})
 emit(message('start'))
@@ -63,6 +68,52 @@ if mode == 'error':
     emit(message('assistant', 'error', 'Partial', 'HTTP 429: quota exceeded'))
     emit(end('error', 'HTTP 429: quota exceeded'))
     emit({'type': 'agent_settled'})
+    raise SystemExit(0)
+if mode == 'error_no_settled':
+    emit(message('assistant', 'error', '', 'HTTP 503: upstream down'))
+    emit(end('error', 'HTTP 503: upstream down'))
+    raise SystemExit(0)
+if mode == 'overflow_compaction_failed':
+    emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'length', 'content': []}})
+    emit(end('length', None, content=[], will_retry=False))
+    emit({'type': 'compaction_start', 'reason': 'overflow'})
+    emit({'type': 'compaction_end', 'reason': 'overflow', 'aborted': False, 'willRetry': False,
+          'errorMessage': 'Context overflow recovery failed: Summarization failed: generation hit the token cap and the summary is incomplete'})
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
+if mode == 'overflow_compaction_recovered':
+    emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'length', 'content': []}})
+    emit(end('length', None, content=[], will_retry=False))
+    emit({'type': 'compaction_start', 'reason': 'overflow'})
+    emit({'type': 'compaction_end', 'reason': 'overflow', 'aborted': False, 'willRetry': True,
+          'result': {'summary': 'condensed', 'tokensBefore': 125000}})
+    emit({'type': 'agent_start'})
+    emit(message('start'))
+    emit(delta('Recovered after compaction.'))
+    emit(message('assistant', 'stop', 'Recovered after compaction.'))
+    emit(end('stop', None, content=[{'type': 'text', 'text': 'Recovered after compaction.'}]))
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
+if mode == 'threshold_compaction_failed':
+    emit(delta('Still working.'))
+    emit(message('assistant', 'stop', 'Still working.'))
+    emit({'type': 'compaction_start', 'reason': 'threshold'})
+    emit({'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'willRetry': False,
+          'errorMessage': 'Auto-compaction failed: Summarization failed: generation hit the token cap'})
+    emit(end('stop', None, content=[{'type': 'text', 'text': 'Still working.'}]))
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
+if mode == 'empty_length':
+    emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'length', 'content': []}})
+    emit(end('length', None, content=[], will_retry=False))
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
+if mode == 'truncated_with_text':
+    emit(delta('Partial answer'))
+    emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'length',
+          'content': [{'type': 'text', 'text': 'Partial answer'}]}})
+    emit(end('length', None, content=[{'type': 'text', 'text': 'Partial answer'}], will_retry=False))
+    emit({'type': 'agent_settled', 'aborted': False})
     raise SystemExit(0)
 emit(delta('Hel'))
 emit(delta('lo.'))
@@ -218,6 +269,44 @@ def test_only_a_settled_error_fails_the_turn(cli, tmp_path, monkeypatch, mode, t
     assert 'auto_retry_start' in trace if mode == 'retry' else 'quota exceeded' in trace
 
 
+@pytest.mark.parametrize(('mode', 'expected_text', 'expected_error', 'expected_code'), [
+    ('overflow_compaction_failed', None, 'Context overflow recovery failed', None),
+    ('overflow_compaction_recovered', 'Recovered after compaction.', None, None),
+    ('threshold_compaction_failed', 'Still working.', None, None),
+    ('empty_length', None, '上下文或长度上限', 'pi_context_limit'),
+    ('truncated_with_text', 'Partial answer', None, None),
+    ('error_no_settled', None, 'HTTP 503: upstream down', None),
+])
+def test_compaction_and_length_truncation_outcomes(
+    cli, tmp_path, monkeypatch, mode, expected_text, expected_error, expected_code,
+):
+    monkeypatch.setenv('PI_TEST', mode)
+    if expected_error:
+        with pytest.raises(ProjectError, match=expected_error) as exc:
+            collect(run(tmp_path))
+        assert exc.value.status == 502
+        if expected_code is not None:
+            assert exc.value.code == expected_code
+    else:
+        events = collect(run(tmp_path))
+        body = ''.join(event['text'] for event in events if event['type'] == 'delta')
+        assert body == expected_text
+    trace = next(tmp_path.rglob('*.pi.jsonl')).read_text()
+    if mode == 'overflow_compaction_failed':
+        assert 'compaction_end' in trace and 'agent_settled' in trace
+
+
+def test_pi_context_limit_error_is_localized_in_english():
+    from opendirector_api.localization import localized_error_for_language
+
+    english = localized_error_for_language(
+        'en-US', chinese='Pi 输出达到上下文或长度上限且未生成回复，请新建对话或切换更大上下文的模型。',
+        status=502, code='pi_context_limit',
+    )
+    assert 'context or output token limit' in english
+    assert '上下文' not in english
+
+
 def test_runtime_ids_and_api_models_admit_every_runtime():
     """A new runtime must reach the request models, not only the local registry.
 
@@ -236,3 +325,36 @@ def test_runtime_ids_and_api_models_admit_every_runtime():
     for name in RUNTIMES:
         assert Turn(id=uuid4(), text='hi', runtime=name).runtime == name
         assert Draft(runtime=name).runtime == name
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX env shebang test')
+def test_shebang_cli_requires_interpreter_on_path_and_logs_stderr(tmp_path, monkeypatch, caplog):
+    cli_dir = tmp_path / 'cli-bin'
+    interp_dir = tmp_path / 'interp-bin'
+    cli_dir.mkdir()
+    interp_dir.mkdir()
+    interp = interp_dir / 'od-test-pi-interp'
+    interp.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding='utf-8')
+    interp.chmod(0o755)
+    binary = cli_dir / 'pi'
+    binary.write_text('#!/usr/bin/env od-test-pi-interp\n' + FAKE, encoding='utf-8')
+    binary.chmod(0o755)
+    monkeypatch.setattr('opendirector.agent.native.executable', lambda _: str(binary))
+    monkeypatch.setattr('opendirector.agent.catalog.executable', lambda _: str(binary))
+    monkeypatch.setenv('PI_TABLE', TABLE)
+    monkeypatch.setenv('PI_READY_PROVIDER', 'acme')
+
+    minimal_path = '/usr/bin:/bin:/usr/sbin:/sbin'
+    monkeypatch.setenv('PATH', minimal_path)
+    with caplog.at_level(logging.WARNING, logger='opendirector.agent.pi'):
+        assert asyncio.run(runtime_readiness('pi')) == 'unknown'
+        with pytest.raises(ProjectError) as error:
+            asyncio.run(model_choices('pi'))
+        assert error.value.status == 503
+    assert any('127' in record.message and 'od-test-pi-interp' in record.message for record in caplog.records)
+
+    monkeypatch.setenv('PATH', f'{interp_dir}:{minimal_path}')
+    assert asyncio.run(runtime_readiness('pi')) == 'ready'
+    assert [row['id'] for row in asyncio.run(model_choices('pi'))] == [
+        'acme/think-fast', 'acme/plain', 'other/other-model',
+    ]

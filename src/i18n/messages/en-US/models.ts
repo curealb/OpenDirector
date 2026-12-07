@@ -76,11 +76,24 @@ export const models = {
   "models.service.showKey": "Show key",
   "models.service.hide": "Hide",
   "models.service.show": "Show",
+  "models.service.storage": "Object storage",
+  "models.service.storageNote":
+    "Video references, dubbing and translation upload the source to object storage your account can read; fill all four or leave all four empty. Speech-only generation needs none.",
+  "models.service.storageOptionalHint": "Optional · video references and dubbing only",
+  "models.service.storageConfiguredStatus": "Configured",
+  "models.service.storageConfiguredNote":
+    "Object storage is saved. Leave Access Key / Secret Key blank to keep the stored values; Bucket and Region can be changed on their own.",
+  "models.service.storageAccessKey": "Access Key",
+  "models.service.storageSecretKey": "Secret Key",
+  "models.service.storageBucket": "Bucket",
+  "models.service.storageRegion": "Region",
+  "models.service.storageIncomplete":
+    "Fill in the access key, secret key, bucket and region together, or leave all four empty.",
   "models.service.urlNote":
     "Enter the API base URL provided by your service.",
   "models.service.beijingWorkspaceUrl":
     "Use a Beijing API key. To use your workspace endpoint, enter https://<workspace-id>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1 with your workspace ID.",
-  "models.service.inputCapabilities": "Input capabilities",
+  "models.service.capabilities": "Service capabilities",
   "models.service.referenceOutput": "References and output",
   "models.service.textInput": "Text",
   "models.service.imageInput": "Image understanding",
@@ -104,7 +117,9 @@ export const models = {
   "models.service.segmentationNote":
     "Segmentation models are used for selections, layer separation, and matting; they do not generate images or videos.",
   "models.service.depthNote":
-    "Depth models are used for depth-based motion capture; they do not generate video.",
+    "Depth models are used for depth-based motion capture; they do not generate video. Depth Anything 3 also estimates the camera, for video blockout.",
+  "models.service.bodiesNote":
+    "3D body models reconstruct people's poses and positions for video blockout; they do not generate video.",
   "models.service.scoreNote":
     "Transcription models convert reference music into a score for YuE2 reference generation; they do not generate audio themselves.",
   "models.service.videoAdapter": "Video adapter",
@@ -158,7 +173,9 @@ export const models = {
   "models.service.higgsfieldNote": "Enter KEY_ID:KEY_SECRET from Higgsfield Open.",
   "models.service.higgsfieldSummary": "Text-to-video / first-last frames / image, video and audio references",
   "models.service.higgsfieldReferences": "References: up to 10 JPEG/PNG/WebP/GIF images, 5 MP4 videos and 5 WAV audio clips. Each clip must be 2–30 seconds; video and audio each allow 30 seconds in total. Convert MOV to MP4 and MP3 to WAV before uploading.",
-  "models.protocolOption.depth": "vLLM-Omni depth API (Video Depth Anything)",
+  "models.protocolOption.depth":
+    "vLLM-Omni depth API (Video Depth Anything, Depth Anything 3)",
+  "models.protocolOption.bodies": "vLLM-Omni 3D body API (SAM 3D Body)",
   "models.protocolOption.tts":
     "OpenAI-compatible speech synthesis (including vLLM-Omni TTS)",
   "models.protocolOption.volcengineAudio": "Volcengine Speech / Agent Plan",

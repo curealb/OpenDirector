@@ -36,7 +36,13 @@ mkdirSync(wheels, { recursive: true });
 run('uv', ['build', '--wheel', '--out-dir', wheels]);
 const wheel = readdirSync(wheels).find(name => name.startsWith('opendirector-') && name.endsWith('.whl'));
 if (!wheel) throw new Error('OpenDirector wheel was not produced');
-run('uv', ['pip', 'install', '--break-system-packages', '--reinstall-package', 'opendirector', '--python', python, join(wheels, wheel)]);
+const constraints = join(wheels, 'runtime-constraints.txt');
+const lockedRequirements = readFileSync(join(root, 'requirements.txt'), 'utf8');
+writeFileSync(constraints, lockedRequirements.replace(/^-e[ \t]+\.[ \t]*(?:\r?\n|$)/m, ''));
+run('uv', [
+  'pip', 'install', '--break-system-packages', '--reinstall-package', 'opendirector',
+  '--python', python, '--constraint', constraints, join(wheels, wheel),
+]);
 for (const name of ['ffmpeg', 'ffprobe']) {
   const executable = name + (process.platform === 'win32' ? '.exe' : '');
   copyFileSync(join(media, executable), join(runtime, 'bin', executable));
@@ -50,6 +56,9 @@ for (const name of ['ffmpeg', 'ffprobe']) {
   writeFileSync(join(runtime, 'bin', `LICENSE.${name}.txt`), license.stdout + license.stderr);
   run(join(runtime, 'bin', executable), ['-version']);
 }
+copyFileSync(join(root, 'node_modules/three/LICENSE'), join(runtime, 'bin/LICENSE.three.txt'));
+run(python, ['-I', '-X', 'utf8', '-c',
+  'from opendirector.installation import web_root; w = web_root() / "assets/motion-templates"; assert (w / "three.min.js").is_file() and "three.js authors" in (w / "LICENSE").read_text(encoding="utf-8")']);
 const pythonRelative = relative(runtime, python);
 const desktopExecutable = process.platform === 'darwin' ? '../../MacOS/OpenDirector' : process.platform === 'win32' ? '../../OpenDirector.exe' : '../../opendirector-desktop';
 const workspace = process.platform === 'darwin' ? '$HOME/Library/Application Support/OpenDirector/workspace' : '${XDG_CONFIG_HOME:-$HOME/.config}/OpenDirector/workspace';

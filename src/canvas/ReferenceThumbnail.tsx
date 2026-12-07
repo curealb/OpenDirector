@@ -7,13 +7,16 @@ import { AssetMedia } from "./useAssetMedia.tsx";
 /** Inserting a mention and removing its relation are separate sibling buttons. */
 export function ReferenceThumbnail({
   node,
+  media,
   title,
   disabled,
   removalDisabled,
   onInsert,
   onRemove,
-}: {
-  node: CanvasNode;
+}: ({ node: CanvasNode; media?: never } | {
+  node?: never;
+  media: { name: string; kind: string; imageSrc?: string };
+}) & {
   title?: string;
   disabled: boolean;
   removalDisabled: boolean;
@@ -21,7 +24,12 @@ export function ReferenceThumbnail({
   onRemove: () => void;
 }) {
   const t = useT();
-  const name = assetDisplayName(node.data.title);
+  const source = node ? {
+    name: node.data.title,
+    kind: node.type,
+    imageSrc: node.data.assetState !== "missing" ? node.data.src : undefined,
+  } : media;
+  const name = assetDisplayName(source.name);
   return (
     <div className="cw-reference-thumbnail">
       <button
@@ -33,12 +41,10 @@ export function ReferenceThumbnail({
         onMouseDown={(event) => event.preventDefault()}
         onClick={onInsert}
       >
-        {node.type === "image" &&
-        node.data.src &&
-        node.data.assetState !== "missing" ? (
-          <AssetMedia as="img" src={node.data.src} alt="" draggable={false} />
+        {source.kind === "image" && source.imageSrc ? (
+          <AssetMedia as="img" src={source.imageSrc} alt="" draggable={false} />
         ) : (
-          <CanvasIcon name={node.type} size={22} />
+          <CanvasIcon name={source.kind} size={22} />
         )}
         <span>{name}</span>
       </button>

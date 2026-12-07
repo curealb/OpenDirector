@@ -14,6 +14,7 @@ export type SelectionChrome = {
 
 export const SELECTION_TITLE_SPACE = 32;
 const TITLE_SPACE = SELECTION_TITLE_SPACE;
+const NODE_TOP_CONTROLS_SPACE = 40;
 const TOOLBAR_GAP = 8;
 const COMPOSER_GAP = 16;
 const clamp = (value: number, min: number, max: number) =>
@@ -209,10 +210,18 @@ export function selectionPlacement(
   const bottom = top + projected.height;
   const left = (width: number) =>
     clamp(center - width / 2, safe.x, safe.x + safe.width - width);
+  const toolbarTop = Math.max(safe.y, top - TITLE_SPACE - TOOLBAR_GAP - toolbar.height);
+  const headingTop = top - TITLE_SPACE * view.zoom;
+  const controlsBottom = top + NODE_TOP_CONTROLS_SPACE * view.zoom;
+  const coversNodeControls = toolbar.height > 0 && toolbarTop === safe.y &&
+    toolbarTop < controlsBottom && toolbarTop + toolbar.height > headingTop;
+  const belowNode = bottom + TOOLBAR_GAP;
+  const fitsBelowNode = composer.height === 0 && belowNode + toolbar.height <= safe.y + safe.height;
+  const fallbackTop = fitsBelowNode ? belowNode : controlsBottom + TOOLBAR_GAP;
   return {
     toolbar: {
       left: left(toolbar.width),
-      top: top - TITLE_SPACE - TOOLBAR_GAP - toolbar.height,
+      top: coversNodeControls ? fallbackTop : toolbarTop,
     },
     composer: {
       left: scaleComposer

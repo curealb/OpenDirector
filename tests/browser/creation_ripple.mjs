@@ -44,7 +44,10 @@ try {
   }
   checks.push("opening a canvas does not ripple");
 
-  await page.locator(".react-flow__pane").click({ position: { x: 1000, y: 700 } });
+  const pane = page.locator(".react-flow__pane");
+  const bounds = await pane.boundingBox();
+  const emptyCorner = { x: bounds.width - 100, y: bounds.height - 140 };
+  await pane.click({ position: emptyCorner });
   const before = await page.locator(".react-flow__node").count();
   await page.keyboard.press("t");
   await page.waitForFunction((count) => document.querySelectorAll(".react-flow__node").length > count, before);
@@ -53,7 +56,7 @@ try {
   await page.waitForFunction(() => !document.querySelector("[data-creation-ripple]"), undefined, { timeout: 4000 });
   checks.push("local creation ripples once and clears");
 
-  await page.locator(".react-flow__pane").click({ position: { x: 1200, y: 820 } });
+  await pane.click({ position: emptyCorner });
   const mod = process.platform === "darwin" ? "Meta" : "Control";
   await page.keyboard.press(`${mod}+z`);
   await page.waitForFunction((count) => document.querySelectorAll(".react-flow__node").length === count, before);
