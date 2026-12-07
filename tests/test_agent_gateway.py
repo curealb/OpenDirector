@@ -544,3 +544,150 @@ async def test_read_only_query_answers_while_a_write_holds_the_execution_slot(ga
     release.set()
     await asyncio.gather(write, queued)
     await gateway.close()
+
+
+@pytest.mark.parametrize('lease_state', ['expired', 'swept'])
+@pytest.mark.parametrize('project_change', ['rename', 'trash'])
+@pytest.mark.anyio
+async def test_active_turn_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path, lease_state, project_change):
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    store = LocalProjects(tmp_path / 'repo')
+    projects = CreationProjects(store)
+    configs = ModelConfigs(store.repository)
+    pid = uuid4()
+    projects.execute(parse_command({
+        'commandId': uuid4(), 'projectId': pid, 'type': 'project.create', 'payload': {'name': 'SleepRecovery'},
+    }))
+    browser_session = str(uuid4())
+    projects.open(pid, browser_session)
+    with store.transaction() as db:
+        project_dir, _, _ = projects._load(db, pid)
+    agent_session = str(uuid4())
+    with store.transaction() as db:
+        store.start_agent_session(db, pid, project_dir, agent_session)
+    store.release(browser_session)
+
+    run = RunContext(
+        runtime='default', project_id=pid, turn_id=uuid4(), session=agent_session,
+        directory=project_dir, config=None, messages=[{'role': 'user', 'content': 'Long turn'}],
+        selected_skills=[],
+    )
+    gw = ToolGateway(AgentTools(projects, None, configs), run)
+    gw.execution_directory = tmp_path / 'work'
+    gw.execution_directory.mkdir()
+
+    with store.transaction() as db:
+        statement = 'UPDATE sessions SET expires=0 WHERE id=?' if lease_state == 'expired' else 'DELETE FROM sessions WHERE id=?'
+        db.execute(statement, (store.agent_session_key(agent_session),))
+
+    spec_id = str(uuid4())
+    created = await gw.call('create-after-sleep', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': spec_id, 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })
+    assert created.error is None, created.value
+    assert created.value['status'] == 'applied'
+
+    with store.transaction() as db:
+        db.execute('DELETE FROM sessions WHERE id=?', (store.agent_session_key(agent_session),))
+    proj_rev = projects.snapshot(pid).project.revision
+    projects.execute(parse_command({
+        'commandId': uuid4(),
+        'projectId': pid,
+        'type': f'project.{project_change}',
+        'expectedVersions': [{'objectType': 'project', 'id': str(pid), 'revision': proj_rev}],
+        'payload': {'name': 'RenamedProject'} if project_change == 'rename' else {},
+    }))
+    assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is False
+    refused = await gw.call('after-move', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })
+    assert refused.error is not None
+    assert refused.value.get('code') == ('not_found' if project_change == 'trash' else 'session_expired')
+    await gw.close()
+    assert (await gw.call('closed-turn', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })).error
+    with store.transaction() as db:
+        assert db.execute('SELECT id FROM sessions WHERE id=?', (store.agent_session_key(agent_session),)).fetchone() is None
+
+
+@pytest.mark.anyio
+async def test_read_only_tools_skip_write_lease_renewal(tmp_path, monkeypatch):
+    from opendirector.agent.gateway import _requires_edit_lease
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    assert _requires_edit_lease('execute_command', {}) is True
+    assert _requires_edit_lease('read_project', {}) is False
+    assert _requires_edit_lease('motion_render', {'editorId': str(uuid4()), 'path': 'out.mp4'}) is False
+    assert _requires_edit_lease('motion_render', {'publishItemId': str(uuid4())}) is True
+    for task_tool in ('compression_task', 'structure_reference_task', 'blockout_task'):
+        assert _requires_edit_lease(task_tool, {'taskId': str(uuid4()), 'action': 'get'}) is False
+        assert _requires_edit_lease(task_tool, {'taskId': str(uuid4()), 'action': 'cancel'}) is True
+        assert _requires_edit_lease(task_tool, {'taskId': str(uuid4()), 'action': 'publish'}) is True
+
+    store = LocalProjects(tmp_path / 'repo')
+    projects = CreationProjects(store)
+    configs = ModelConfigs(store.repository)
+    pid = uuid4()
+    projects.execute(parse_command({
+        'commandId': uuid4(), 'projectId': pid, 'type': 'project.create', 'payload': {'name': 'LeaseScope'},
+    }))
+    browser_session = str(uuid4())
+    projects.open(pid, browser_session)
+    with store.transaction() as db:
+        project_dir, _, _ = projects._load(db, pid)
+    agent_session = str(uuid4())
+    with store.transaction() as db:
+        store.start_agent_session(db, pid, project_dir, agent_session)
+    store.release(browser_session)
+    run = RunContext(
+        runtime='default', project_id=pid, turn_id=uuid4(), session=agent_session,
+        directory=project_dir, config=None, messages=[], selected_skills=[],
+    )
+    gw = ToolGateway(AgentTools(projects, None, configs), run)
+    renew_calls = []
+    orig = projects.renew_agent_turn_lease
+
+    def spy(*args, **kwargs):
+        renew_calls.append((args, kwargs))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(projects, 'renew_agent_turn_lease', spy)
+
+    assert (await gw.call('r1', 'read_project', {})).error is None
+    assert (await gw.call('r2', 'query', {'type': 'project.get'})).error is None
+    assert (await gw.call('r3', 'model_availability', {})).error is None
+    assert renew_calls == []
+
+    created = await gw.call('w1', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })
+    assert created.error is None, created.value
+    assert len(renew_calls) == 1
+    assert renew_calls[0][1]['still_active']() is True
+    await gw.close()
+    assert renew_calls[0][1]['still_active']() is False
+    assert projects.renew_agent_turn_lease(pid, agent_session, project_dir, still_active=lambda: False) is False

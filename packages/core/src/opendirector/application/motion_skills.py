@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
@@ -57,9 +57,22 @@ def motion_skills_roots() -> list[tuple[str, Path]]:
     return candidates
 
 
-def motion_skills_directory_hint() -> str:
-    base = SOURCE_ROOT if SOURCE_ROOT is not None else data_root()
-    return str((base / ".opendirector" / "motion-skills").resolve())
+def motion_skills_directory_hint() -> str | None:
+    for source, path in motion_skills_roots():
+        if source in {"user", "workspace"} and path.is_dir():
+            return str(path)
+    return None
+
+
+def motion_skills_catalog() -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "skills": public_motion_skills(),
+        "readCommand": "opendirector motion skill-read <name> [--file <relative-path>]",
+    }
+    override_dir = motion_skills_directory_hint()
+    if override_dir is not None:
+        payload["skillsDir"] = override_dir
+    return payload
 
 
 def _scan_skill_dir(skill_dir: Path, source: str) -> dict[str, Any] | None:
@@ -148,9 +161,11 @@ def read_motion_skill(name: str, relative_file: str | None = None) -> dict[str, 
         }
 
     skill_dir = Path(matched["dirPath"]).resolve()
-    rel = (relative_file or "SKILL.md").strip().lstrip("/")
+    rel = (relative_file or "SKILL.md").strip().replace("\\", "/")
     if not rel:
         rel = "SKILL.md"
+    if "\x00" in rel or PurePosixPath(rel).is_absolute() or ".." in PurePosixPath(rel).parts or ":" in rel:
+        return {"ok": False, "error": "Invalid skill file path (use a relative path inside the skill directory)."}
     target_path = (skill_dir / rel).resolve()
     if not target_path.is_relative_to(skill_dir):
         return {"ok": False, "error": "Invalid skill file path (outside skill directory)."}
@@ -165,7 +180,11 @@ def read_motion_skill(name: str, relative_file: str | None = None) -> dict[str, 
         size = target_path.stat().st_size
         if size > MAX_SKILL_FILE_BYTES:
             return {"ok": False, "error": f"Skill file '{rel}' exceeds {MAX_SKILL_FILE_BYTES} bytes."}
-        content = target_path.read_text(encoding="utf-8", errors="replace")
+        with target_path.open("rb") as stream:
+            raw = stream.read(MAX_SKILL_FILE_BYTES + 1)
+        if len(raw) > MAX_SKILL_FILE_BYTES:
+            return {"ok": False, "error": f"Skill file '{rel}' exceeds {MAX_SKILL_FILE_BYTES} bytes."}
+        content = raw.decode("utf-8-sig", errors="replace")
     except OSError as exc:
         logger.warning("motion_skills.read_failed: %s", exc)
         return {"ok": False, "error": "Failed to read skill file."}
@@ -173,7 +192,21 @@ def read_motion_skill(name: str, relative_file: str | None = None) -> dict[str, 
     return {
         "ok": True,
         "name": matched["name"],
+        "source": matched["source"],
         "file": target_path.relative_to(skill_dir).as_posix(),
         "files": matched["files"],
         "content": content,
     }
+
+
+def get_motion_skill_or_raise(name: str, relative_file: str | None = None) -> dict[str, Any]:
+    from opendirector.domain.projects import ProjectError
+    from opendirector.domain.creation.contract_messages import contract_text
+
+    result = read_motion_skill(name, relative_file)
+    if result.get("ok"):
+        return result
+    detail = str(result.get("error") or "Motion skill read failed.")
+    code = "motion_skill_not_found" if "not found" in detail.lower() else "motion_skill_invalid"
+    raise ProjectError(contract_text(code, name=name, file=relative_file or "SKILL.md"),
+                       404 if code == "motion_skill_not_found" else 422, code=code)

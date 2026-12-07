@@ -42,18 +42,66 @@ test("a running command, a non-zero exit and a command that never started keep t
     [["item.started", "in_progress", null], ["item.completed", "completed", 2], ["item.completed", "completed", null]]);
 });
 
-test("a failed tool, a denied action and a failed result are visible", () => {
+test("a failed tool, a failed agent_response, an error_message, a denied action and a failed result are visible", () => {
   const rows = parse([
     step(1, "tool", "ERROR", { tool_name: "run_command", tool_info: { name: "run_command", parameters: { CommandLine: "curl x" },
       error: { type: "TOOL_ERROR", message: "user denied permission" } } }),
+    step(2, "agent_response", "ERROR", { duration_seconds: 689.53, usage: { thinking_tokens: 2794 } }),
+    step(3, "error_message", "DONE", { duration_seconds: 0 }),
+    step(4, "agent_response", "ACTIVE", { text_delta: "Partial draft" }),
+    step(4, "agent_response", "ERROR", { duration_seconds: 12.4, error: { message: "stream reset" } }),
+    step(4, "agent_response", "ERROR"),
     result({ status: "SUCCESS", response: "", denied_actions: [{ action: "command", display_name: "Bash" }] }),
     result({ status: "CANCELED", error: "turn canceled" }),
   ]);
-  assert.deepEqual(kinds(rows), ["item.completed:-", "error:-", "error:-"]);
+  assert.deepEqual(kinds(rows), ["item.completed:-", "error:-", "error:-", "error:-", "error:-", "error:-"]);
   assert.deepEqual(rows[0].native.item, { type: "command_execution", command: "curl x",
     aggregated_output: "user denied permission", exit_code: null, status: "failed" });
-  assert.equal(rows[1].native.part.text, "denied_actions: command(Bash)");
-  assert.equal(rows[2].native.part.text, "turn canceled");
+  assert.equal(rows[1].native.durationMs, 689530);
+  assert.deepEqual(rows[1].native.usage, { thinking_tokens: 2794 });
+  assert.equal(rows[1].native.part.reason, "antigravity_agent_response");
+  assert.equal(rows[1].native.part.text, "");
+  assert.equal(rows[2].native.part.reason, "antigravity_error_message");
+  assert.equal(rows[3].native.durationMs, 12400);
+  assert.equal(rows[3].native.part.error, "stream reset");
+  assert.equal(rows[3].native.part.text, "Partial draft");
+  assert.equal(rows[4].native.part.text, "denied_actions: command(Bash)");
+  assert.equal(rows[5].native.part.text, "turn canceled");
+});
+
+test("error_message sharing a command or tool step_index preserves both rows and later trace events", () => {
+  const rows = parse([
+    step(2, "tool", "DONE", { tool_name: "run_command", tool_info: { name: "run_command", parameters: command, output: exited } }),
+    step(2, "error_message", "DONE", { duration_seconds: 1.2, message: "upstream rate limited" }),
+    step(3, "tool", "DONE", { tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "a.md" }, output: "ok" } }),
+    step(3, "error_message", "DONE", { error: { message: "tool follow-up error" } }),
+    step(4, "agent_response", "DONE", { text_delta: "Recovered summary." }),
+  ]);
+  assert.deepEqual(kinds(rows), ["item.completed:-", "error:-", "tool_use:-", "error:-", "text:assistant"]);
+  assert.equal(rows[0].native.item.command, "opendirector project show");
+  assert.equal(rows[1].native.durationMs, 1200);
+  assert.equal(rows[1].native.part.reason, "antigravity_error_message");
+  assert.equal(rows[1].native.part.error, "upstream rate limited");
+  assert.equal(rows[2].native.part.tool, "read_file");
+  assert.equal(rows[3].native.part.error, "tool follow-up error");
+  assert.equal(rows[4].native.part.text, "Recovered summary.");
+});
+
+test("command and multi-delta assistant response sharing a step_index keep the command and merge partial text into the failed row", () => {
+  const rows = parse([
+    step(2, "tool", "DONE", { tool_name: "run_command", tool_info: { name: "run_command", parameters: command, output: exited } }),
+    step(2, "agent_response", "ACTIVE", { text_delta: "Draft part 1. " }),
+    step(2, "agent_response", "ACTIVE", { text_delta: "Draft part 2." }),
+    step(2, "agent_response", "ERROR", { duration_seconds: 5.5, error: { message: "stream dropped" } }),
+    step(3, "agent_response", "DONE", { text_delta: "Next step summary." }),
+  ]);
+  assert.deepEqual(kinds(rows), ["item.completed:-", "error:-", "text:assistant"]);
+  assert.equal(rows[0].native.item.command, "opendirector project show");
+  assert.equal(rows[1].native.durationMs, 5500);
+  assert.equal(rows[1].native.part.reason, "antigravity_agent_response");
+  assert.equal(rows[1].native.part.text, "Draft part 1. Draft part 2.");
+  assert.equal(rows[1].native.part.error, "stream dropped");
+  assert.equal(rows[2].native.part.text, "Next step summary.");
 });
 
 test("diagnostics stay as raw rows and malformed lines are skipped", () => {

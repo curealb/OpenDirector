@@ -1,7 +1,11 @@
-"""A bound port must name the real remedy instead of blaming dependencies."""
+"""Verify launcher startup and port diagnostics."""
 
+import io
 import pytest
 import socket
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 from opendirector import launcher as launcher_module
 
@@ -54,3 +58,29 @@ def test_free_port_passes_without_raising():
     free = probe.getsockname()[1]
     probe.close()
     module.require_free_port(free, "--port")
+
+
+@pytest.mark.parametrize(('encoding', 'hint'), [('cp1252', 'Ctrl+C to stop'), ('utf-8', 'Ctrl+C 退出')])
+def test_serve_keeps_running_after_reporting_ready(tmp_path, monkeypatch, encoding, hint):
+    module = launcher()
+    (tmp_path / 'index.html').touch()
+    process = Mock()
+    process.poll.return_value = None
+    healthy = MagicMock()
+    healthy.__enter__.return_value = SimpleNamespace(status=200)
+    opener = SimpleNamespace(open=Mock(return_value=healthy))
+    wait = Mock(side_effect=KeyboardInterrupt)
+    output = io.BytesIO()
+    with io.TextIOWrapper(output, encoding=encoding) as stdout:
+        monkeypatch.setattr(sys, 'stdout', stdout)
+        monkeypatch.setattr(module, 'web_root', lambda: tmp_path)
+        monkeypatch.setattr(module, 'data_root', lambda: tmp_path)
+        monkeypatch.setattr(module, 'require_free_port', lambda *_: None)
+        monkeypatch.setattr(module.subprocess, 'Popen', Mock(return_value=process))
+        monkeypatch.setattr(module.urllib.request, 'build_opener', lambda *_: opener)
+        monkeypatch.setattr(module.time, 'sleep', wait)
+
+        assert module.start() == 0
+        assert f'OpenDirector: http://127.0.0.1:8000  ({hint})' in output.getvalue().decode(encoding)
+        wait.assert_called_once()
+        process.terminate.assert_called_once()

@@ -110,7 +110,8 @@ def test_conversation_reads_remain_available_during_canvas_publication(assistant
 
 
 
-def test_timeline_edit_finishes_in_its_original_conversation_after_switching_projects(assistant, monkeypatch, tmp_path):
+@pytest.mark.parametrize('lease_state', ['current', 'expired', 'swept'])
+def test_timeline_edit_finishes_in_its_original_conversation_after_switching_projects(assistant, monkeypatch, tmp_path, lease_state):
     client, path, _ = assistant
     project = path.removesuffix('/assistant')
     pid = project.rsplit('/', 1)[1]
@@ -174,10 +175,17 @@ def test_timeline_edit_finishes_in_its_original_conversation_after_switching_pro
         late = client.post(path + '/messages', json={'id': str(uuid4()), 'runtime': 'default',
             'conversationId': origin, 'text': 'No longer editing this project'})
         assert late.status_code == 409 and late.json()['code'] == 'session_expired'
+        if lease_state != 'current':
+            with store.transaction() as db:
+                statement = 'UPDATE sessions SET expires=0 WHERE id=?' if lease_state == 'expired' else 'DELETE FROM sessions WHERE id=?'
+                db.execute(statement, (store.agent_session_key(sessions[0]),))
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and agent_lease()[1] == initial[1]:
+        while time.monotonic() < deadline:
+            renewed = agent_lease()
+            if renewed and renewed[1] > initial[1]:
+                break
             time.sleep(0.02)
-        assert agent_lease()[1] > initial[1], 'the source project lease must renew while the browser is away'
+        assert renewed and renewed[1] > initial[1], 'the source project lease must recover while the browser is away'
     finally:
         resume.set()
     settled = client.get(path + f'/turns/{turn}/events')
@@ -1171,3 +1179,198 @@ def test_cli_transport_wait_outcome_persists_identically_for_numeric_string_and_
         }
         assert outcomes == [expected_expired, expected_expired, expected_zero]
         assert outcomes[0] == outcomes[1]
+
+
+def test_blocked_lease_renewal_cannot_resurrect_session_after_turn_finishes(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    project = path.removesuffix('/assistant')
+    pid = project.rsplit('/', 1)[1]
+    origin = client.get(path).json()['conversationId']
+    assert client.post(project + '/open').status_code == 200
+
+    entered_renew = threading.Event()
+    release_renew = threading.Event()
+    finish_turn = threading.Event()
+    captured_guards = []
+    renew_results = []
+    sessions = []
+    orig_renew = CreationProjects.renew_agent_turn_lease
+
+    def blocked_renew(self, project_id, session, expected_path, *, still_active=None):
+        if still_active is not None and not captured_guards:
+            captured_guards.append(still_active)
+            entered_renew.set()
+            assert release_renew.wait(5)
+        result = orig_renew(self, project_id, session, expected_path, still_active=still_active)
+        renew_results.append((still_active is not None, result))
+        return result
+
+    async def stream(self, run):
+        sessions.append(run.session)
+        yield {'type': 'delta', 'text': 'Working'}
+        assert await asyncio.to_thread(finish_turn.wait, 5)
+        yield {'type': 'delta', 'text': ' done'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    monkeypatch.setattr(CreationProjects, 'renew_agent_turn_lease', blocked_renew)
+    monkeypatch.setattr(LocalProjects, 'LEASE_SECONDS', 0.15)
+    store = LocalProjects(tmp_path)
+
+    turn = str(uuid4())
+    disconnect_turn(client, path, turn, conversation_id=origin)
+    try:
+        assert entered_renew.wait(5)
+        with store.transaction() as db:
+            db.execute('DELETE FROM sessions WHERE id=?', (store.agent_session_key(sessions[0]),))
+        finish_turn.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and captured_guards[0]():
+            time.sleep(0.01)
+        assert captured_guards[0]() is False
+    finally:
+        finish_turn.set()
+        release_renew.set()
+
+    settled = client.get(path + f'/turns/{turn}/events')
+    assert settled.status_code in (200, 404), settled.text
+    with store.transaction() as db:
+        rows = db.execute("SELECT id FROM sessions WHERE id LIKE 'agent:%'").fetchall()
+    assert rows == []
+    assert any(has_guard and result is False for has_guard, result in renew_results)
+    store.release(client.headers['X-OpenDirector-Session'])
+    rev = client.get(project).json()['project']['revision']
+    renamed = client.post(project + '/commands', json={
+        'commandId': str(uuid4()), 'projectId': pid, 'type': 'project.rename',
+        'expectedVersions': [{'objectType': 'project', 'id': pid, 'revision': rev}],
+        'payload': {'name': 'RenamedAfterFinish'},
+    })
+    assert renamed.status_code == 200 and renamed.json()['status'] == 'applied', renamed.text
+
+
+def test_stop_during_blocked_dispatch_renewal_cannot_resurrect_session(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    project = path.removesuffix('/assistant')
+    pid = project.rsplit('/', 1)[1]
+    origin = client.get(path).json()['conversationId']
+    assert client.post(project + '/open').status_code == 200
+
+    entered_dispatch_renew = threading.Event()
+    release_dispatch_renew = threading.Event()
+    finish_first = threading.Event()
+    captured_guards = []
+    renew_results = []
+    sessions = []
+    orig_renew = CreationProjects.renew_agent_turn_lease
+
+    def blocked_dispatch_renew(self, project_id, session, expected_path, *, still_active=None):
+        if still_active is not None:
+            captured_guards.append(still_active)
+            entered_dispatch_renew.set()
+            assert release_dispatch_renew.wait(5)
+        result = orig_renew(self, project_id, session, expected_path, still_active=still_active)
+        renew_results.append((still_active is not None, result))
+        return result
+
+    async def stream(self, run):
+        sessions.append(run.session)
+        yield {'type': 'delta', 'text': 'First reply'}
+        assert await asyncio.to_thread(finish_first.wait, 5)
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    monkeypatch.setattr(CreationProjects, 'renew_agent_turn_lease', blocked_dispatch_renew)
+    monkeypatch.setattr(LocalProjects, 'LEASE_SECONDS', 60)
+    store = LocalProjects(tmp_path)
+
+    turn = str(uuid4())
+    disconnect_turn(client, path, turn, conversation_id=origin)
+    try:
+        queued = client.post(path + '/messages', json={
+            'id': str(uuid4()), 'runtime': 'default', 'conversationId': origin,
+            'text': 'Queued prompt', 'modelId': str(uuid4()),
+        })
+        assert queued.status_code == 202
+        with store.transaction() as db:
+            db.execute('DELETE FROM sessions WHERE id=?', (store.agent_session_key(sessions[0]),))
+        finish_first.set()
+        assert entered_dispatch_renew.wait(5)
+        stop_result = []
+        stop_thread = threading.Thread(target=lambda: stop_result.append(client.post(path + f'/turns/{turn}/stop')))
+        stop_thread.start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and captured_guards[0]():
+            time.sleep(0.01)
+        assert captured_guards[0]() is False
+    finally:
+        finish_first.set()
+        release_dispatch_renew.set()
+
+    stop_thread.join(timeout=5)
+    assert stop_result and stop_result[0].status_code == 200, stop_result
+    settled = client.get(path + f'/turns/{turn}/events')
+    assert settled.status_code in (200, 404), settled.text
+    with store.transaction() as db:
+        assert db.execute("SELECT id FROM sessions WHERE id LIKE 'agent:%'").fetchall() == []
+    assert any(has_guard and result is False for has_guard, result in renew_results)
+    store.release(client.headers['X-OpenDirector-Session'])
+    rev = client.get(project).json()['project']['revision']
+    renamed = client.post(project + '/commands', json={
+        'commandId': str(uuid4()), 'projectId': pid, 'type': 'project.rename',
+        'expectedVersions': [{'objectType': 'project', 'id': pid, 'revision': rev}],
+        'payload': {'name': 'RenamedAfterStop'},
+    })
+    assert renamed.status_code == 200 and renamed.json()['status'] == 'applied', renamed.text
+
+
+def test_queued_followup_dispatches_after_swept_lease_without_write_tool(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    project = path.removesuffix('/assistant')
+    origin = client.get(path).json()['conversationId']
+    assert client.post(project + '/open').status_code == 200
+
+    first_turn = str(uuid4())
+    second_turn = str(uuid4())
+    finish_first = threading.Event()
+    sessions = []
+    store = LocalProjects(tmp_path)
+
+    async def stream(self, run):
+        sessions.append(run.session)
+        if str(run.turn_id) == first_turn:
+            yield {'type': 'delta', 'text': 'First reply'}
+            assert await asyncio.to_thread(finish_first.wait, 5)
+            return
+        assert str(run.turn_id) == second_turn
+        yield {'type': 'delta', 'text': 'Follow-up reply'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    monkeypatch.setattr(LocalProjects, 'LEASE_SECONDS', 60)
+
+    disconnect_turn(client, path, first_turn, conversation_id=origin)
+    try:
+        queued = client.post(path + '/messages', json={
+            'id': second_turn, 'runtime': 'default', 'conversationId': origin,
+            'text': 'Second prompt', 'modelId': str(uuid4()),
+        })
+        assert queued.status_code == 202 and queued.json()['turnId'] == first_turn
+        with store.transaction() as db:
+            db.execute('DELETE FROM sessions WHERE id=?', (store.agent_session_key(sessions[0]),))
+    finally:
+        finish_first.set()
+
+    settled = client.get(path + f'/turns/{first_turn}/events')
+    assert settled.status_code in (200, 404), settled.text
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        msgs = client.get(path).json()['messages']
+        if len(msgs) == 4 and msgs[-1]['status'] == 'complete':
+            break
+        time.sleep(0.02)
+    msgs = client.get(path).json()['messages']
+    assert [(m['role'], m['text'], m['status']) for m in msgs] == [
+        ('user', '断线测试', 'complete'),
+        ('assistant', 'First reply', 'complete'),
+        ('user', 'Second prompt', 'complete'),
+        ('assistant', 'Follow-up reply', 'complete'),
+    ]
+    with store.transaction() as db:
+        assert db.execute("SELECT id FROM sessions WHERE id LIKE 'agent:%'").fetchall() == []

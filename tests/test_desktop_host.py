@@ -1,13 +1,21 @@
-import asyncio
 import json
 import os
+import socket
+import stat
 import subprocess
 import sys
 
 from fastapi.testclient import TestClient
 import pytest
 
-from opendirector_api.desktop import DesktopAuthentication, Initialize
+from opendirector_api.desktop import (
+    DEFAULT_PORT,
+    Initialize,
+    bind_local_listener,
+    remove_server_discovery,
+    resolve_preferred_port,
+    write_server_discovery,
+)
 from opendirector_api.main import create_app
 from opendirector.infrastructure.local_projects import LocalProjects
 
@@ -15,49 +23,183 @@ from opendirector.infrastructure.local_projects import LocalProjects
 pytestmark = pytest.mark.cpu
 
 
-def test_desktop_auth_protects_api_and_static_without_changing_browser_mode(tmp_path):
-    app = create_app(LocalProjects(tmp_path))
-    app.add_middleware(DesktopAuthentication, token='a' * 64)
-    with TestClient(app) as client:
-        for path in ['/', '/api/health', '/api/creation/projects']:
-            assert client.get(path, headers={'X-OpenDirector-Request': '1'}).status_code == 403
-        assert client.get('/api/health', headers=[(b'x-opendirector-desktop', b'\xff')]).status_code == 403
-        for language, expected in [('en-US', 'Reopen'), ('zh-CN', '重新打开')]:
-            assert expected in client.get('/api/health', headers={'Accept-Language': language}).json()['detail']
-        headers = {'X-OpenDirector-Desktop': 'a' * 64, 'X-OpenDirector-Request': '1'}
+def test_desktop_local_api_protects_cross_origin_while_allowing_local_clients(tmp_path):
+    with TestClient(create_app(LocalProjects(tmp_path))) as client:
+        assert client.get('/api/health').status_code == 403
+        assert client.get(
+            '/api/health',
+            headers={'X-OpenDirector-Request': '1', 'Origin': 'https://evil.example'},
+        ).status_code == 403
+        headers = {'X-OpenDirector-Request': '1'}
         assert client.get('/api/health', headers=headers).json() == {'status': 'ok'}
         assert client.get('/api/creation/projects', headers=headers).status_code == 200
-    with TestClient(create_app(LocalProjects(tmp_path))) as client:
-        assert client.get('/api/health', headers={'X-OpenDirector-Request': '1'}).status_code == 200
 
 
-def test_desktop_initialize_rejects_wrong_version_and_short_credentials():
-    for value in [dict(type='initialize', version=2, token='a' * 64), dict(type='initialize', version=1, token='short')]:
+def test_desktop_bind_local_listener_steps_past_busy_ports():
+    occupants: list[socket.socket] = []
+    try:
+        first = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        first.bind(('127.0.0.1', 0))
+        first.listen(1)
+        occupants.append(first)
+        base_port = first.getsockname()[1]
+
+        listener = bind_local_listener(base_port, max_attempts=5)
+        try:
+            chosen = listener.getsockname()[1]
+            assert chosen != base_port
+            if base_port <= 65531:
+                assert base_port < chosen < base_port + 5
+            else:
+                assert chosen > 0
+        finally:
+            listener.close()
+
+        fallback = bind_local_listener(base_port, max_attempts=1)
+        try:
+            assert fallback.getsockname()[1] != base_port
+            assert fallback.getsockname()[1] > 0
+        finally:
+            fallback.close()
+    finally:
+        for sock in occupants:
+            sock.close()
+
+
+def test_desktop_resolve_preferred_port_defaults_to_18000(monkeypatch):
+    monkeypatch.delenv('OPENDIRECTOR_DESKTOP_PORT', raising=False)
+    assert resolve_preferred_port() == DEFAULT_PORT == 18000
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_PORT', '18123')
+    assert resolve_preferred_port() == 18123
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_PORT', 'not-a-port')
+    assert resolve_preferred_port() == 18000
+
+
+def test_desktop_server_discovery_write_and_owned_cleanup(tmp_path):
+    state_dir = tmp_path / '.opendirector'
+    path = write_server_discovery(state_dir, url='http://127.0.0.1:18000', port=18000, workspace=tmp_path)
+    assert path == state_dir / 'server.json'
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    assert payload == {
+        'version': 1,
+        'mode': 'desktop',
+        'url': 'http://127.0.0.1:18000',
+        'port': 18000,
+        'pid': os.getpid(),
+        'workspace': str(tmp_path),
+    }
+    if os.name != 'nt':
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    remove_server_discovery(path, pid=os.getpid() + 99999)
+    assert path.exists()
+    remove_server_discovery(path, pid=os.getpid())
+    assert not path.exists()
+
+
+def test_desktop_initialize_validates_version_and_port():
+    assert Initialize.model_validate({'type': 'initialize', 'version': 1}).port is None
+    assert Initialize.model_validate({'type': 'initialize', 'version': 1, 'port': 18000}).port == 18000
+    for value in [
+        dict(type='initialize', version=2),
+        dict(type='initialize', version=1, port=-1),
+        dict(type='initialize', version=1, port=70000),
+        dict(type='initialize', version=1, token='a' * 64),
+    ]:
         with pytest.raises(ValueError):
             Initialize.model_validate(value)
 
 
 def test_desktop_rejects_bad_parent_handshake_without_starting(tmp_path):
     process = subprocess.run([sys.executable, '-m', 'opendirector_api.desktop'],
-        input='{"type":"initialize","version":1,"token":"short"}\n',
+        input='{"type":"initialize","version":2}\n',
         capture_output=True, text=True, timeout=20, env={**os.environ, 'OPENDIRECTOR_ROOT': str(tmp_path)})
     assert process.returncode == 1
     assert json.loads(process.stdout)['type'] == 'fatal'
     assert not list(tmp_path.iterdir())
 
 
-def test_desktop_auth_rejects_websocket_without_accepting_it():
-    events = []
+def test_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp_path):
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    (dist / 'index.html').write_text('<!doctype html><title>OpenDirector</title>', encoding='utf-8')
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
 
-    async def application(scope, receive, send):
-        pytest.fail('Unauthenticated WebSocket reached the application')
+    occupant = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    occupant.bind(('127.0.0.1', 0))
+    occupant.listen(1)
+    busy_port = occupant.getsockname()[1]
 
-    async def receive():
-        return {'type': 'websocket.connect'}
+    runner = (
+        'import opendirector_api.desktop as desktop, opendirector_api.main as api_main, opendirector.installation as inst, pathlib\n'
+        f'dist = pathlib.Path({str(dist)!r})\n'
+        'inst.web_root = lambda: dist\n'
+        'api_main.web_root = lambda: dist\n'
+        'desktop.runtime_check = lambda: {"python": "3.12"}\n'
+        'desktop.main()\n'
+    )
+    env = {
+        **os.environ,
+        'OPENDIRECTOR_ROOT': str(workspace),
+        'PYTHONPATH': os.pathsep.join([
+            str(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'apps', 'api', 'src'))),
+            str(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'packages', 'core', 'src'))),
+        ]),
+    }
+    process = subprocess.Popen(
+        [sys.executable, '-c', runner],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps({'type': 'initialize', 'version': 1, 'port': busy_port}) + '\n')
+        process.stdin.flush()
 
-    async def send(event):
-        events.append(event)
+        starting = json.loads(process.stdout.readline())
+        assert starting == {'type': 'starting', 'version': 1}
+        ready = json.loads(process.stdout.readline())
+        assert ready['type'] == 'ready'
+        url = ready['url']
+        assert url.startswith('http://127.0.0.1:')
+        chosen_port = int(url.rsplit(':', 1)[1])
+        assert chosen_port != busy_port
 
-    asyncio.run(DesktopAuthentication(application, token='a' * 64)(
-        {'type': 'websocket', 'headers': []}, receive, send))
-    assert events == [{'type': 'websocket.close', 'code': 1008}]
+        discovery_file = workspace / '.opendirector' / 'server.json'
+        discovery = json.loads(discovery_file.read_text(encoding='utf-8'))
+        assert discovery['url'] == url
+        assert discovery['port'] == chosen_port
+        assert discovery['mode'] == 'desktop'
+        assert discovery['pid'] == process.pid
+
+        import urllib.error
+        import urllib.request
+
+        with urllib.request.urlopen(url + '/', timeout=5) as web_resp:
+            assert web_resp.status == 200
+            assert 'OpenDirector' in web_resp.read().decode('utf-8')
+
+        with pytest.raises(urllib.error.HTTPError) as missing_header:
+            urllib.request.urlopen(url + '/api/health', timeout=5)
+        assert missing_header.value.code == 403
+
+        api_req = urllib.request.Request(url + '/api/health', headers={'X-OpenDirector-Request': '1'})
+        with urllib.request.urlopen(api_req, timeout=5) as api_resp:
+            assert api_resp.status == 200
+            assert json.loads(api_resp.read().decode('utf-8')) == {'status': 'ok'}
+
+        process.stdin.write(json.dumps({'type': 'shutdown', 'requestId': 1}) + '\n')
+        process.stdin.flush()
+        shutdown = json.loads(process.stdout.readline())
+        assert shutdown == {'type': 'shutdown-complete'}
+        assert process.wait(timeout=15) == 0
+        assert not discovery_file.exists()
+    finally:
+        occupant.close()
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)

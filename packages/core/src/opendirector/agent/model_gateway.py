@@ -11,7 +11,7 @@ from time import monotonic, time
 import httpx
 
 from opendirector.domain.projects import ProjectError
-from opendirector.integrations.chat_completions import chat_payload
+from opendirector.integrations.chat_completions import gateway_chat_payload
 from opendirector.integrations.http_settings import (
     MODEL_HTTP_HOOKS,
     MODEL_JOB_CONTEXT,
@@ -245,9 +245,7 @@ class ModelGateway:
                 payload.pop("max_tokens", None)
                 payload.pop("max_completion_tokens", None)
                 payload.update(
-                    chat_payload(
-                        self.config, payload["messages"], self.thinking
-                    )
+                    gateway_chat_payload(self.config, payload["messages"], self.thinking)
                 )
                 payload["model"] = self.config["modelId"]
                 url = self.config["url"].rstrip("/") + "/chat/completions"

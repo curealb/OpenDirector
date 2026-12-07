@@ -20,8 +20,12 @@ from opendirector.application.creation_media_publication import (
     publish_rendered_motion_mp4,
 )
 from opendirector.application.motion_director_agent import stream_motion_director_chat
+from opendirector.application.motion_composition import MotionEditInput, edit_motion_document
 from opendirector.application.motion_generation import MotionGeneration
-from opendirector.application.motion_skills import motion_skills_directory_hint, public_motion_skills
+from opendirector.application.motion_skills import (
+    get_motion_skill_or_raise,
+    motion_skills_catalog,
+)
 from opendirector.application.motion_web_render import (
     inspect_web_motion_frames,
     motion_web_render_manager,
@@ -54,6 +58,9 @@ _CHINESE_MOTION_ERROR_BY_CODE: dict[str, str] = {
     "motion_inspect_failed": "动效帧检查失败，请稍后重试。",
     "motion_inspect_cancelled": "动效帧检查已取消。",
     "motion_inspect_timeout": "动效帧检查超时，请重试。",
+    "motion_skill_not_found": "未找到请求的动效导演技能或参考文件。",
+    "motion_skill_invalid": "动效导演技能读取参数无效。",
+    "motion_edit_failed": "动效编辑未通过校验，请检查片段或脚本内容后重试。",
     "motion_chat_failed": "AI 动效导演对话失败，请稍后重试。",
     "motion_output_length_limit": "本次生成的动效代码超过模型单次输出长度上限而被截断。建议将左下角「思考强度」调低或关闭，或分步生成。",
     "motion_thinking_length_limit": "模型思考过程耗尽了单次输出上限，未能输出动效代码。请将左下角「思考强度」调为「关闭」或「低」后重试。",
@@ -244,6 +251,13 @@ class MotionPublishRequest(BaseModel):
     title: str | None = Field(default=None, max_length=255)
 
 
+class MotionEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    projectId: UUID
+    commandId: UUID
+    edit: MotionEditInput
+
+
 class MotionInspectFramesRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     projectId: str | None = Field(default=None, max_length=64)
@@ -294,10 +308,21 @@ def motion_routes(
 
     @router.get("/skills")
     async def list_motion_skills():
-        return {
-            "skills": public_motion_skills(),
-            "skillsDir": motion_skills_directory_hint(),
-        }
+        return motion_skills_catalog()
+
+    @router.get("/skills/{skill_name}")
+    async def get_motion_skill(skill_name: str, file: str | None = None):
+        return await run_in_threadpool(get_motion_skill_or_raise, skill_name, file)
+
+    @router.post("/edit")
+    async def edit_motion(body: MotionEditRequest, request: Request, x_opendirector_session: UUID = Header()):
+        if projects is None:
+            raise ProjectError("项目存储服务不可用，请稍后重试。", 503, code="storage_unavailable")
+        value = await edit_motion_document(projects, body.projectId, body.commandId, body.edit,
+                                           session=str(x_opendirector_session), source="ui")
+        for issue in value.get("issues", []):
+            issue["message"] = localized_error(request, chinese=issue["message"], status=422, code=issue["code"])
+        return value
 
     @router.post("/chat")
     async def chat_motion_director(body: MotionChatRequest, request: Request):

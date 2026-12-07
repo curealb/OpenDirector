@@ -12,6 +12,7 @@ from uuid import UUID, uuid5
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_core import to_jsonable_python
+from opendirector.agent.command_help import COMMANDS, EXCLUDED, command_help
 from opendirector.domain.creation.base import agent_command_id
 from opendirector.application.creation_artifacts import publish_artifact
 from opendirector.application.creation_assets import CreationAssets
@@ -24,20 +25,17 @@ from opendirector.application.voice_library import VoiceLibrary
 from opendirector.domain.creation.assets import AssetDownloadFile, AssetProvenance
 from opendirector.domain.creation.base import ObjectVersion
 from opendirector.domain.creation.commands import Query, COMMAND_MODELS, parse_command
-from opendirector.domain.creation.contract_messages import contract_text, kebab
 from opendirector.domain.creation.models import ModelSnapshot
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import MAX_REFERENCES
 from opendirector.domain.voices import VOICE_CREATE_TEXT_LIMITS
 from opendirector.infrastructure.creation_projects import directory
 from opendirector.infrastructure.local_projects import child
-from opendirector.infrastructure.execution_files import execution_file
+from opendirector.infrastructure.execution_files import execution_file, validate_execution_subdir
 
 from opendirector.installation import SOURCE_ROOT, BUNDLED
 
 ROOT = SOURCE_ROOT or BUNDLED
-EXCLUDED = {'project.create', 'project.trash', 'project.restore', 'asset.import', 'job.checkpoint',
-            'canvas.applyEdit', 'canvas.publishMedia', 'timeline.publishRender'}
 
 QUERY_MODELS = get_args(get_args(Query)[0])
 #: The legal `type` values, read from the union itself. A new query type cannot
@@ -63,6 +61,7 @@ def query_guidance(failure):
     return str(failure)
 
 
+
 def parse_query(project_id: UUID, turn_id: UUID, call_id: str, arguments: dict[str, JsonValue]):
     if {'projectId', 'queryId'} & arguments.keys():
         raise ProjectError('查询身份与工程范围由宿主提供。')
@@ -74,10 +73,6 @@ def parse_query(project_id: UUID, turn_id: UUID, call_id: str, arguments: dict[s
         })
     except ValidationError as failure:
         raise ProjectError(query_guidance(failure)) from None
-COMMANDS = {name: model for name, model in COMMAND_MODELS.items()
-            if name not in EXCLUDED}
-for command_name, command_model in COMMANDS.items():
-    assert command_model.__doc__ and command_model.__doc__.strip(), f'Missing command metadata: {command_name}'
 CLI_DISCOVERY_RULE = (
     'Run opendirector capabilities once, and inspect a command with opendirector COMMAND --help-field payload '
     'only when one field\'s shape is unclear. Do not run --help for each command.'
@@ -97,13 +92,13 @@ Use the configured runtime or approved project capabilities for visual inspectio
 Source assets are read-only. Never edit project storage directly; use the opendirector CLI.
 Use opendirector asset download with the saved asset ID and revision to inspect original bytes in the execution directory.
 Register execution files with opendirector asset import FILE --kind KIND before referring to them as project assets.
-For independently processed clips, register each execution file and add a material node. The video trim command publishes its own output asset and node. For Motion canvas nodes, publish rendered MP4s with opendirector motion render --publish-item-id so the video node stays linked to its source Motion node.
+For independently processed clips, register each execution file and add a material node. The video trim command publishes its own output asset and node. For Motion canvas nodes, read directing rules with opendirector motion skill-read motion-director and command recipes with opendirector motion skill-read motion-director --file references/cli-workflow.md. Use motion inspect for visual iteration and publish rendered MP4s with motion render --publish-item-id so the video node stays linked to its source Motion node.
 Use opendirector timeline create to deliver a new editable timeline on the canvas.
 A timeline of source ranges is not a substitute for requested independent media assets.
 Successful generation results are already registered project assets. Inspect them using their existing asset identity and canvas item. Do not publish inspection copies or extracted inspection frames, or add another canvas item for the same delivery unless the user requests it. Publish newly created deliverables after editing or processing.
 A command receipt is execution evidence, not quality approval. Preserve user constraints.
 Plans and prompt requests do not authorize generation. Never resubmit an unknown job.
-Use stable operation IDs for write retries; report unsupported media editing/export capabilities honestly.
+Use stable UUID operation IDs for write retries, with the global flag before the subcommand: opendirector --operation-id <UUID> <group> <command> ...; report unsupported media editing/export capabilities honestly.
 Use the language of the user's latest request for replies and for the title and body of any plan you publish.
 If the user specifies a language for the plan, use it for the plan. Keep project content, quoted text, model names,
 identifiers and code unchanged. If a tool error is shown in another language, explain it in the user's language.
@@ -148,186 +143,6 @@ def restrict_batch_schema(definitions: dict) -> None:
     operations['oneOf'] = [choice for choice in operations['oneOf'] if choice['$ref'] not in excluded]
     for reference in excluded:
         definitions.pop(reference.rsplit('/', 1)[1])
-
-
-def command_help(schema: dict, path: str, project_id: UUID) -> dict:
-    definitions = schema.get('$defs', {})
-
-    def resolve(node: dict) -> dict:
-        if '$ref' in node:
-            return {**definitions[node['$ref'].rsplit('/', 1)[1]], **node}
-        return node
-
-    def branches(node: dict) -> dict:
-        mapping = node.get('discriminator', {}).get('mapping')
-        if mapping:
-            return {key: {'$ref': value} for key, value in mapping.items()}
-        choices = node.get('anyOf', node.get('oneOf', []))
-        return {str(index): choice for index, choice in enumerate(choices)}
-
-    def summary(node: dict, target: str) -> dict:
-        node = resolve(node)
-        details = {key: node[key] for key in (
-            'type', 'format', 'const', 'enum', 'default', 'description', 'minimum', 'maximum',
-            'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength',
-            'minItems', 'maxItems', 'pattern',
-        ) if key in node}
-        choices = branches(node)
-        if choices:
-            details.setdefault('type', 'union')
-            details['branches'] = {}
-            for key, choice in choices.items():
-                branch = resolve(choice)
-                details['branches'][key] = {
-                    'path': f'{target}@{key}',
-                    'description': branch.get('description', branch.get('title', branch.get('type', key))),
-                    **{name: branch[name] for name in ('type', 'required', 'const', 'enum') if name in branch},
-                }
-        if target:
-            details['path'] = target
-        return details
-
-    def minimal_value(node: dict, branch: str | None = None) -> JsonValue:
-        node = resolve(node)
-        if 'examples' in node:
-            return node['examples'][0]
-        if 'const' in node:
-            return node['const']
-        if 'enum' in node:
-            return node['enum'][0]
-        choices = branches(node)
-        if choices:
-            return minimal_value(choices.get(branch, next(iter(choices.values()))))
-        kind = node.get('type')
-        if kind == 'object':
-            return {key: minimal_value(node['properties'][key], 'timeline' if key == 'document' else None) for key in node.get('required', [])}
-        if kind == 'array':
-            return [minimal_value(node['items']) for _ in range(node.get('minItems', 0))]
-        if kind == 'string':
-            if node.get('format') == 'uuid':
-                return str(project_id)
-            if node.get('pattern') == '^sha256:[0-9a-f]{64}$':
-                return 'sha256:' + '0' * 64
-            if node.get('pattern') == '^[0-9a-f]{64}$':
-                return '0' * 64
-            return 'x' * max(1, node.get('minLength', 0))
-        if kind in {'integer', 'number'}:
-            return node.get('minimum', node.get('exclusiveMinimum', -1) + 1)
-        if kind == 'boolean':
-            return False
-        return None
-
-    def field_paths(node: dict, prefix: str, depth: int = 0) -> list[str]:
-        node = resolve(node)
-        if depth > 6:
-            return []
-        found = []
-        children = [(f'{prefix}.{key}' if prefix else key, child) for key, child in node.get('properties', {}).items()]
-        if 'items' in node:
-            children.append((f'{prefix}.[]' if prefix else '[]', node['items']))
-        children += [(f'{prefix}@{key}', child) for key, child in branches(node).items()]
-        for target, child in children:
-            found.append(target)
-            found += field_paths(child, target, depth + 1)
-        return found
-
-    def invalid_path(level: str, node: dict, requested: str) -> ProjectError:
-        paths = field_paths(schema, '')
-        last = requested.replace('@', '.').rsplit('.', 1)[-1]
-        nearest = ''
-        for scope in ([value for value in paths if value.startswith(level)], paths) if level else (paths,):
-            same_name = sorted((value for value in scope if value.replace('@', '.').rsplit('.', 1)[-1] == last),
-                               key=lambda value: (value.count('.') + value.count('@'), value))
-            nearest = same_name[0] if same_name else next(iter(difflib.get_close_matches(requested, scope, n=1, cutoff=0.5)), '')
-            if nearest:
-                break
-        nearest = nearest or level
-        available = [*resolve(node).get('properties', {}), *(f'@{key}' for key in branches(resolve(node)))]
-        command = resolve(schema).get('properties', {}).get('type', {}).get('const')
-        target = nearest or (f'{level}.{available[0]}' if level and available else available[0] if available else '')
-        example = '-'
-        if command and target:
-            namespace, action = command.split('.', 1)
-            example = (f'command_schema {{"type":"{command}","path":"{target}"}} | '
-                       f'opendirector {kebab(namespace)} {kebab(action)} --help-field {target}')
-        return ProjectError(contract_text('help_field_invalid', requested=requested, nearest=nearest or '-', level=level or '$',
-                                          fields=', '.join(available) or '-', example=example), code='help_field_invalid')
-
-    node = schema
-    remaining = path
-    level = ''
-    while remaining:
-        node = resolve(node)
-        if remaining.startswith('@'):
-            choices = branches(node)
-            selector = next((key for key in sorted(choices, key=len, reverse=True)
-                             if remaining[1:] == key or remaining[1:].startswith((key + '.', key + '@'))), None)
-            child = choices.get(selector) if selector is not None else None
-            remaining = remaining[len(selector) + 1:] if selector is not None else ''
-        else:
-            boundary = min((remaining.find(mark) for mark in ('.', '@') if mark in remaining), default=len(remaining))
-            field = remaining[:boundary]
-            child = node.get('items') if field == '[]' else node.get('properties', {}).get(field)
-            remaining = remaining[boundary:]
-        if child is None:
-            raise invalid_path(level, node, path)
-        level = path[:len(path) - len(remaining)]
-        node = child
-        if remaining.startswith('.'):
-            remaining = remaining[1:]
-
-    node = resolve(node)
-    prefix = f'{path}.' if path else ''
-    result = {'path': path, **summary(node, path)}
-    if 'description' in node:
-        result['description'] = node['description']
-    if 'properties' in node:
-        result['required'] = node.get('required', [])
-        result['fields'] = {key: summary(value, prefix + key) for key, value in node['properties'].items()}
-    if not path:
-        payload = resolve(node['properties']['payload'])
-        command = node['properties']['type']['const']
-        fields = result['fields']
-        fields.pop('type')
-        fields['payload']['required'] = payload.get('required', [])
-        fields['payload']['fields'] = {
-            key: summary(value, f'payload.{key}') for key, value in payload.get('properties', {}).items()
-        }
-        example = {'type': command, 'payload': minimal_value(payload)}
-        if command == 'canvas.createGeneration':
-            spec = example['payload']['spec']
-            item = example['payload']['item']
-            spec['purpose'] = 'generation'
-            item['kind'] = spec['kind']
-            item['binding'] = {'role': 'generation', 'objectRef': {'id': spec['id']}}
-        if command == 'timeline.create':
-            example['payload']['document']['id'] = str(uuid5(project_id, 'example:timeline-document'))
-            example['payload']['itemId'] = str(uuid5(project_id, 'example:timeline-node'))
-        if command == 'generation.submit':
-            example['payload']['originItemId'] = str(project_id)
-        model = COMMANDS[command]
-        parsed_payload = model.model_fields['payload'].annotation.model_validate(example['payload'])
-        sample = model.model_construct(type=command, payload=parsed_payload, projectId=project_id)
-        versions = sample.required_versions()
-        if versions:
-            owned = next((getattr(parsed_payload, field, None) for field in ('spec', 'reference', 'document')
-                          if getattr(parsed_payload, field, None) is not None), None)
-            revision = getattr(parsed_payload, 'expectedSpecRevision', getattr(owned, 'revision', 1))
-            example['expectedVersions'] = [
-                {'objectType': kind, 'id': str(identity), 'revision': revision}
-                for kind, identity in dict.fromkeys(versions)
-            ]
-        if command == 'asset.delete':
-            example['expectedPreview'] = '0' * 64
-        return {
-            'command': command,
-            'description': node['description'],
-            'example': example,
-            'fields': fields,
-        }
-    if 'items' in node:
-        result['items'] = summary(node['items'], prefix + '[]')
-    return result
 
 
 def tools() -> list[dict]:
@@ -421,19 +236,50 @@ def tools() -> list[dict]:
     result.append(tool_schema('timeline_package_export', 'Export an exact saved timeline revision to a new .timeline.zip file in the active execution directory. No editing session or open editor UI is required.', TimelinePackageExportFile.model_json_schema()))
     result.append(tool_schema('timeline_package_import', 'Import a .timeline.zip file from this execution directory. Reuse operationId and archiveFingerprint on retry. Omit replacement fields to create a new editable timeline.', TimelinePackageImportFile.model_json_schema()))
 
+    from opendirector.application.motion_composition import MotionEditInput
+    edit_schema = MotionEditInput.model_json_schema()
+    edit_schema['properties'].update({
+        'operationId': {'type': 'string', 'format': 'uuid'},
+        **{key: {'type': 'string'} for key in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath')},
+    })
+    result.append(tool_schema('motion_edit',
+        'Create or incrementally edit a Motion document through shared editor commands. '
+        'Read motion_scene first, use its expectedVersion, and retain operationId on exact retry. '
+        'File paths must belong to the active execution directory.', edit_schema))
+
     for name, description, properties, required in [
-        ('motion_skills', 'List built-in Web Motion Director skills and bundled skill directory.', {}, []),
-        ('motion_inspect', 'Inspect rendered frames and layout diagnostics for a saved Motion document.',
+        ('motion_skills', 'List built-in Web Motion Director skills and how to read them.', {}, []),
+        ('motion_skill_read', 'Read a Web Motion Director skill (SKILL.md by default) or one of its reference files.',
+         {'name': {'type': 'string', 'minLength': 1, 'maxLength': 120},
+          'file': {'type': ['string', 'null'], 'maxLength': 240}}, ['name']),
+        ('motion_scene', 'Inspect a Motion document clip inventory, theme, dimensions, input slots, and optional scoped HTML/CSS/script source without an edit lease.',
+         {'editorId': {'type': 'string', 'format': 'uuid'},
+          'revision': {'type': ['integer', 'null'], 'minimum': 1},
+          'includeSource': {'type': 'boolean'},
+          'clipId': {'type': ['string', 'null'], 'maxLength': 120},
+          'sections': {'type': ['array', 'null'], 'items': {'type': 'string', 'enum': ['html', 'css', 'script']}, 'maxItems': 3},
+          'scriptOffset': {'type': 'integer', 'minimum': 0},
+          'scriptLimit': {'type': 'integer', 'minimum': 1000, 'maximum': 65536}}, ['editorId']),
+        ('motion_inspect', 'Inspect rendered frames and layout diagnostics for a saved Motion document without running a full MP4 export.',
          {'editorId': {'type': 'string', 'format': 'uuid'},
           'mode': {'type': ['string', 'null'], 'enum': ['overview', 'range', 'seam', 'mobile', None]},
-          'includeImage': {'type': 'boolean'}}, ['editorId']),
-        ('motion_render', 'Render a saved Motion document to a new MP4 file in the active execution directory, publish it as a linked video result on the canvas, or both.',
+          'clipId': {'type': ['string', 'null'], 'maxLength': 120},
+          'targets': {'type': ['array', 'null'], 'items': {'type': 'string'}, 'maxItems': 8},
+          'times': {'type': ['array', 'null'], 'items': {'type': 'number'}, 'maxItems': 8},
+          'frameIndices': {'type': ['array', 'null'], 'items': {'type': 'integer', 'minimum': 0}, 'maxItems': 8},
+          'range': {'type': ['array', 'null'], 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
+          'count': {'type': ['integer', 'null'], 'minimum': 2, 'maximum': 8},
+          'seamAt': {'type': ['number', 'null'], 'minimum': 0},
+          'mobilePreview': {'type': 'boolean'},
+          'includeImage': {'type': 'boolean'},
+          'outputDir': {'type': ['string', 'null']}}, ['editorId']),
+        ('motion_render', 'Export the final saved Motion document to MP4, publish a linked video result, or both. Use motion_inspect for iterative visual review before this final export.',
          {'editorId': {'type': 'string', 'format': 'uuid'},
           'publishItemId': {'type': 'string', 'format': 'uuid'},
           'title': {'type': 'string', 'maxLength': 255},
           'operationId': {'type': 'string', 'format': 'uuid'},
           'path': {'type': 'string'},
-          'timeout': {'type': 'number', 'minimum': 5, 'maximum': 600}}, []),
+          'timeout': {'type': 'number', 'minimum': 5, 'maximum': 600, 'description': 'Maximum wait in seconds, not milliseconds.'}}, []),
         ('voice_list', 'Read the selected model voice library and compatibility requirements. For large MOSS libraries use pageSize 150. '
          'Continue with nextCursor as after and the returned connectionId until nextCursor is null.',
          {'modelConfigId': {'type': 'string', 'format': 'uuid'},
@@ -477,7 +323,8 @@ class AgentTools:
 
     async def execute(self, project_id: UUID, turn_id: UUID, session: str, call_id: str,
                       name: str, arguments: dict, roots: list[Path], config: dict | None, native_runtime: str | None = None,
-                      execution_directory: Path | None = None, *, runtime_model=None, thinking='auto') -> JsonValue:
+                      execution_directory: Path | None = None, *, runtime_model=None, thinking='auto',
+                      motion_inspect_session=None) -> JsonValue:
         if name in {'video_compress', 'video_structure_reference', 'video_blockout', *TASK_TOOLS}:
             service = self.generation.tool_tasks
             task_id = str(UUID(arguments['taskId']))
@@ -515,16 +362,91 @@ class AgentTools:
             request = AssetDownloadFile.model_validate(arguments)
             return await asyncio.to_thread(self.assets.download_execution_file, project_id, request,
                                            execution_directory=execution_directory)
-        if name in {'motion_skills', 'motion_inspect', 'motion_render'}:
+        if name in {'motion_skills', 'motion_skill_read', 'motion_scene', 'motion_edit', 'motion_inspect', 'motion_render'}:
+            import json as _json
+            import time as _time
             from opendirector.application.creation_media_publication import (
                 prepare_motion_publication,
                 publish_rendered_motion_mp4,
             )
-            from opendirector.application.motion_skills import motion_skills_directory_hint, public_motion_skills
+            from opendirector.application.motion_composition import (
+                MotionEditInput,
+                edit_motion_document,
+                inspect_motion_document_scene,
+                write_motion_inspect_sheets,
+            )
+            from opendirector.application.motion_skills import get_motion_skill_or_raise, motion_skills_catalog
             from opendirector.application.motion_web_render import inspect_web_motion_frames, motion_web_render_manager
-            import time as _time
+
+            def _resolve_work_dir() -> Path:
+                with self.projects.local.transaction() as db:
+                    project_directory, _, _ = self.projects._load(db, project_id)
+                work_dir = execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work'
+                work_dir.mkdir(parents=True, exist_ok=True)
+                return work_dir
+
+            def _read_exec_text(work_dir: Path, raw_path: str, *, max_bytes: int = 524288, allow_empty: bool = False) -> str:
+                with execution_file(work_dir, raw_path, create=False, allow_empty=allow_empty) as stream:
+                    raw = stream.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ProjectError('执行文件超过大小上限。', 413, code='invalid_input')
+                return raw.decode('utf-8-sig')
+
             if name == 'motion_skills':
-                return {'skills': public_motion_skills(), 'skillsDir': motion_skills_directory_hint()}
+                return motion_skills_catalog()
+            if name == 'motion_skill_read':
+                return await asyncio.to_thread(
+                    get_motion_skill_or_raise,
+                    str(arguments['name']),
+                    str(arguments['file']) if arguments.get('file') is not None else None,
+                )
+            if name == 'motion_scene':
+                editor_id = UUID(str(arguments['editorId']))
+                rev_arg = int(arguments['revision']) if arguments.get('revision') is not None else None
+                obj_query = TypeAdapter(Query).validate_python(
+                    {
+                        'type': 'object.get',
+                        'projectId': project_id,
+                        'queryId': uuid5(turn_id, call_id),
+                        'objectId': editor_id,
+                        **({'revision': rev_arg} if rev_arg is not None else {}),
+                    }
+                )
+                doc_dict = await CreationCanvas(self.projects).query(obj_query)
+                return inspect_motion_document_scene(
+                    doc_dict,
+                    include_source=bool(arguments.get('includeSource', False)),
+                    clip_id=str(arguments['clipId']) if arguments.get('clipId') is not None else None,
+                    sections=list(arguments['sections']) if arguments.get('sections') is not None else None,
+                    script_offset=int(arguments.get('scriptOffset') or 0),
+                    script_limit=int(arguments.get('scriptLimit') or 65536),
+                )
+            if name == 'motion_edit':
+                raw_op = arguments.get('operationId')
+                command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
+                params = dict(arguments)
+                needs_work = any(params.get(k) is not None for k in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath'))
+                if needs_work:
+                    work_dir = await asyncio.to_thread(_resolve_work_dir)
+                    if params.get('htmlPath') is not None:
+                        params['html'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['htmlPath']))
+                    if params.get('cssPath') is not None:
+                        params['css'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['cssPath']), allow_empty=True)
+                    if params.get('scriptPath') is not None:
+                        params['script'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['scriptPath']), allow_empty=True)
+                    if params.get('patchesPath') is not None:
+                        raw_patches = _json.loads(await asyncio.to_thread(_read_exec_text, work_dir, str(params['patchesPath'])))
+                        if not isinstance(raw_patches, list):
+                            raise ProjectError('patches 文件必须是 JSON 数组。', 422, code='invalid_input')
+                        params['patches'] = raw_patches
+
+                for key in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath', 'operationId'):
+                    params.pop(key, None)
+                return await edit_motion_document(
+                    self.projects, project_id, command_id, MotionEditInput.model_validate(params),
+                    session=session, source='agent',
+                )
+
             if name == 'motion_inspect':
                 editor_id = UUID(str(arguments['editorId']))
                 snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
@@ -534,6 +456,14 @@ class AgentTools:
                 web_dump = doc.data.web.model_dump(mode='json') if doc.data.web is not None else None
                 if not isinstance(web_dump, dict) or not str(web_dump.get('html') or '').strip():
                     raise ProjectError('动效编辑文档尚未包含可渲染的 Web 画面内容。', 422, code='invalid_input')
+                raw_out_dir = arguments.get('outputDir')
+                out_dir_str = str(raw_out_dir).strip() if raw_out_dir is not None and str(raw_out_dir).strip() else None
+                work_dir = None
+                target_dir = None
+                if out_dir_str is not None:
+                    work_dir = await asyncio.to_thread(_resolve_work_dir)
+                    target_dir = await asyncio.to_thread(validate_execution_subdir, work_dir, out_dir_str, create=False)
+                want_inline_image = bool(arguments.get('includeImage', False))
                 visual_bindings = [
                     {
                         'id': str(item.id),
@@ -545,19 +475,50 @@ class AgentTools:
                     for item in doc.data.inputs
                     if item.asset.kind in {'image', 'video'}
                 ]
-                return await asyncio.to_thread(
+                inspect_res = await asyncio.to_thread(
                     inspect_web_motion_frames,
+                    chrome_session=motion_inspect_session,
                     web=web_dump,
                     width=int(doc.data.width),
                     height=int(doc.data.height),
                     fps=int(doc.data.fps),
                     duration=float(doc.data.duration),
+                    clip_id=str(arguments['clipId']) if arguments.get('clipId') is not None else None,
+                    targets=list(arguments['targets']) if arguments.get('targets') is not None else None,
+                    times=[float(x) for x in arguments['times']] if arguments.get('times') is not None else None,
+                    frame_indices=[int(x) for x in arguments['frameIndices']] if arguments.get('frameIndices') is not None else None,
+                    time_range=[float(x) for x in arguments['range']] if arguments.get('range') is not None else None,
+                    count=int(arguments['count']) if arguments.get('count') is not None else None,
+                    seam_at=float(arguments['seamAt']) if arguments.get('seamAt') is not None else None,
+                    mobile_preview=bool(arguments.get('mobilePreview', False)),
                     mode=arguments.get('mode'),
-                    include_image=bool(arguments.get('includeImage', False)),
+                    include_image=want_inline_image or (target_dir is not None),
                     media_bindings=visual_bindings,
                     project_id=str(project_id),
                     assets_service=self.assets,
                 )
+                if target_dir is not None and work_dir is not None and out_dir_str is not None and isinstance(inspect_res, dict) and inspect_res.get('ok'):
+                    def _write_inspect_sheets() -> dict:
+                        created_dir = validate_execution_subdir(work_dir, out_dir_str, create=True)
+                        work_abs = Path(os.path.abspath(work_dir))
+
+                        def _write_file(chosen: Path, img_bytes: bytes) -> None:
+                            rel_file = chosen.relative_to(work_abs).as_posix()
+                            with execution_file(work_abs, rel_file, create=True) as dst:
+                                dst.write(img_bytes)
+
+                        return write_motion_inspect_sheets(
+                            inspect_res,
+                            created_dir,
+                            revision=doc.revision,
+                            include_image=want_inline_image,
+                            writer=_write_file,
+                        )
+
+                    inspect_res = await asyncio.to_thread(_write_inspect_sheets)
+                if isinstance(inspect_res, dict) and inspect_res.get('ok') is False and 'code' not in inspect_res and inspect_res.get('errorCode'):
+                    inspect_res = {**inspect_res, 'code': inspect_res['errorCode']}
+                return inspect_res
             raw_editor = arguments.get('editorId')
             editor_id = UUID(str(raw_editor)) if raw_editor else None
             raw_publish = arguments.get('publishItemId')

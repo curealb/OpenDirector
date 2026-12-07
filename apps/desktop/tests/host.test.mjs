@@ -15,13 +15,12 @@ test('Host readiness rejects foreign origins and malformed control messages', ()
   assert.equal(eventSchema.safeParse({ ...ready, url: 'http://127.0.0.1:23456' }).success, true);
 });
 
-test('Proxy authenticates only the owned Host and streams media range responses', async () => {
-  const host = { url: 'http://127.0.0.1:23456', token: 'private-token' };
+test('Proxy forwards only the owned Host and streams media range responses', async () => {
+  const host = { url: 'http://127.0.0.1:18000' };
   let calls = 0;
   const fetcher = async (url, options) => {
     calls += 1;
     assert.equal(url, host.url + '/api/media');
-    assert.equal(options.headers.get('x-opendirector-desktop'), host.token);
     assert.equal(options.headers.get('range'), 'bytes=2-4');
     assert.equal(options.headers.has('cookie'), false);
     assert.equal(options.redirect, 'manual');
@@ -56,9 +55,9 @@ test('Command registration preserves existing files and supports repeated instal
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('Proxy never follows redirects carrying the desktop credential', async () => {
+test('Proxy never follows redirects from the local Host', async () => {
   const response = await proxyRequest(new Request('opendirector://app/api/test'),
-    { url: 'http://127.0.0.1:23456', token: 'private' },
+    { url: 'http://127.0.0.1:18000' },
     async () => new Response(null, { status: 302, headers: { location: 'https://other.test' } }));
   assert.equal(response.status, 502);
 });
@@ -93,7 +92,7 @@ test('Proxy can forward the first upload chunk before the producer finishes', as
   producer.enqueue(Uint8Array.of(1, 2, 3));
 
   let firstChunk;
-  const forwarded = proxyRequest(request, { url: 'http://127.0.0.1:12345', token: 'private' },
+  const forwarded = proxyRequest(request, { url: 'http://127.0.0.1:18000' },
     async (_url, options) => {
       assert.equal(options.method, 'PUT');
       assert.equal(options.duplex, 'half');

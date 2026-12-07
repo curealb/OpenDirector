@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 
@@ -17,14 +16,13 @@ export const eventSchema = z.discriminatedUnion('type', [
 ]);
 
 export class Host {
-  token = randomBytes(32).toString('hex');
   url;
   pending = new Map();
   nextId = 0;
   stopping = false;
   shutdownComplete = false;
 
-  constructor({ python, env, directory, log, onExit }) {
+  constructor({ python, env, directory, log, onExit, port }) {
     this.child = spawn(python, ['-I', '-B', '-m', 'opendirector_api.desktop'], {
       cwd: directory, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
@@ -66,7 +64,8 @@ export class Host {
       });
     });
     this.child.stdin.on('error', () => {}); // Exit is reported by the child close event.
-    this.child.stdin.write(JSON.stringify({ type: 'initialize', version: 1, token: this.token }) + '\n');
+    const init = port === undefined ? { type: 'initialize', version: 1 } : { type: 'initialize', version: 1, port };
+    this.child.stdin.write(JSON.stringify(init) + '\n');
   }
 
   registerSession(sessionId) {
@@ -106,8 +105,7 @@ export async function proxyRequest(request, host, fetcher) {
   const target = new URL(incoming.pathname + incoming.search, host.url);
   if (target.origin !== new URL(host.url).origin) return new Response(null, { status: 403 });
   const headers = new Headers(request.headers);
-  for (const name of ['host', 'origin', 'cookie', 'authorization', 'connection', 'content-length', 'x-opendirector-desktop']) headers.delete(name);
-  headers.set('X-OpenDirector-Desktop', host.token);
+  for (const name of ['host', 'origin', 'cookie', 'authorization', 'connection', 'content-length']) headers.delete(name);
   const upload = request.method === 'PUT' && /^\/api\/creation\/projects\/[^/]+\/uploads\/[^/]+$/.test(incoming.pathname);
   const options = {
     method: request.method, headers, redirect: 'manual', credentials: 'omit', cache: 'no-store', signal: request.signal,

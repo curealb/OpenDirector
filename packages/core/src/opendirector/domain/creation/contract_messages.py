@@ -3,6 +3,109 @@ import re
 from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
+    'motion_source_limit': (
+        '动效 {section} 超过 {limit} 字符上限（当前 {size} 字符）。请缩短内容。',
+        'Motion {section} exceeds the {limit} character limit ({size} characters). Shorten the source.',
+    ),
+    'motion_theme_object': ('主题配置必须是对象。', 'theme must be a JSON object.'),
+    'motion_theme_fields': (
+        '不支持的主题字段：{fields}。支持字段：{allowed}。',
+        'Unsupported theme fields: {fields}. Allowed fields: {allowed}.',
+    ),
+    'motion_theme_color': (
+        '主题颜色 {field} 无效，请使用六位十六进制颜色。',
+        'Invalid theme color {field}. Use #RRGGBB.',
+    ),
+    'motion_version_invalid': (
+        '请提供动效文档 {editor} 的有效正整数版本，且与期望版本号一致。',
+        'Supply editor_document:{editor}:REVISION with a positive integer revision matching expectedRevision.',
+    ),
+    'motion_kind_invalid': ('目标文档必须为动效文档。', 'The target document must have kind=motion.'),
+    'motion_document_invalid': ('动效文档字段校验失败：{fields}。', 'Motion document validation failed for fields: {fields}.'),
+    'motion_edit_failed': (
+        '动效编辑未通过校验，请检查片段、样式或脚本参数后重试。',
+        'Motion edit did not pass validation. Check the clip, stylesheet, or script parameters and retry.',
+    ),
+    'role_restricted': (
+        '动效片段已锁定，无法修改、重排或删除：{clips}。如需修改请显式启用解锁。',
+        'Locked motion clip(s) cannot be modified, reordered, or removed: {clips}. Pass unlock=true to edit locked clips.',
+    ),
+    'motion_html_empty': (
+        '页面源码必须包含至少一个带片段 ID 的非空元素。',
+        'html must be a non-empty HTML/SVG string containing [data-clip-id] clips.',
+    ),
+    'motion_script_invalid': (
+        '动效脚本未通过语法或安全校验，请检查脚本后重试。',
+        'Motion script failed syntax or safety validation. Check script and retry.',
+    ),
+    'motion_patches_empty': (
+        '补丁列表不能为空。',
+        'patches must be a non-empty list.',
+    ),
+    'motion_clip_not_found': (
+        '未找到目标动效片段：{clips}。',
+        'Target motion clip(s) not found: {clips}.',
+    ),
+    'motion_patch_noop': (
+        '本次补丁未产生有效变化，提供的值与当前覆盖项一致。',
+        'Patch produced no effective changes; supplied values already match current overrides.',
+    ),
+    'motion_upsert_args_invalid': (
+        '更新或插入片段需要提供片段 ID 与非空页面源码。',
+        'upsert_clip requires clipId and non-empty html.',
+    ),
+    'motion_find_not_found': (
+        '在当前 {section} 中未找到目标查找片段，请先读取对应源码后再修改。',
+        'Target find snippet was not found in current {section}. Read the current source with motion scene before patching.',
+    ),
+    'motion_find_ambiguous': (
+        '目标查找片段在当前 {section} 中匹配了 {count} 处，请补充更多上下文或启用全部替换。',
+        'find matched {count} times in current {section}. Supply more surrounding context or pass replaceAll=true.',
+    ),
+    'motion_patch_args_invalid': (
+        '请提供查找与替换片段，或提供完整的 {section} 源码。',
+        'Provide either find and replace, or the full {section} source.',
+    ),
+    'motion_ids_empty': (
+        '片段 ID 列表不能为空。',
+        'ids must be a non-empty list.',
+    ),
+    'motion_position_invalid': (
+        '不支持的层级位置：{position}。可选值：置顶、置底、上移一层、下移一层。',
+        'Unsupported layer position: {position}. Allowed values: front, back, forward, backward.',
+    ),
+    'motion_inspect_sheet_limit': (
+        '检帧输出目录中的同名文件过多，请更换目录。',
+        'Too many inspect contact-sheet files in the output directory. Choose another directory.',
+    ),
+    'motion_theme_empty': (
+        '请至少提供一个主题颜色字段或时长。',
+        'Supply at least one theme color or duration.',
+    ),
+    'motion_action_invalid': (
+        '不支持的动效编辑操作：{action}。',
+        'Unsupported Motion edit action: {action}.',
+    ),
+    'motion_skill_not_found': (
+        '未找到动效导演技能或参考文件：{name}/{file}。请先查看可用技能列表。',
+        'Motion Director skill or reference file not found: {name}/{file}. Run motion skills to list available skills.',
+    ),
+    'motion_skill_invalid': (
+        '无法读取动效导演技能文件：{name}/{file}。请使用技能目录内不超过 65536 字节的受支持文本或配置格式文件。',
+        'Cannot read Motion Director skill file: {name}/{file}. Use an md, txt or json file within the skill directory, at most 65536 bytes.',
+    ),
+    'motion_create_action': (
+        '新建动效文档请使用文件保存操作。',
+        'Use save_files to create a Motion document.',
+    ),
+    'motion_position_required': (
+        '创建动效画布节点需要同时提供横纵坐标。',
+        'Supply both x and y to create a Motion canvas node.',
+    ),
+    'motion_editor_required': (
+        '修改已有动效文档需要提供文档 ID。',
+        'Supply editorId to edit an existing Motion document.',
+    ),
     'version_required': (
         'expectedVersions 缺少本命令修改对象的当前版本。请读取每个对象的当前版本（query object.get --object-id ID），'
         '并一次全部提供：expectedVersions += [{entries}]；CLI：{options}',

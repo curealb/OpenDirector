@@ -177,17 +177,24 @@ try {
     await page
       .getByLabel("API Key", { exact: true })
       .fill("kling-browser-fixture-only");
-    await page.getByText(text.summary, { exact: true }).waitFor();
-    await page.getByText("720P / 1080P", { exact: true }).waitFor();
-    await page
-      .getByRole("checkbox", { name: "kling-4.0", exact: true })
-      .check();
-    await page
-      .getByRole("checkbox", { name: "kling-4.0-flash", exact: true })
-      .check();
-    await page.getByText(text.flashSummary, { exact: true }).waitFor();
-    await page.getByText("720P", { exact: true }).waitFor();
-    await page
+    const modelRow = (id) =>
+      page.locator(".cw-model-option").filter({
+        has: page.getByRole("checkbox", { name: id, exact: true }),
+      });
+    const standardRow = modelRow("kling-4.0");
+    const flashRow = modelRow("kling-4.0-flash");
+    for (const [row, id] of [
+      [standardRow, "kling-4.0"],
+      [flashRow, "kling-4.0-flash"],
+    ]) {
+      await row.getByRole("checkbox", { name: id, exact: true }).check();
+      await row.locator(".cw-model-row-toggle").click();
+    }
+    await standardRow.getByText(text.summary, { exact: true }).waitFor();
+    await standardRow.getByText("720P / 1080P", { exact: true }).waitFor();
+    await flashRow.getByText(text.flashSummary, { exact: true }).waitFor();
+    await flashRow.getByText("720P", { exact: true }).waitFor();
+    await standardRow
       .getByText("720P / 1080P", { exact: true })
       .scrollIntoViewIfNeeded();
     await page.screenshot({

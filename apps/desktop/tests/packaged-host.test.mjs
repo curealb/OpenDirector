@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { Host } from '../src/host.mjs';
 
 const runtime = process.env.OPENDIRECTOR_DESKTOP_RUNTIME;
-test('Packaged Python starts privately, inspects work, rejects unauthenticated media and stops on EOF', { skip: !runtime }, async () => {
+test('Packaged Python serves local web and API, writes discovery file, inspects work and stops on EOF', { skip: !runtime }, async () => {
   const root = resolve(runtime);
   const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
   const directory = await mkdtemp(join(tmpdir(), 'od-host-'));
@@ -21,12 +21,15 @@ test('Packaged Python starts privately, inspects work, rejects unauthenticated m
       onExit: () => {} });
     const ready = await host.ready;
     assert.equal(ready.runtime.agent, '1.19.5');
-    for (const path of ['/', '/api/health']) assert.equal((await fetch(host.url + path)).status, 403);
+    assert.equal((await fetch(host.url + '/')).status, 200);
+    assert.equal((await fetch(host.url + '/api/health')).status, 403);
+    const discovery = JSON.parse(await readFile(join(directory, '.opendirector/server.json'), 'utf8'));
+    assert.equal(discovery.url, host.url);
+    assert.equal(discovery.mode, 'desktop');
     const response = await fetch(host.url + '/api/health', { headers: {
-      'X-OpenDirector-Desktop': host.token, 'X-OpenDirector-Request': '1' } });
+      'X-OpenDirector-Request': '1' } });
     assert.deepEqual(await response.json(), { status: 'ok' });
-    const threeLicense = await fetch(host.url + '/assets/motion-templates/LICENSE', { headers: {
-      'X-OpenDirector-Desktop': host.token, 'X-OpenDirector-Request': '1' } });
+    const threeLicense = await fetch(host.url + '/assets/motion-templates/LICENSE');
     assert.equal(threeLicense.status, 200);
     assert.match(await threeLicense.text(), /three\.js authors/);
     const ownSession = randomUUID();
@@ -34,7 +37,7 @@ test('Packaged Python starts privately, inspects work, rejects unauthenticated m
     host.registerSession(ownSession);
     for (const [session, name] of [[ownSession, 'Owned'], [otherSession, 'Other']]) {
       const projectId = randomUUID();
-      const headers = { 'X-OpenDirector-Desktop': host.token, 'X-OpenDirector-Request': '1',
+      const headers = { 'X-OpenDirector-Request': '1',
         'X-OpenDirector-Session': session, 'Content-Type': 'application/json' };
       const response = await fetch(host.url + `/api/creation/projects/${projectId}/commands`, {
         method: 'POST', headers, body: JSON.stringify({ commandId: randomUUID(), projectId,

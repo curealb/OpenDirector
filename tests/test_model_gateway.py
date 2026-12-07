@@ -153,9 +153,9 @@ def test_failure_before_response_headers_has_a_bounded_error(tmp_path, monkeypat
         def handler(_):
             raise httpx.ConnectError('private-token')
         if kind == 'validation':
-            def rejected(*args):
+            def rejected(*args, **kwargs):
                 raise ProjectError('private-token', 413)
-            monkeypatch.setattr('opendirector.agent.model_gateway.chat_payload', rejected)
+            monkeypatch.setattr('opendirector.agent.model_gateway.gateway_chat_payload', rejected)
         async with gateway_server(tmp_path, handler) as (_, url):
             async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
                 async with request(client, url) as response:
@@ -191,7 +191,23 @@ def test_empty_upstream_body_is_explicitly_terminated(tmp_path):
 
 
 def test_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission(tmp_path):
+    from opendirector.integrations.chat_completions import gateway_output_limit
+    from opendirector_api.agent import _assistant_request
+
     seen_payloads = []
+    cases = [
+        ({'id': 'c1', 'kind': 'agent', 'modelId': 'gpt-5', 'url': 'https://api.openai.com/v1', 'apiKey': 'sk-test'}, 'auto', {'max_tokens': 4096}, ('max_completion_tokens', 32768)),
+        ({'id': 'c2', 'kind': 'agent', 'modelId': 'gpt-5', 'url': 'https://api.openai.com/v1', 'apiKey': 'sk-test'}, 'high', {'max_tokens': 4096}, ('max_completion_tokens', 65536)),
+        ({'id': 'c3', 'kind': 'agent', 'modelId': 'gpt-4o', 'url': 'https://api.openai.com/v1', 'apiKey': 'sk-test'}, 'high', {'max_tokens': 4096}, ('max_completion_tokens', 8192)),
+        ({'id': 'c4', 'kind': 'agent', 'modelId': 'gpt-4.1', 'url': 'https://api.openai.com/v1', 'apiKey': 'sk-test'}, 'high', {'max_tokens': 4096}, ('max_completion_tokens', 8192)),
+        ({'id': 'c5', 'kind': 'agent', 'modelId': 'deepseek-reasoner', 'url': 'https://api.deepseek.com/v1', 'apiKey': 'sk-ds'}, 'auto', {'max_completion_tokens': 1024}, ('max_tokens', 65536)),
+        ({'id': 'c6', 'kind': 'agent', 'modelId': 'deepseek-reasoner', 'url': 'https://api.deepseek.com/v1', 'apiKey': 'sk-ds'}, 'high', {'max_tokens': 1024}, ('max_tokens', 131072)),
+        ({'id': 'c7', 'kind': 'agent', 'modelId': 'deepseek-chat', 'url': 'https://api.deepseek.com/v1', 'apiKey': 'sk-ds'}, 'auto', {'max_tokens': 1024}, ('max_tokens', 57344)),
+        ({'id': 'c8', 'kind': 'agent', 'modelId': 'deepseek-chat', 'url': 'https://api.deepseek.com/v1', 'apiKey': 'sk-ds'}, 'high', {'max_tokens': 1024}, ('max_tokens', 65536)),
+        ({'id': 'c9', 'kind': 'agent', 'modelId': 'qwen-plus', 'url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'apiKey': 'sk-q'}, 'auto', {'max_tokens': 1024}, ('max_tokens', 8192)),
+        ({'id': 'c10', 'kind': 'agent', 'modelId': 'deepseek-r1-distill-7b', 'url': 'http://localhost:8000/v1', 'apiKey': ''}, 'high', {'max_tokens': 1024}, ('max_tokens', 8192)),
+        ({'id': 'c11', 'kind': 'agent', 'modelId': 'gpt-5', 'url': 'http://localhost:8000/v1', 'apiKey': ''}, 'high', {'max_tokens': 1024}, ('max_completion_tokens', 8192)),
+    ]
 
     def capture_handler(req: httpx.Request) -> httpx.Response:
         seen_payloads.append(json.loads(req.content.decode('utf-8')))
@@ -199,34 +215,54 @@ def test_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission
 
     async def run():
         async with gateway_server(tmp_path, capture_handler) as (gateway, url):
-            gateway.config = {'modelId': 'gpt-5', 'url': 'https://api.openai.com/v1', 'apiKey': 'sk-test'}
             async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
-                async with client.stream(
-                    'POST',
-                    url,
-                    headers={'Authorization': 'Bearer local-token'},
-                    json={'model': 'gpt-5', 'messages': [{'role': 'user', 'content': 'hello'}], 'max_tokens': 4096},
-                ) as response:
-                    assert response.status_code == 200
-                    await response.aread()
-
-            gateway.config = {'modelId': 'deepseek-reasoner', 'url': 'https://api.deepseek.com/v1', 'apiKey': 'sk-ds'}
-            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
-                async with client.stream(
-                    'POST',
-                    url,
-                    headers={'Authorization': 'Bearer local-token'},
-                    json={'model': 'deepseek-reasoner', 'messages': [{'role': 'user', 'content': 'hello'}], 'max_completion_tokens': 1024},
-                ) as response:
-                    assert response.status_code == 200
-                    await response.aread()
+                for cfg, thinking, incoming, _ in cases:
+                    gateway.config = cfg
+                    gateway.thinking = thinking
+                    async with client.stream(
+                        'POST',
+                        url,
+                        headers={'Authorization': 'Bearer local-token'},
+                        json={'model': cfg['modelId'], 'messages': [{'role': 'user', 'content': 'hello'}], **incoming},
+                    ) as response:
+                        assert response.status_code == 200
+                        await response.aread()
 
     asyncio.run(run())
-    assert len(seen_payloads) == 2
-    assert seen_payloads[0]['max_completion_tokens'] == 8192
-    assert 'max_tokens' not in seen_payloads[0]
-    assert seen_payloads[1]['max_tokens'] == 8192
-    assert 'max_completion_tokens' not in seen_payloads[1]
+    assert len(seen_payloads) == len(cases)
+    for (cfg, thinking, _, (field, limit)), payload in zip(cases, seen_payloads, strict=True):
+        other = 'max_tokens' if field == 'max_completion_tokens' else 'max_completion_tokens'
+        assert payload[field] == limit
+        assert other not in payload
+        assert gateway_output_limit(cfg, thinking) == (field, limit)
+        assert _assistant_request(cfg, thinking).parameters == ((field, limit),)
+
+
+def test_motion_max_tokens_preserves_self_hosted_and_openai_ceilings():
+    from opendirector.application.motion_generation import _motion_max_tokens
+    from opendirector.integrations.chat_completions import CHAT_MAX_TOKENS, gateway_max_tokens
+
+    self_hosted_gpt5 = {'url': 'http://localhost:8000/v1', 'modelId': 'gpt-5'}
+    self_hosted_ds_flash = {'url': 'http://localhost:8000/v1', 'modelId': 'deepseek-flash'}
+    self_hosted_ds_chat = {'url': 'http://localhost:8000/v1', 'modelId': 'deepseek-chat'}
+    openai_legacy = {'url': 'https://api.openai.com/v1', 'modelId': 'gpt-4o'}
+
+    assert _motion_max_tokens(self_hosted_gpt5, 'auto') == 32768
+    assert _motion_max_tokens(self_hosted_gpt5, 'high') == 65536
+    assert gateway_max_tokens(self_hosted_gpt5, 'high') == CHAT_MAX_TOKENS
+
+    assert _motion_max_tokens(self_hosted_ds_flash, 'off') == 32768
+    assert _motion_max_tokens(self_hosted_ds_flash, 'auto') == 65536
+    assert _motion_max_tokens(self_hosted_ds_flash, 'high') == 131072
+    assert gateway_max_tokens(self_hosted_ds_flash, 'high') == CHAT_MAX_TOKENS
+
+    assert _motion_max_tokens(self_hosted_ds_chat, 'off') == 16384
+    assert _motion_max_tokens(self_hosted_ds_chat, 'auto') == 32768
+    assert gateway_max_tokens(self_hosted_ds_chat, 'high') == CHAT_MAX_TOKENS
+
+    assert _motion_max_tokens(openai_legacy, 'auto') == 32768
+    assert _motion_max_tokens(openai_legacy, 'high') == 65536
+    assert gateway_max_tokens(openai_legacy, 'high') == CHAT_MAX_TOKENS
 
 
 def test_sse_and_json_usage_observability_with_turn_summary(tmp_path):

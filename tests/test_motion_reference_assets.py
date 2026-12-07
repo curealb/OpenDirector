@@ -506,6 +506,7 @@ def test_end_to_end_motion_director_source_faithful_pipeline_and_prompt_budget(
         "references/visual-craft-and-choreography.md",
         "references/visual-recipes.md",
         "references/web-motion-cookbook.md",
+        "references/cli-workflow.md",
     }
     recipes_txt = read_motion_skill("motion-director", "references/visual-recipes.md")["content"]
     assert "prepare_reference_asset" in recipes_txt
@@ -820,8 +821,8 @@ async def _collect_events(agen):
 
 
 def test_editability_contract_prompt_budget_and_structural_lint_rules():
-    from opendirector.application.motion_director_agent import (
-        WEB_MOTION_CRAFT_CONTRACT,
+    from opendirector.application.motion_director_agent import WEB_MOTION_CRAFT_CONTRACT
+    from opendirector.application.motion_web_edit import (
         _ClipInventoryParser,
         _lint_motion_composition,
     )
@@ -837,6 +838,7 @@ def test_editability_contract_prompt_budget_and_structural_lint_rules():
         "references/visual-craft-and-choreography.md",
         "references/visual-recipes.md",
         "references/web-motion-cookbook.md",
+        "references/cli-workflow.md",
     }
     for lang in ("zh-CN", "en-US"):
         prompt = _build_director_system_prompt(catalog, [], lang, width=1920, height=1080, has_image_gen=True)
@@ -926,9 +928,9 @@ def test_editability_contract_prompt_budget_and_structural_lint_rules():
 
 
 def test_local_edit_lock_enforcement_override_diff_and_video_lint_and_prompt_language():
-    from opendirector.application.motion_director_agent import (
-        _execute_director_tool,
+    from opendirector.application.motion_web_edit import (
         _lint_motion_composition,
+        execute_motion_edit as _execute_director_tool,
     )
 
     base_web = {

@@ -6,18 +6,20 @@ Create media from a DSH conversation, follow generation progress, and open the s
 
 ## Install and connect
 
-Use DSH **0.2.2-rc.1** with Node.js **24.9.0 or newer** and `pnpm` on `PATH`. Start OpenDirector using the [installation guide](../../docs/guides/installation.md). From this plugin directory, package it and create a Web profile before adding the bundle:
+Use DSH **0.2.2-rc.1 or newer** with Node.js **24.9.0 or newer** and `pnpm` on `PATH`. Start OpenDirector using the [installation guide](../../docs/guides/installation.md). From this plugin directory, package it and create a Web profile before adding the bundle:
 
 ```sh
 npm pack
 dsh --profile studio --from-default-profile web --dump-config
-dsh plugin --profile studio add ./opendirector-dsh-plugin-0.1.0.tgz
+dsh plugin --profile studio add ./dsh-opendirector-0.1.0.tgz
 dsh --profile studio
 ```
 
 Open the full DSH Web address printed at startup, then choose a workspace and a configured DSH conversation model. Initializing from `web` supplies the chat interface. For an existing Web profile, just run the `plugin ... add` command with its name. Tarball installation, Web chat, and the canvas handoff were verified with DSH 0.2.2-rc.1.
 
-The default OpenDirector connection is `http://127.0.0.1:8000`, so a normal local installation needs no extra configuration. The plugin row is named `opendirector`. DSH calls its eight native tools as part of its own agent loop.
+When upgrading a profile that installed `@opendirector/dsh-plugin`, run `dsh plugin --profile studio remove @opendirector/dsh-plugin` before adding the new tarball. Use that profile's name in both commands.
+
+When `baseUrl` is left empty (the default), the plugin automatically discovers a running OpenDirector Desktop instance from `<workspace>/.opendirector/server.json` (defaulting to `http://127.0.0.1:18000` or its stepped port) and falls back to `http://127.0.0.1:8000` for standalone `opendirector serve`. The plugin row is named `opendirector`. DSH calls its eight native tools as part of its own agent loop.
 
 For development, install this checkout's dependencies before linking it into an existing profile:
 
@@ -66,7 +68,7 @@ A row override replaces its entire `config`. Loading the plugin validates this c
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `baseUrl` | `http://127.0.0.1:8000` | OpenDirector API address; HTTP or HTTPS, without credentials, query, or fragment. |
+| `baseUrl` | `""` (auto-discover Desktop `server.json`, else `http://127.0.0.1:8000`) | OpenDirector API address; HTTP or HTTPS, without credentials, query, or fragment. |
 | `canvasBaseUrl` | same as `baseUrl` | OpenDirector frontend address; project links are appended here. |
 | `locale` | `en-US` | `en-US` or `zh-CN` for tool descriptions, summaries, and errors. |
 | `requestTimeoutMs` | `30000` | Timeout for one request. Media headers and each pending body read have a timeout capped at five seconds. A timeout does not cancel an accepted generation job. |
@@ -83,7 +85,7 @@ Disable the plugin with this profile override:
 Set `disabled: false` to enable it again. Live profiles apply the change when they reload; profiles without hot reload need a restart. To uninstall:
 
 ```sh
-dsh plugin --profile <profile> remove @opendirector/dsh-plugin
+dsh plugin --profile <profile> remove dsh-opendirector
 ```
 
 Accepted OpenDirector jobs keep running when the DSH plugin is disabled or an agent stops waiting. Re-enable it and use `opendirector_job` to read their saved results.
@@ -145,4 +147,4 @@ node test/creation.integration.mjs
 
 This checks project creation, a saved PNG candidate, result selection and replay, edit-session conflicts, and an accepted job completing while the plugin is disabled. It requires the fixture's health marker before writing. `OPENDIRECTOR_FIXTURE_URL` can select another fixture port; the test uses generated fixture images rather than a model service.
 
-The package pins its DSH compatibility to `0.2.2-rc.1`; DSH is in developer preview, so check compatibility before upgrading the host. OpenDirector’s own installation requirements are maintained in its installation guide.
+The minimum DSH version is `0.2.2-rc.1`. The release rehearsal checks installation on `0.2.2-rc.1` and `0.2.2-rc.5`. OpenDirector’s own installation requirements are maintained in its installation guide.

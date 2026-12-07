@@ -1,8 +1,16 @@
 {
-  "name": "@opendirector/dsh-plugin",
+  "name": "dsh-opendirector",
   "version": "0.1.0",
   "description": "Native DeepSeek Harness tools for an OpenDirector project.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ThinkFlowLab/OpenDirector.git",
+    "directory": "plugins/deepseek-harness"
+  },
+  "bugs": {
+    "url": "https://github.com/ThinkFlowLab/OpenDirector/issues"
+  },
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -21,7 +29,7 @@
     "test": "node --test test/*.test.js"
   },
   "engines": {
-    "dsh": "0.2.2-rc.1",
+    "dsh": ">=0.2.2-rc.1",
     "node": ">=24.9.0"
   },
   "dsh": {
@@ -38,7 +46,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.1"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.1.0",

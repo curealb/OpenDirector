@@ -308,17 +308,37 @@ opendirector video blockout-task TASK_ID --action publish
 
 ## Web Motion documents and rendering / 动效编辑文档与渲染
 
-Motion nodes are saved as `editor` documents with `kind: "motion"` and managed via `editor create`, `editor save`, `canvas show`, and `canvas attach-editor`. Use the `motion` command group to inspect skills, run rendered frame diagnostics, export local MP4 files, or atomically publish the rendered MP4 as a video node linked to its source Motion node (`provenance.source: "rendered"` and `provenance.sourceItemId`) through the same server-side headless Chrome + FFmpeg pipeline used by Motion Studio:
+Motion nodes are saved as `editor` documents with `kind: "motion"` and managed via `editor create`, `editor save`, `canvas show`, and `canvas attach-editor`, or through the dedicated `motion` subcommands below. Read built-in Motion Director skills directly with `motion skill-read`, inspect compact clip summaries and scoped source with `motion scene` (no edit lease required), create or update compositions from local HTML/CSS/JS files with `motion save-files`, apply incremental edits (`set-theme`, `upsert-clip`, `patch-clips`, `patch-css`, `patch-script`, `remove-clips`, `reorder-clip`) with `--expected-revision` / `--expected-version` concurrency checks, inspect sampled frames and legibility diagnostics (`overflowingClips`, `safeZoneBleedClips`) with `motion inspect --output-dir`, and run `motion render` when exporting a local MP4 or publishing a linked video node (`provenance.source: "rendered"` and `provenance.sourceItemId`):
 
-动效节点以 `kind: "motion"` 的编辑文档保存，可通过 `editor create`、`editor save`、`canvas show`、`canvas attach-editor` 管理。通过 `motion` 子命令组可查询技能、审看帧布局、导出本地 MP4，或将渲染后的 MP4 作为关联到源动效节点的视频结果节点（`provenance.source: "rendered"` 与 `provenance.sourceItemId`）原子发布到画布，与 Motion Studio 界面流程保持一致：
+动效节点以 `kind: "motion"` 的编辑文档保存，既可通过通用 `editor create`、`editor save`、`canvas show`、`canvas attach-editor` 管理，也可直接使用下方 `motion` 子命令组。可通过 `motion skill-read` 直接读取内置动效导演技能与参考规范，用 `motion scene` 免编辑锁读取精简片段摘要与按需源码，用 `motion save-files` 从本地 HTML/CSS/JS 文件创建或替换动效文档与画布节点，用增量编辑命令（`set-theme`、`upsert-clip`、`patch-clips`、`patch-css`、`patch-script`、`remove-clips`、`reorder-clip`）配合 `--expected-revision` / `--expected-version` 安全修改，用 `motion inspect --output-dir` 对关键时间点采样检帧并将接触表图片落盘（含 `overflowingClips`、`safeZoneBleedClips` 溢出定位），最终通过 `motion render` 导出本地 MP4 或原子发布关联到源动效节点的视频结果节点（`provenance.source: "rendered"` 与 `provenance.sourceItemId`）：
 
 ```bash
 opendirector motion skills
-opendirector --project PROJECT_UUID motion inspect --editor-id EDITOR_UUID --mode overview
+opendirector motion skill-read motion-director
+opendirector motion skill-read motion-director --file references/web-motion-cookbook.md
+
+opendirector --project PROJECT_UUID --operation-id OP_UUID motion save-files --create --x 120 --y 80 --title "Opening" --html-file stage.html --css-file stage.css --script-file stage.js --duration 8
+opendirector --project PROJECT_UUID motion scene --editor-id EDITOR_UUID
+opendirector --project PROJECT_UUID motion scene --editor-id EDITOR_UUID --clip-id hero --sections html --sections css
+
+opendirector --project PROJECT_UUID --operation-id OP2_UUID motion set-theme --editor-id EDITOR_UUID --expected-revision 1 --accent-color "#FF6B4A" --duration 10
+opendirector --project PROJECT_UUID --operation-id OP3_UUID motion upsert-clip --editor-id EDITOR_UUID --expected-revision 2 --clip-id hero --html-file hero.html
+opendirector --project PROJECT_UUID --operation-id OP4_UUID motion patch-clips --editor-id EDITOR_UUID --expected-revision 3 --patches '[{"id":"hero","dy":-24,"enterDuration":0.6}]'
+opendirector --project PROJECT_UUID --operation-id OP5_UUID motion patch-css --editor-id EDITOR_UUID --expected-revision 4 --find "font-size: 96px;" --replace "font-size: 76px;"
+opendirector --project PROJECT_UUID --operation-id OP6_UUID motion patch-script --editor-id EDITOR_UUID --expected-revision 5 --script-file stage.js
+opendirector --project PROJECT_UUID --operation-id OP7_UUID motion reorder-clip --editor-id EDITOR_UUID --expected-revision 6 --clip-id hero --position front
+
+opendirector --project PROJECT_UUID motion inspect --editor-id EDITOR_UUID --times 0.4,2.8,6.5 --mobile-preview --output-dir ./inspect-sheets
+opendirector --project PROJECT_UUID motion inspect --editor-id EDITOR_UUID --seam-at 4.0 --output-dir ./inspect-sheets
+opendirector --project PROJECT_UUID motion inspect --editor-id EDITOR_UUID --clip-id hero --range 2,4 --count 4 --targets '.inner' --output-dir ./inspect-sheets
 opendirector --project PROJECT_UUID motion render --editor-id EDITOR_UUID --output ./motion-out.mp4
-opendirector --project PROJECT_UUID --operation-id OP_UUID motion render --publish-item-id MOTION_ITEM_UUID --title "Intro.mp4"
+opendirector --project PROJECT_UUID --operation-id OP8_UUID motion render --publish-item-id MOTION_ITEM_UUID --title "Intro.mp4"
 ```
 
-`motion render` waits for `/api/creation/motion/render-jobs`; `--output` writes a local MP4 with exclusive file creation (`xb`), and `--publish-item-id` commits `canvas.publishMedia` with a frozen execution snapshot so the canvas projects the linked result edge from the source Motion node. Reuse the same `--operation-id` to safely replay a published render without re-rendering. Local Chrome/Chromium/Edge and FFmpeg are required (`OPENDIRECTOR_CHROME_BIN` and `OPENDIRECTOR_FFMPEG_BIN` override binary discovery).
+When `--output-dir` is supplied to `motion inspect`, labeled JPEG contact sheets (`filmstrip-r<revision>.jpg` and optional `filmstrip-mobile-r<revision>.jpg`) are written with exclusive file creation and returned via `filmstripPath` / `mobileFilmstripPath` while omitting bulky Base64 data URLs from stdout unless `--include-image` is also passed. Use `motion inspect` during iterative layout review, then export or publish with `motion render` and review the actual MP4. Inspection of the saved composition does not establish the exported file's encoded appearance, playback continuity or audio/video synchronization. If final-output review reveals a problem, correct the source, inspect the affected moments, export again and review the revised MP4. `motion render` waits for `/api/creation/motion/render-jobs`; `--output` writes a local MP4 with exclusive file creation (`xb`), and `--publish-item-id` commits `canvas.publishMedia` with a frozen execution snapshot so the canvas projects the linked result edge from the source Motion node. Reuse the same `--operation-id` to safely replay a mutation or published render without duplicating commits. A revised export uses a new operation ID and, when writing locally, a fresh output filename. Local Chrome/Chromium/Edge and FFmpeg are required (`OPENDIRECTOR_CHROME_BIN` and `OPENDIRECTOR_FFMPEG_BIN` override binary discovery).
 
-`motion render` 会等待 `/api/creation/motion/render-jobs` 完成；`--output` 以独占方式（`xb`）写入本地 MP4，`--publish-item-id` 则提交包含冻结执行快照的 `canvas.publishMedia`，使画布自动投影源动效节点到结果视频节点的关联连线。重试时复用同一 `--operation-id` 可幂等回放已发布结果而无需重复渲染。帧审看与 MP4 导出依赖本机 Chrome/Chromium/Edge 和 FFmpeg（可通过 `OPENDIRECTOR_CHROME_BIN` 与 `OPENDIRECTOR_FFMPEG_BIN` 指定路径）。
+当 `motion inspect` 指定 `--output-dir` 时，带时间戳标注的 JPEG 接触表（`filmstrip-r<revision>.jpg` 及可选的 `filmstrip-mobile-r<revision>.jpg`）会以独占方式写入目标目录并通过 `filmstripPath` / `mobileFilmstripPath` 返回路径，同时默认省略大体积 Base64 字段以避免标准输出截断（如需同时保留可显式加 `--include-image`）。迭代调优阶段按需使用 `motion inspect`，随后通过 `motion render` 导出或发布，并检查实际 MP4。对已保存构图的检帧不能证明导出文件的编码画面、连续播放或音画同步正确。成片检查发现问题时，修改源文件、检帧确认受影响时刻、重新导出并复查修订后的 MP4。`motion render` 会等待 `/api/creation/motion/render-jobs` 完成；`--output` 以独占方式（`xb`）写入本地 MP4，`--publish-item-id` 则提交包含冻结执行快照的 `canvas.publishMedia`，使画布自动投影源动效节点到结果视频节点的关联连线。完全相同的重试复用同一 `--operation-id`，可幂等回放修改或已发布结果而不会重复提交；修订后导出使用新的操作 ID，写入本地时使用新的输出文件名。帧审看与 MP4 导出依赖本机 Chrome/Chromium/Edge 和 FFmpeg（可通过 `OPENDIRECTOR_CHROME_BIN` 与 `OPENDIRECTOR_FFMPEG_BIN` 指定路径）。
+
+In an active Agent turn, repeated inspections reuse a browser session until the turn closes. If a system pause expires the Agent write lease, the active turn can renew it only while the project remains at its original directory; a renamed or trashed project is not reopened automatically. Ordinary CLI sessions retain the lease behavior described above.
+
+活跃 Agent 轮次中的多次检帧复用浏览器会话，轮次关闭时释放。系统暂停导致 Agent 写租约过期后，仅当工程仍位于原目录时恢复当前轮次租约；已改名或移入回收站的工程不会自动重开。普通终端 CLI 会话仍遵循上文租约规则。

@@ -217,6 +217,40 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
     def heartbeat(self, session, project_id):
         self.open(project_id, session)
 
+    def renew_agent_turn_lease(
+        self,
+        project_id: UUID | str,
+        session: str,
+        expected_path: Path,
+        *,
+        still_active: Callable[[], bool] | None = None,
+    ) -> bool:
+        key = self.local.agent_session_key(session)
+        with self.local.transaction() as db:
+            if still_active is not None and not still_active():
+                return False
+            now = time.time()
+            if db.execute(
+                "UPDATE sessions SET expires=? WHERE id=? AND project_id=? AND path=? AND expires>?",
+                (now + self.local.LEASE_SECONDS, key, str(project_id), str(expected_path), now),
+            ).rowcount:
+                return True
+            self._recover()
+            try:
+                current_path, _ = self._find(db, project_id)
+            except ProjectError:
+                return False
+            if current_path != expected_path:
+                return False
+            if still_active is not None and not still_active():
+                return False
+            db.execute(
+                "INSERT INTO sessions(id,project_id,expires,path) VALUES (?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,path=excluded.path",
+                (key, str(project_id), now + self.local.LEASE_SECONDS, str(expected_path)),
+            )
+            return True
+
     def execute(self, command: Command, *, session=None, source='ui', imported_from=None):
         return command_dispatcher().execute(
             self, command, session=session, source=source, imported_from=imported_from)
