@@ -14,8 +14,8 @@ from opendirector.ports.gateway import gateway
 
 EDITABLE = {'canvasItems', 'generationSpecs', 'references', 'editorDocuments'}
 ABSENT = object()
-UNDOABLE = {'canvas.createGeneration', 'creation.batch', 'canvas.show', 'canvas.hide', 'canvas.move', 'canvas.update', 'canvas.layoutRuns', 'canvas.layoutPipelines', 'canvas.configure',
-    'canvas.materialize', 'canvas.applyEdit', 'timeline.publishRender', 'canvas.publishMedia', 'canvas.applyVersion', 'canvas.attachEditor', 'canvas.detachEditor', 'generationSpec.update', 'generationSpec.restore',
+UNDOABLE = {'canvas.createGeneration', 'timeline.create', 'creation.batch', 'canvas.show', 'canvas.hide', 'canvas.move', 'canvas.update', 'canvas.layoutRuns', 'canvas.layoutPipelines', 'canvas.configure',
+    'canvas.materialize', 'canvas.applyEdit', 'timeline.publishRender', 'canvas.publishMedia', 'canvas.applyVersion', 'canvas.exportVersion', 'canvas.attachEditor', 'canvas.detachEditor', 'generationSpec.update', 'generationSpec.restore',
     'reference.add', 'reference.update', 'reference.restore', 'reference.remove', 'result.select', 'editor.save', 'generationSpec.setPrompt'}
 
 
@@ -184,7 +184,10 @@ class CreationHistory:
         def apply(before, records):
             if command.type == 'canvas.applyVersion':
                 from opendirector.application.creation_node_versions import apply_node_version
-                return apply_node_version(self, before, command)
+                return apply_node_version(self, before, command, records)
+            if command.type == 'canvas.exportVersion':
+                from opendirector.application.creation_node_versions import export_node_version
+                return export_node_version(self, before, command, records)
             if command.type == 'generationSpec.restore':
                 return self._restore(before, command)
             states = self._states(records)
@@ -252,7 +255,10 @@ class CreationHistory:
                         put(actual, path, restore)
             self._validate_editor_locks(before, data)
             return self._revisions(before, data)
-        return self.projects.commit(command, apply, session=session, source=source, with_history=True)
+        uses_video_history = command.type == 'canvas.exportVersion' or (
+            command.type == 'canvas.applyVersion' and command.payload.asset.kind == 'video')
+        history = 'facts' if uses_video_history else True
+        return self.projects.commit(command, apply, session=session, source=source, with_history=history)
 
     @staticmethod
     def _validate_editor_locks(before, data):
@@ -273,30 +279,28 @@ class CreationHistory:
                 CreationCanvas._editable(current, item['id'])
 
     def version_counts(self, project_id):
-        # Counting only reads snapshots; copying every record here made the
-        # badge refresh cost ~20 s on projects with hundreds of commits.
-        records = self.projects.records(project_id)
-        snapshot = records[0].snapshot
+        snapshot, facts, _ = self.projects.snapshot_with_history_facts(project_id)
         families = {i.id: set() for i in snapshot.canvasItems if i.kind in {'text', 'image', 'video', 'audio'}}
         owners = {}
-        for record in records:
-            for item in record.snapshot.canvasItems:
-                if item.id not in families:
+        for fact in facts:
+            for item_id, spec_id, asset_id in fact.media_bindings:
+                if item_id not in families:
                     continue
-                asset = current_asset(record.snapshot, item)
-                if asset:
-                    families[item.id].add(asset.id)
-                binding = item.binding
-                spec = binding.objectRef if binding.role == 'generation' else binding.draftSpec if binding.role == 'empty' else None
-                if spec:
-                    owners.setdefault(spec.id, set()).add(item.id)
+                if asset_id is not None:
+                    families[item_id].add(asset_id)
+                if spec_id is not None:
+                    owners.setdefault(spec_id, set()).add(item_id)
         jobs = {j.id: j for j in snapshot.jobs}
+        assets = {a.id: a for a in snapshot.assets}
+        kinds = {i.id: i.kind for i in snapshot.canvasItems if i.id in families}
         for result in snapshot.results:
-            for item_id in owners.get(result.specId, set()) | {jobs[result.jobId].originItemId}:
-                if item_id in families:
+            parents = owners.get(result.specId, set()) | {jobs[result.jobId].originItemId}
+            asset = assets.get(result.asset.assetId)
+            for item_id in parents:
+                if item_id in families and asset is not None and (
+                        result.role == 'primary' or asset.kind == kinds[item_id]):
                     families[item_id].add(result.asset.assetId)
-        assets = {a.id for a in snapshot.assets}
-        return dict(eventCursor=snapshot.eventCursor, counts={str(key): len(value & assets) for key, value in families.items()})
+        return dict(eventCursor=snapshot.eventCursor, counts={str(key): len(value & assets.keys()) for key, value in families.items()})
 
     def node_versions(self, project_id, item_id):
         from opendirector.application.creation_node_versions import node_versions

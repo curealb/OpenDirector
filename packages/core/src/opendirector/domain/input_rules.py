@@ -1,7 +1,8 @@
 """Explicit adapter profiles, not model-name guesses or online capability probes."""
 from urllib.parse import urlsplit
 from typing import Literal
-from opendirector.domain.rule_facts import AGENT_IMAGE_BYTES, DEFAULT_VIDEO_BYTES, MAX_REFERENCES
+from opendirector.domain.rule_facts import (AGENT_IMAGE_BYTES, DEFAULT_VIDEO_BYTES, MAX_REFERENCES,
+    SEED_AUDIO_MODEL_PREFIX)
 from opendirector.domain.video_capabilities import capability_fields, seedance_20_variant, seedance_25_variant
 from .moss_image import MOSS_IMAGE_PROMPT_CHARACTERS, is_moss_image
 from .moss_speech import is_moss_speech
@@ -74,6 +75,9 @@ def _adapter_rules(config):
     if config.get('protocol') == 'vllm_omni_depth':
         # Video depth estimation service (Video Depth Anything), never a generator.
         rules.update(profile='vllm-omni-depth', allowedKinds=[], maxImages=0, videoModes=[])
+        return rules
+    if config.get('protocol') == 'vllm_omni_bodies':
+        rules.update(profile='vllm-omni-bodies', allowedKinds=[], maxImages=0, videoModes=[])
         return rules
     if config.get('protocol') == 'vllm_omni_score':
         # SheetSage2 transcription service: it turns a reference recording into
@@ -177,6 +181,12 @@ def _adapter_rules(config):
         rules.update(profile='openai-gpt-image', allowedKinds=['text', 'image'], maxImages=16,
                      imageBytes=25 * 1024 * 1024, requestBytes=50 * 1024 * 1024,
                      imageQualities=['auto', 'low', 'medium', 'high'])
+    if kind == 'audio' and config.get('protocol') == 'volcengine' and str(config.get('modelId') or '').startswith(SEED_AUDIO_MODEL_PREFIX):
+        rules.update(profile='seed-audio', allowedKinds=['image', 'audio', 'video'], maxImages=1, maxAudios=6,
+                     maxVideos=1, referencesAllowed=True, maxPromptCharacters=10000,
+                     audioTasks=['text2audio', 'dubbing', 'separation'],
+                     outputFormats=['mp3', 'wav'], sampleRates=[8000, 16000, 24000, 32000, 44100, 48000])
+        return rules
     if kind == 'audio':
         # vLLM-Omni music models (MiniMax Music 3, YuE2) share /audio/speech with
         # TTS but read a style caption and lyrics, so the protocol names the role.

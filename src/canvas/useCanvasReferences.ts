@@ -302,19 +302,22 @@ export function useCanvasReferences(options: {
       create(d.sources, d.side, client, point, d.anchor);
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") cancel();
+      if (event.key !== "Escape" || event.isComposing || !drag.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
     window.addEventListener("blur", cancel);
-    window.addEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("blur", cancel);
-      window.removeEventListener("keydown", key);
+      window.removeEventListener("keydown", key, true);
     };
   }, []);
   useEffect(() => {

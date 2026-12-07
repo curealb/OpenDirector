@@ -99,7 +99,7 @@
   font-size: 11px;
   line-height: 1.6;
 }
-.cw-domain-header > button {
+:is(.cw-domain-header > button, .cw-version-close) {
   width: 30px;
   height: 30px;
   flex: 0 0 auto;

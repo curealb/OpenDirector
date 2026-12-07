@@ -488,7 +488,7 @@ ToolId = Literal['layers', 'crop', 'smart-edit', 'outpaint', 'cutout', 'inpainti
     'dynamic-poster', 'ecommerce-main', 'image-presets', 'grid-split', 'composition', 'annotation',
     'video-edit', 'video-extend', 'video-partial-reshoot', 'video-upscale', 'video-frame-interpolation',
     'video-depth-capture', 'video-subtitle-erasure', 'video-matting', 'video-crop', 'video-translation',
-    'video-mask-composite', 'extract-audio', 'audio-separation', 'video-trim', 'audio-trim', 'video-frame-capture', 'director-stage']
+    'video-mask-composite', 'video-compress', 'video-structure-reference', 'video-blockout', 'extract-audio', 'audio-separation', 'video-trim', 'audio-trim', 'video-frame-capture', 'director-stage']
 
 
 class ToolDraftBinding(Contract):
@@ -548,8 +548,12 @@ class EditorDocumentBase(ProjectEntity):
                 clip = next((clip for track in self.data.tracks for clip in track.clips if clip.id == value.slotId), None)
                 source = clip.resource.asset if clip else None
                 allowed = {'image', 'video', 'audio'}
+            elif self.kind == 'motion':
+                entry = next((entry for entry in self.data.inputs if entry.id == value.slotId), None)
+                source = entry.asset if entry else None
+                allowed = {'text', 'image', 'video', 'audio'}
             else:
-                raise ValueError('Only subject and timeline documents accept assembly connections')
+                raise ValueError('Only subject, timeline and motion documents accept assembly connections')
             if source is None or source != value.asset or source.kind not in allowed:
                 raise ValueError('Assembly connection must own an existing compatible retained slot')
         return self
@@ -635,5 +639,136 @@ class MediaEditDocument(EditorDocumentBase):
     data: MediaEditData = Field(description='Typed editable document contents.')
 
 
+class MotionInputRef(Contract):
+    id: Identifier = Field(description='Stable motion input slot ID.')
+    title: str = Field(default='', max_length=255, description='User-visible reference title.')
+    asset: AssetRef = Field(description='Immutable referenced text, image, video, or audio asset.')
+
+    @model_validator(mode='after')
+    def allowed_kind(self):
+        if self.asset.kind not in {'text', 'image', 'video', 'audio'}:
+            raise ValueError('Motion inputs support only text, image, video, or audio assets')
+        return self
+
+
+class MotionWebTheme(Contract):
+    background: Color = Field(default='#0B1120', description='Primary stage background color in #RRGGBB format.')
+    backgroundGradientTo: Color | None = Field(default=None, exclude_if=lambda v: v is None, description='Optional secondary background gradient color in #RRGGBB format.')
+    accentColor: Color = Field(default='#D6A85A', description='Primary brand accent color in #RRGGBB format.')
+    textColor: Color = Field(default='#F2F5FA', description='Primary text ink color in #RRGGBB format.')
+    surfaceColor: Color | None = Field(default=None, exclude_if=lambda v: v is None, description='Optional glass or card surface tint color in #RRGGBB format.')
+    borderColor: Color | None = Field(default=None, exclude_if=lambda v: v is None, description='Optional hairline border color in #RRGGBB format.')
+
+
+class MotionWebClipOverride(Contract):
+    name: str | None = Field(default=None, min_length=1, max_length=120, exclude_if=lambda v: v is None, description='User-visible clip display name override.')
+    text: str | None = Field(default=None, max_length=4000, exclude_if=lambda v: v is None, description='Editable text override for text clips.')
+    color: Color | None = Field(default=None, exclude_if=lambda v: v is None, description='Foreground text color override in #RRGGBB format.')
+    bgColor: Color | None = Field(default=None, exclude_if=lambda v: v is None, description='Background color override in #RRGGBB format.')
+    fontSize: Annotated[float, Field(ge=8.0, le=320.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Font size override in logical stage pixels.')
+    fontWeight: Annotated[int, Field(ge=100, le=900)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Font weight override (100..900).')
+    fontFamily: str | None = Field(default=None, min_length=1, max_length=120, exclude_if=lambda v: v is None, description='Font family preset or local system font name.')
+    align: Literal['left', 'center', 'right'] | None = Field(default=None, exclude_if=lambda v: v is None, description='Horizontal text alignment override.')
+    lineHeight: Annotated[float, Field(ge=0.8, le=2.8)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Line height multiplier override.')
+    dx: Annotated[float, Field(ge=-3840.0, le=3840.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Horizontal offset in logical stage pixels.')
+    dy: Annotated[float, Field(ge=-2160.0, le=2160.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Vertical offset in logical stage pixels.')
+    width: Annotated[float, Field(ge=24.0, le=3840.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Explicit logical width override in stage pixels.')
+    height: Annotated[float, Field(ge=16.0, le=2160.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Explicit logical height override in stage pixels.')
+    scale: Annotated[float, Field(ge=0.05, le=5.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Uniform scale multiplier composed independently of animations.')
+    rotation: Annotated[float, Field(ge=-360.0, le=360.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Rotation angle override in degrees.')
+    opacity: Annotated[float, Field(ge=0.0, le=1.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Opacity multiplier (0..1).')
+    start: Annotated[float, Field(ge=0.0, le=300.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Clip start time override in seconds.')
+    end: Annotated[float, Field(gt=0.0, le=300.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Clip end time override in seconds; omitted stays until duration.')
+    enterEffect: Literal[
+        'none', 'fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right',
+        'scale', 'pop', 'typewriter', 'wipe-up', 'wipe-left', 'blur-in', 'word-pop', 'flip-3d', 'zoom-in',
+    ] | None = Field(default=None, exclude_if=lambda v: v is None, description='Built-in deterministic entrance animation override.')
+    enterDuration: Annotated[float, Field(gt=0.0, le=30.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Entrance duration override in seconds.')
+    exitEffect: Literal[
+        'none', 'fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right', 'scale', 'wipe', 'blur-out',
+    ] | None = Field(default=None, exclude_if=lambda v: v is None, description='Built-in deterministic exit animation override.')
+    exitDuration: Annotated[float, Field(gt=0.0, le=30.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Exit duration override in seconds.')
+    loopEffect: Literal['none', 'float', 'pulse', 'breathe', 'sway', 'shimmer'] | None = Field(default=None, exclude_if=lambda v: v is None, description='Built-in deterministic ambient loop effect override.')
+    mediaIndex: Annotated[int, Field(ge=0, le=15)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Connected image or video index override.')
+    mediaStartOffset: Annotated[float, Field(ge=0.0, le=3600.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Video start trim offset in seconds.')
+    sourceOffset: Annotated[float, Field(ge=0.0, le=3600.0)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Clip source animation phase offset in seconds preserved across timeline splits.')
+    fit: Literal['cover', 'contain'] | None = Field(default=None, exclude_if=lambda v: v is None, description='Media object-fit override.')
+    hidden: bool | None = Field(default=None, exclude_if=lambda v: v is None, description='Whether this clip is hidden.')
+    locked: bool | None = Field(default=None, exclude_if=lambda v: v is None, description='Whether stage drag/edit is locked.')
+    zIndex: Annotated[int, Field(ge=-100, le=1000)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Explicit CSS z-index override.')
+    lane: Annotated[int, Field(ge=0, le=200)] | None = Field(default=None, exclude_if=lambda v: v is None, description='Optional explicit timeline track row index (0 = topmost row).')
+
+    @field_validator('fontFamily')
+    @classmethod
+    def safe_font_family(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or any(ch in cleaned for ch in ('"', "'", ';', '{', '}', '\n', '\r', '\t')) or any(ord(ch) < 32 for ch in cleaned):
+            raise ValueError('Invalid font family name')
+        return cleaned
+
+
+class MotionWebDoc(Contract):
+    version: Literal[1] = Field(default=1, description='Web motion document schema version.')
+    baseWidth: Annotated[int, Field(ge=320, le=3840)] = Field(default=1920, description='Logical stage width in pixels.')
+    baseHeight: Annotated[int, Field(ge=240, le=2160)] = Field(default=1080, description='Logical stage height in pixels.')
+    theme: MotionWebTheme = Field(default_factory=MotionWebTheme, description='Global CSS theme variables for the composition.')
+    html: str = Field(default='', max_length=131072, description='Declarative HTML+SVG stage markup with data-clip-id annotations.')
+    css: str = Field(default='', max_length=131072, description='Scoped CSS3 stylesheet using theme and time custom properties.')
+    script: str = Field(default='', max_length=65536, description='Optional deterministic per-frame JS body receiving (ctx).')
+    overrides: dict[Annotated[str, Field(min_length=1, max_length=100)], MotionWebClipOverride] = Field(
+        default_factory=dict,
+        max_length=128,
+        description='Non-destructive per-clip editable overrides keyed by data-clip-id.',
+    )
+
+
+class MotionChatToolRecord(Contract):
+    id: str = Field(min_length=1, max_length=120, description='Tool invocation identifier.')
+    name: str = Field(min_length=1, max_length=80, description='Motion Director tool name.')
+    status: Literal['complete', 'failed'] = Field(default='complete', description='Final persisted execution status of the tool call.')
+    summary: str | None = Field(default=None, max_length=320, exclude_if=lambda v: v is None, description='Compact user-facing summary of the tool result.')
+    result: str | None = Field(default=None, max_length=4000, exclude_if=lambda v: v is None, description='Optional truncated JSON or text tool output for inspection.')
+
+
+class MotionChatMessageRecord(Contract):
+    id: str = Field(min_length=1, max_length=120, description='Stable chat message identifier.')
+    role: Literal['user', 'assistant'] = Field(description='Chat participant role.')
+    text: str = Field(default='', max_length=16000, description='Message markdown or plain text content.')
+    contextLabel: str | None = Field(default=None, max_length=200, exclude_if=lambda v: v is None, description='Selected clip scope badge label.')
+    styleLabel: str | None = Field(default=None, max_length=120, exclude_if=lambda v: v is None, description='Active style preset badge label.')
+    referenceName: str | None = Field(default=None, max_length=120, exclude_if=lambda v: v is None, description='Attached visual reference filename.')
+    tools: tuple[MotionChatToolRecord, ...] = Field(default=(), max_length=24, exclude_if=lambda v: not v, description='Ordered tool calls executed during this assistant turn.')
+    modelName: str | None = Field(default=None, max_length=120, exclude_if=lambda v: v is None, description='Model display name that produced this reply.')
+    sceneUpdated: bool | None = Field(default=None, exclude_if=lambda v: v is None, description='Whether this turn updated the motion composition.')
+    status: Literal['complete', 'error', 'aborted'] = Field(default='complete', description='Final persisted message status.')
+
+
+class MotionData(Contract):
+    width: Annotated[int, Field(strict=True, ge=128, le=3840)] = Field(default=1920, description='Output width in pixels (even).')
+    height: Annotated[int, Field(strict=True, ge=128, le=2160)] = Field(default=1080, description='Output height in pixels (even).')
+    fps: Annotated[int, Field(strict=True, ge=1, le=60)] = Field(default=30, description='Frames per second.')
+    duration: Annotated[float, Field(gt=0, le=300)] = Field(default=8.0, description='Duration in seconds.')
+    presetId: str | None = Field(default=None, max_length=64, description='Optional built-in preset identifier.')
+    web: MotionWebDoc | None = Field(default=None, exclude_if=lambda v: v is None, description='Declarative HTML+CSS+SVG editable Web Motion composition.')
+    inputs: tuple[MotionInputRef, ...] = Field(default=(), max_length=16, exclude_if=lambda v: not v, description='Connected reference text, image, video, or audio assets; omitted when empty.')
+    audioVolume: Annotated[float, Field(ge=0.0, le=2.0)] = Field(default=1.0, exclude_if=lambda v: v == 1.0, description='Gain multiplier for connected audio inputs during preview and export; omitted when default 1.0.')
+    videoAudioVolume: Annotated[float, Field(ge=0.0, le=2.0)] = Field(default=1.0, exclude_if=lambda v: v == 1.0, description='Gain multiplier for audio tracks embedded in connected video inputs during preview and export; omitted when default 1.0.')
+    chatHistory: tuple[MotionChatMessageRecord, ...] = Field(default=(), max_length=80, exclude_if=lambda v: not v, description='Persisted Motion Director conversation history for this motion node; omitted when empty.')
+
+    @model_validator(mode='after')
+    def motion_bounds(self):
+        if self.width % 2 or self.height % 2:
+            raise ValueError('Motion width and height must be even numbers')
+        unique([entry.id for entry in self.inputs], 'motion input IDs')
+        return self
+
+
+class MotionDocument(EditorDocumentBase):
+    kind: Literal['motion'] = Field(description='Business object or media type.')
+    data: MotionData = Field(description='Typed editable document contents.')
+
+
 EditorDocument = Annotated[TimelineDocument | SubjectDocument | LayerDocument | ImageCropDocument | StackDocument |
-    ToolDocument | DirectorDocument | MediaEditDocument, Field(discriminator='kind')]
+    ToolDocument | DirectorDocument | MediaEditDocument | MotionDocument, Field(discriminator='kind')]

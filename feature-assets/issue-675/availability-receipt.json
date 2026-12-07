@@ -1,0 +1,59 @@
+{
+  "before": {
+    "modelId": "doubao-seedance-2-0-260128",
+    "status": "unknown",
+    "reasonCode": "adapter_not_mapped",
+    "operations": []
+  },
+  "after": {
+    "modelId": "doubao-seedance-2-0-260128",
+    "status": "unknown",
+    "reasonCode": "not_checked",
+    "operations": [
+      {
+        "operation": "video_generation",
+        "profile": "text_to_video",
+        "method": "POST",
+        "path": "/doubao/api/v3/contents/generations/tasks",
+        "output": "video",
+        "status": "unknown",
+        "reasonCode": "not_checked",
+        "checkedAt": null,
+        "expiresAt": null,
+        "inputDetails": [],
+        "declaration": {
+          "status": "unknown",
+          "reasonCode": "not_checked",
+          "checkedAt": null,
+          "expiresAt": null
+        }
+      },
+      {
+        "operation": "video_generation",
+        "profile": "image_to_video",
+        "method": "POST",
+        "path": "/doubao/api/v3/contents/generations/tasks",
+        "output": "video",
+        "status": "unknown",
+        "reasonCode": "not_checked",
+        "checkedAt": null,
+        "expiresAt": null,
+        "inputDetails": [],
+        "declaration": {
+          "status": "unknown",
+          "reasonCode": "not_checked",
+          "checkedAt": null,
+          "expiresAt": null
+        }
+      }
+    ]
+  },
+  "fixture": {
+    "kind": "video",
+    "protocol": "volcengine",
+    "modelId": "doubao-seedance-2-0-260128",
+    "url": "https://gateway.example/doubao/api/v3",
+    "capabilityAutoCheck": false
+  },
+  "base": "461f31e44249fcccc12f152adc1e2b79b3348b50"
+}

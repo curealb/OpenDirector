@@ -929,14 +929,29 @@
 .cw-import-button:hover {
   background: #333336;
 }
-.cw-rail {
+.cw-canvas-tools {
   position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, var(--empty-width, 430px)) 1fr;
+  grid-template-rows: 100%;
+  column-gap: 12px;
+  padding-inline: 14px;
+  pointer-events: none;
+}
+.cw-rail {
+  grid-area: 1 / 1;
+  place-self: start;
+  pointer-events: auto;
   z-index: 10;
-  top: 82px;
-  left: 14px;
+  --rail-top: 82px;
+  margin-top: var(--rail-top);
   display: flex;
   flex-direction: column;
   width: max-content;
+  max-height: calc(100% - var(--rail-top) - 72px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   gap: 2px;
   border: 1px solid var(--cw-border);
@@ -945,16 +960,15 @@
   box-shadow: 0 4px 18px #0002;
 }
 html[data-desktop-chrome] .cw-rail {
-  top: 16px;
+  --rail-top: 16px;
 }
 .cw-rail-button {
   display: flex;
-  flex-direction: column;
+  flex: none;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 54px;
-  padding: 5px 8px;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px;
   border: 0;
   border-radius: 9px;
   background: transparent;
@@ -965,15 +979,6 @@ html[data-desktop-chrome] .cw-rail {
   background: var(--settings-active);
   color: var(--settings-text);
 }
-.cw-rail .cw-rail-add {
-  background: var(--cw-control-active);
-  color: var(--cw-control-highlight);
-}
-.cw-rail .cw-rail-add:hover,
-.cw-rail .cw-rail-add[aria-expanded="true"] {
-  background: var(--cw-control-accent);
-  color: var(--cw-control-on-accent);
-}
 .cw-rail-label {
   font-size: var(--cw-ui-font-size);
   line-height: 1.15;
@@ -981,6 +986,7 @@ html[data-desktop-chrome] .cw-rail {
   white-space: nowrap;
 }
 .cw-rail .cw-divider {
+  flex-shrink: 0;
   margin: 2px 6px;
   background: var(--cw-border);
 }
@@ -1086,10 +1092,10 @@ html[data-desktop-chrome] .cw-rail {
 .cw-empty {
   position: absolute;
   z-index: 2;
-  left: 50%;
+  grid-area: 1 / 2 / 2 / 3;
+  inset-inline: 0;
   top: 48%;
-  width: min(calc(100% - 48px), 430px);
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   text-align: center;
   pointer-events: none;
 }
@@ -1836,13 +1842,16 @@ html[data-desktop-chrome] .cw-rail {
   .cw-topbar .cw-icon-button {
     width: 30px;
   }
+  .cw-canvas-tools {
+    padding-inline: 8px;
+  }
   .cw-rail {
-    top: 72px;
-    left: 8px;
+    --rail-top: 72px;
+    max-height: calc(100% - var(--rail-top) - 112px);
   }
   .cw-rail-button {
-    min-height: 46px;
-    gap: 3px;
+    min-height: 44px;
+    gap: 6px;
     padding: 4px 6px;
   }
   .cw-empty h1 {

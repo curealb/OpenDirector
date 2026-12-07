@@ -2,8 +2,10 @@
 
 import io
 import json
+import math
 import subprocess
 import tempfile
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
@@ -253,6 +255,67 @@ def picture(source: Path, out: Path, *, width: int, height: int) -> Path:
     return out
 
 
+def _rational(fps: float) -> str:
+    return str(Fraction(fps).limit_denominator(1001))
+
+
+def source_frame_map(source: Path, *, fps: float) -> list[int]:
+    raw = _run(['ffmpeg', '-v', 'error', '-i', str(source), '-vf', f'scale=4:4,format=gray16le,geq=lum=N,fps={_rational(fps)}', '-an',
+                _frame_sync_option(), 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'gray16le', '-'], timeout=600)
+    return [int.from_bytes(raw[offset:offset + 2], 'little') for offset in range(0, len(raw), 32)]
+
+
+def constant_rate_picture(source: Path, out: Path, *, width: int, height: int, fps: float, regular: bool = False) -> Path:
+    timing = f'settb=1/({_rational(fps)}),setpts=N,fps={_rational(fps)}' if regular else f'fps={_rational(fps)}'
+    _run(['ffmpeg', '-v', 'error', '-y', '-i', str(source),
+          '-vf', f'scale={width}:{height},setsar=1,{timing},format=yuv420p', '-an',
+          _frame_sync_option(), 'passthrough', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', str(out)])
+    return out
+
+
+COMMON_RATES = (24000 / 1001, 24.0, 25.0, 30000 / 1001, 30.0, 48.0, 50.0, 60000 / 1001, 60.0, 120.0)
+
+
+def frame_times(path: Path) -> list[float]:
+    output = _run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=best_effort_timestamp_time',
+                   '-of', 'csv=p=0', str(path)], timeout=300).decode()
+    return sorted(float(line.split(',')[0]) for line in output.split() if line.split(',')[0] not in ('', 'N/A'))
+
+
+def _on_grid(times: list[float], rate: float) -> bool:
+    offset = sorted(time - index / rate for index, time in enumerate(times))[len(times) // 2]
+    return all(round((time - offset) * rate) == index for index, time in enumerate(times))
+
+
+def nominal_rate(times: list[float], probed: float) -> tuple[float, bool]:
+    gaps = sorted(b - a for a, b in zip(times, times[1:]) if b > a)
+    if not gaps:
+        return probed, True
+    gap = gaps[len(gaps) // 4]
+    steady = [g for g in gaps if abs(g - gap) <= 0.15 * gap]
+    measured = len(steady) / sum(steady)
+    regular = [rate for rate in (probed, *COMMON_RATES) if _on_grid(times, rate)]
+    if regular:
+        middle, mean = (len(times) - 1) / 2, sum(times) / len(times)
+        spread = sum((index - middle) ** 2 for index in range(len(times)))
+        step = sum((index - middle) * (time - mean) for index, time in enumerate(times)) / spread
+        residual = sum((time - mean - step * (index - middle)) ** 2 for index, time in enumerate(times))
+        uncertainty = math.sqrt(residual / max(len(times) - 2, 1) / spread) / step ** 2
+        if probed in regular and abs(probed - 1 / step) <= 3 * uncertainty:
+            return probed, True
+        return min(regular, key=lambda rate: abs(rate - 1 / step)), True
+    matches = [rate for rate in (probed, *COMMON_RATES) if abs(rate - measured) <= 0.01 * measured]
+    if matches:
+        return (probed if probed in matches else min(matches, key=lambda rate: abs(rate - measured))), False
+    return round(measured, 3), False
+
+
+def frame_count(path: Path) -> int:
+    output = _run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=nb_read_frames',
+                   '-of', 'csv=p=0', str(path)], timeout=300)
+    return int(output.decode().strip().split(',')[0])
+
+
 def frames_of(source: Path, folder: Path, *, gray=False) -> list[Path]:
     """Every decoded frame of source as a PNG, in order (grayscale when gray)."""
     folder.mkdir()
@@ -261,10 +324,13 @@ def frames_of(source: Path, folder: Path, *, gray=False) -> list[Path]:
     return sorted(folder.glob('*.png'))
 
 
-def encode_frames(pattern: str, fps: float, out: Path) -> bytes:
+def encode_frames(pattern: str, fps: float, out: Path, *, crf: int = 12, max_megabits: int | None = None,
+                  size: tuple[int, int] | None = None) -> bytes:
     """A silent H.264 clip from an image-sequence pattern."""
-    _run(['ffmpeg', '-v', 'error', '-y', '-framerate', f'{fps:.6f}', '-i', pattern, '-vf', 'format=yuv420p',
-          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-movflags', '+faststart', str(out)])
+    ceiling = ['-maxrate', f'{max_megabits}M', '-bufsize', f'{2 * max_megabits}M'] if max_megabits else []
+    scale = f'scale={size[0]}:{size[1]}:flags=lanczos,setsar=1,' if size else ''
+    _run(['ffmpeg', '-v', 'error', '-y', '-framerate', _rational(fps), '-i', pattern, '-vf', f'{scale}format=yuv420p',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', str(crf), *ceiling, '-movflags', '+faststart', str(out)])
     return out.read_bytes()
 
 
@@ -315,6 +381,37 @@ def audio_track(source: Path, out: Path, *, mode='all') -> bytes:
 def without_audio(source: Path, out: Path) -> bytes:
     _run(['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-an', '-c:v', 'copy', '-movflags', '+faststart', str(out)])
     return out.read_bytes()
+
+
+def replace_audio(video: bytes, audio: bytes, *, audio_suffix='mp3') -> bytes:
+    """Mux generated speech onto an existing picture without re-encoding it."""
+    with Workspace() as workspace:
+        picture = workspace.write('source.mp4', video)
+        track = workspace.write('track.' + audio_suffix, audio)
+        out = workspace.path / 'revoiced.mp4'
+        _run(['ffmpeg', '-v', 'error', '-y', '-i', str(picture), '-i', str(track),
+              '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+              '-af', 'apad', '-shortest', '-movflags', '+faststart', str(out)])
+        return out.read_bytes()
+
+
+def mix_audio(clips: list) -> bytes:
+    """Sum separated stems into one audition track; inputs are (bytes, suffix) pairs."""
+    if not clips:
+        raise ProjectError('没有可混合的音轨。', 422)
+    if len(clips) == 1:
+        return clips[0][0]
+    with Workspace() as workspace:
+        paths = [workspace.write(f'stem-{index}.{suffix}', data)
+                 for index, (data, suffix) in enumerate(clips)]
+        out = workspace.path / 'composite.mp3'
+        arguments = ['ffmpeg', '-v', 'error', '-y']
+        for path in paths:
+            arguments += ['-i', str(path)]
+        arguments += ['-filter_complex', f'amix=inputs={len(paths)}:duration=longest:normalize=1',
+                      '-c:a', 'libmp3lame', '-q:a', '2', str(out)]
+        _run(arguments)
+        return out.read_bytes()
 
 
 def is_stereo_with_side(source: Path) -> bool:

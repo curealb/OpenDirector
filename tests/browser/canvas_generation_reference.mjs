@@ -55,13 +55,30 @@ try {
       if (receipt.status !== "applied") throw Error(JSON.stringify(receipt));
       return { sourceId: source.id, itemId, referenceId };
     }, { projectId, binding, source });
-    await page.locator(`.react-flow__node[data-id="${created.itemId}"]`).waitFor();
-    await page.locator(`.react-flow__edge[data-id="${created.referenceId}"]`).waitFor();
+    const video = page.locator(`.react-flow__node[data-id="${created.itemId}"]`);
+    const edge = page.locator(`.react-flow__edge[data-id="${created.referenceId}"]`);
+    await video.waitFor();
+    await edge.waitFor();
     const snapshot = await call(`/api/creation/projects/${projectId}`);
     assert.equal(snapshot.jobs.length, 0);
     assert.equal(snapshot.references[0].binding, binding);
     assert.equal(snapshot.canvasItems.find((item) => item.id === created.itemId).visible, true);
-    if (binding === "pinned") assert.equal(snapshot.references[0].sourceVersion.id, created.sourceId);
+    if (binding === "pinned") {
+      assert.equal(snapshot.references[0].sourceVersion.id, created.sourceId);
+      await page.reload();
+    }
+    await video.click();
+    const strip = page.locator(".cw-reference-strip");
+    await strip.locator(".cw-reference-chip img").waitFor();
+    await page.waitForFunction(() =>
+      document.querySelector(".cw-reference-strip .cw-reference-chip img")?.naturalWidth > 0,
+    );
+    assert.equal(await strip.locator(".cw-reference-chip").count(), 1);
+    if (binding === "pinned") {
+      await strip.locator(".cw-reference-remove").click();
+      await strip.locator(".cw-reference-chip").waitFor({ state: "detached" });
+      await edge.waitFor({ state: "detached" });
+    }
   }
   console.log(JSON.stringify({ passed: true, checks: ["reusable source fields", "visible video before submission", "follow_current connection", "pinned connection"] }));
 } finally {

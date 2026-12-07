@@ -19,7 +19,8 @@ from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.local_projects import LocalProjects, write_json
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.volcengine import VolcengineGeneration
-from opendirector.integrations.providers import GenerationProviders
+from opendirector.integrations.generation_errors import transport_failure
+from opendirector.integrations.providers import GeneratedArtifact, GenerationProviders
 from opendirector_api.main import create_app
 
 
@@ -117,6 +118,67 @@ def test_known_video_requeries_same_id_after_exhausted_poll_retries(context, vid
         assert sum(call.method == 'POST' for call in calls) == 1
         assert len(calls) == 6  # POST, 3 failed GETs, one query, one download.
         await restarted.close()
+    asyncio.run(run())
+
+
+def test_a_download_retry_resumes_recorded_sibling_artifacts(context):
+    store, session, project, configs = context
+    config = configs.save('audio', 'https://ark.test', 'seed-tts-2.0', 'private')
+    mp3 = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                          'sine=frequency=440:sample_rate=44100', '-t', '0.2',
+                          '-threads', '1', '-f', 'mp3', 'pipe:1'],
+                         capture_output=True, check=True).stdout
+
+    class Interrupted:
+        def __init__(self):
+            self.calls = []
+
+        def validate(self, kind, config):
+            pass
+
+        async def generate_all(self, config, task, submitted, *, result_ready=None, recovery_cache=None):
+            self.calls.append('generate_all')
+            await result_ready('mp3', 'https://cdn.test/primary.mp3')
+            await asyncio.to_thread(recovery_cache.save_artifact_locators, [
+                {'role': 'subtitle', 'variant': 'target_srt', 'suffix': 'srt',
+                 'url': 'https://cdn.test/line.srt'}])
+            raise transport_failure('download')
+
+        async def resume_result(self, config, suffix, url):
+            self.calls.append('resume_result')
+            return suffix, mp3
+
+        async def resume_artifacts(self, config, task, records, *, primary=None):
+            self.calls.append('resume_artifacts')
+            return tuple(GeneratedArtifact(
+                record['suffix'], b'1\n00:00:00,000 --> 00:00:01,000\nHi\n',
+                role=record['role'], variant=record.get('variant'), track=record.get('track'))
+                for record in records)
+
+    interrupted = Interrupted()
+
+    async def run():
+        generation = CreationGeneration(store, configs, interrupted)
+        task, pinned, private = prepared(generation, project, session, config, kind='audio')
+        generation._launch(task, pinned, private)
+        await settled(generation)
+        receipt = tasks(generation, project['id'])[0]
+        assert receipt['status'] == 'interrupted' and receipt['recovery'] == 'download'
+        assert store.snapshot(project['id']).assets == ()
+        await generation.close()
+
+        healthy = Interrupted()
+        restarted = CreationGeneration(store, configs, healthy)
+        await restarted.start()
+        await restarted.recover(project['id'], task['id'])
+        await settled(restarted)
+        snapshot = store.snapshot(project['id'])
+        assert snapshot.jobs[0].status == 'succeeded', snapshot.jobs[0].errorDetails
+        assert sorted(result.role for result in snapshot.results) == ['primary', 'subtitle']
+        assert sorted(asset.kind for asset in snapshot.assets) == ['audio', 'text']
+        assert healthy.calls == ['resume_result', 'resume_artifacts']
+        await restarted.close()
+
     asyncio.run(run())
 
 

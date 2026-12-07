@@ -85,10 +85,10 @@ test("central directory offset, size and entry count are valid and independent o
 
 test("manifest lists sources, byte counts, snapshot semantics and job lookup state", async () => {
   const { entries } = await zipOf(await conversationTraceArchive("p", "c", {
-    fetcher: api({ turns: [turn("a", 1), turn("b", 2, "codex"), turn("c", 3, "claude"), turn("d", 4, "../../secret")],
+    fetcher: api({ turns: [turn("a", 1), turn("b", 2, "codex"), turn("c", 3, "claude"), turn("p1", 4, "pi"), turn("d", 5, "../../secret")],
       logs: { "/a/model": encoder.encode("m\n"), "/a/opencode": encoder.encode("raw\n"),
-        "/b/codex": encoder.encode("x\n"), "/c/claude": null },
-      jobs: (id) => id === "a" ? Response.json([]) : id === "b" ? Response.json([{ jobId: "job-1", status: "failed", adopted: false }])
+        "/b/codex": encoder.encode("x\n"), "/c/claude": null, "/p1/pi": encoder.encode('{"native":{"type":"session"}}\n') },
+      jobs: (id) => id === "a" || id === "p1" ? Response.json([]) : id === "b" ? Response.json([{ jobId: "job-1", status: "failed", adopted: false }])
         : new Response("boom", { status: 500 }) }),
   }));
   const manifest = JSON.parse(new TextDecoder().decode(entries[0]!.data));
@@ -102,7 +102,8 @@ test("manifest lists sources, byte counts, snapshot semantics and job lookup sta
   assert.equal(manifest.turns[1].jobs[0].jobId, "job-1");
   assert.deepEqual([manifest.turns[2].jobs, manifest.turns[2].jobsStatus], [null, "unavailable"], "lookup failed");
   assert.deepEqual(manifest.turns[2].sources, [{ source: "claude", status: "missing" }]);
-  assert.equal(manifest.turns[3].sources[0].status, "unsupported");
+  assert.deepEqual(manifest.turns[3].sources, [{ source: "pi", file: "turn-0004/pi.jsonl", bytes: 30, status: "included" }]);
+  assert.equal(manifest.turns[4].sources[0].status, "unsupported");
 });
 
 test("48 MiB single source is exported byte for byte under the 64 MiB total cap", async () => {

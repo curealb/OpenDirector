@@ -94,3 +94,42 @@ def test_production_server_serves_packaged_fonts_without_exposing_other_files(mo
     assert client.get('/assets/app.js').status_code == 200
     assert client.get('/ai-canvas/test').text == '<html>App</html>'
     assert client.get('/api/creation/projects', headers={'X-OpenDirector-Request': '1'}).status_code == 200
+
+
+def test_packaged_web_and_motion_render_routes_serve_upstream_threejs_license(monkeypatch, tmp_path):
+    from pathlib import Path
+    import shutil
+    from fastapi.testclient import TestClient
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector_api.main import create_app
+
+    repo_root = Path(__file__).resolve().parents[1]
+    upstream_license = repo_root / 'node_modules/three/LICENSE'
+    assert upstream_license.is_file()
+    upstream_text = upstream_license.read_text(encoding='utf-8')
+    assert 'three.js authors' in upstream_text
+
+    bundled = tmp_path / '_bundled'
+    web = bundled / 'web'
+    shutil.copytree(repo_root / 'public/fonts', web / 'fonts')
+    motion_dir = web / 'assets/motion-templates'
+    motion_dir.mkdir(parents=True)
+    (motion_dir / 'three.min.js').write_text('/*! For license information please see LICENSE */\nwindow.THREE={};', encoding='utf-8')
+    shutil.copy2(upstream_license, motion_dir / 'LICENSE')
+    (web / 'index.html').write_text('<html>App</html>', encoding='utf-8')
+
+    monkeypatch.setattr(installation, 'SOURCE_ROOT', None)
+    monkeypatch.setattr(installation, 'BUNDLED', bundled)
+    client = TestClient(create_app(LocalProjects(tmp_path / 'data')))
+
+    web_bundle = client.get('/assets/motion-templates/three.min.js')
+    assert web_bundle.status_code == 200
+    assert 'For license information please see LICENSE' in web_bundle.text
+
+    web_license = client.get('/assets/motion-templates/LICENSE')
+    assert web_license.status_code == 200
+    assert web_license.text == upstream_text
+
+    render_license = client.get('/api/creation/motion/render-assets/LICENSE', headers={'X-OpenDirector-Request': '1'})
+    assert render_license.status_code == 200
+    assert render_license.text == upstream_text

@@ -231,3 +231,143 @@ test("unplaced media keeps one hidden source across lost placement and publicati
   assert.equal(imports(), 1);
   assert.equal(calls.length, 4);
 });
+
+test("motion rendered video publication projects a post_edit_result edge from the source motion node", async () => {
+  const snapshot = structuredClone(projectFixture) as ProjectSnapshot;
+  const templateVideo = snapshot.assets.find((a) => a.kind === "video")!;
+  const motionEditorId = crypto.randomUUID();
+  const execEditorId = crypto.randomUUID();
+  const motionItemId = crypto.randomUUID();
+  const videoItemId = crypto.randomUUID();
+  const videoAssetId = crypto.randomUUID();
+  const motionData = {
+    presetId: null,
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    duration: 4,
+    audioVolume: 1,
+    videoAudioVolume: 1,
+    inputs: [],
+    web: {
+      version: 1 as const,
+      baseWidth: 1920,
+      baseHeight: 1080,
+      theme: { background: "#0B1120", accentColor: "#4C7DF5", textColor: "#FFFFFF" },
+      html: '<h1 data-clip-id="t1">Intro</h1>',
+      css: "",
+      script: "",
+      overrides: {},
+    },
+  };
+  const nextSnapshot: ProjectSnapshot = {
+    ...snapshot,
+    assets: [
+      ...snapshot.assets,
+      {
+        ...templateVideo,
+        id: videoAssetId,
+        name: "Intro.mp4",
+        path: `assets/${videoAssetId}`,
+        fingerprint: "sha256:" + "a".repeat(64),
+        provenance: {
+          ...templateVideo.provenance,
+          source: "rendered",
+          sourceItemId: motionItemId,
+          editorDocumentId: execEditorId,
+          editorRevision: 1,
+          sources: [],
+        },
+      },
+    ],
+    editorDocuments: [
+      ...snapshot.editorDocuments,
+      {
+        id: motionEditorId,
+        projectId: snapshot.project.id,
+        revision: 1,
+        schemaVersion: 1 as const,
+        kind: "motion",
+        inputConnections: [],
+        data: motionData,
+      },
+      {
+        id: execEditorId,
+        projectId: snapshot.project.id,
+        revision: 1,
+        schemaVersion: 1 as const,
+        kind: "motion",
+        inputConnections: [],
+        data: motionData,
+      },
+    ],
+    canvasItems: [
+      ...snapshot.canvasItems,
+      {
+        id: motionItemId,
+        projectId: snapshot.project.id,
+        revision: 1,
+        kind: "motion",
+        title: "Motion Source",
+        position: { x: 100, y: 120 },
+        width: 352,
+        height: 198,
+        zIndex: 0,
+        parentId: null,
+        locked: false,
+        visible: true,
+        color: "",
+        tags: [],
+        binding: {
+          role: "editor",
+          objectRef: { objectType: "editor_document", id: motionEditorId, kind: "motion" },
+        },
+      },
+      {
+        id: videoItemId,
+        projectId: snapshot.project.id,
+        revision: 1,
+        kind: "video",
+        title: "Intro.mp4",
+        position: { x: 552, y: 120 },
+        width: 352,
+        height: 198,
+        zIndex: 0,
+        parentId: null,
+        locked: false,
+        visible: true,
+        color: "",
+        tags: [],
+        editors: [],
+        binding: {
+          role: "material",
+          objectRef: {
+            assetId: videoAssetId,
+            revision: 1,
+            fingerprint: "sha256:" + "a".repeat(64),
+            kind: "video",
+          },
+        },
+      },
+    ],
+  };
+  const client = new CreationClient(nextSnapshot.project.id);
+  client.install(nextSnapshot);
+  client.view = async () => ({
+    projectId: client.id,
+    clientId: crypto.randomUUID(),
+    viewport: { x: 0, y: 0, zoom: 1 },
+    selectedItemIds: [],
+    activeEditorId: null,
+    playheads: [],
+    generationCounts: {},
+  });
+  const projection = new CreationProjection(client);
+  const doc = await projection.read();
+  const linkedEdge = doc.edges.find(
+    (edge) => edge.source === motionItemId && edge.target === videoItemId,
+  );
+  assert.ok(linkedEdge, "Expected projected linked edge from motion node to rendered video node");
+  assert.equal(linkedEdge.id, `publication:${videoItemId}:${videoAssetId}`);
+  assert.equal(linkedEdge.intent, "post_edit_result");
+});

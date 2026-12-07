@@ -125,6 +125,8 @@ export const canvasShell = {
   "canvas.selection.lastFrame": "尾帧",
   "canvas.selection.customFrame": "自定义截帧",
   "canvas.selection.depthCapture": "深度动作捕捉",
+  "canvas.selection.structureReference": "结构参考",
+  "canvas.selection.videoBlockout": "视频脱模",
   "canvas.selection.trimVideo": "时长修剪",
   "canvas.selection.audioSeparation": "声音分离",
   "canvas.selection.extractAudio": "提取音频",

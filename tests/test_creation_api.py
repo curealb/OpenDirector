@@ -74,6 +74,16 @@ def test_conflicting_command_id_and_stale_version_have_distinct_outcomes(api):
     receipt = client.post(path + '/commands', json=stale).json()
     assert receipt['status'] == 'rejected' and receipt['issues'][0]['code'] == 'revision_conflict'
     assert client.get(path + '/receipts/' + stale['commandId']).json() == receipt
+    query_applied = client.post(path + '/queries', json=dict(
+        queryId=str(uuid4()), projectId=command['projectId'], type='receipt.get', objectId=command['commandId']))
+    assert query_applied.status_code == 200 and query_applied.json() == created
+    query_rejected = client.post(path + '/queries', headers={'Accept-Language': 'en-US'}, json=dict(
+        queryId=str(uuid4()), projectId=command['projectId'], type='receipt.get', objectId=stale['commandId']))
+    assert query_rejected.status_code == 200
+    assert query_rejected.json() == client.get(path + '/receipts/' + stale['commandId'], headers={'Accept-Language': 'en-US'}).json()
+    query_missing = client.post(path + '/queries', json=dict(
+        queryId=str(uuid4()), projectId=command['projectId'], type='receipt.get', objectId=str(uuid4())))
+    assert query_missing.status_code == 404 and query_missing.json()['code'] == 'missing_receipt'
     assert len(client.get(path + '/changes').json()['events']) == 1
     assert client.get(path).json()['project']['revision'] == 1
 

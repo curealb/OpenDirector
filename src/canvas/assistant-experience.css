@@ -196,6 +196,10 @@
   color: var(--chat-muted);
   font-size: 12px;
 }
+
+.cw-chat-progress.is-failed {
+  color: var(--chat-failure, #df9a9a);
+}
 .cw-chat-waiting { display: inline-flex; align-items: center; gap: 3px; }
 .cw-chat-waiting i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: cw-chat-wait 1.2s ease-in-out infinite; }
 .cw-chat-waiting i:nth-child(2) { animation-delay: 0.15s; }

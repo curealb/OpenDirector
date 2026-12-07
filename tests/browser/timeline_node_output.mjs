@@ -140,7 +140,7 @@ try {
   assert.equal(await page.getByRole("radio").count(), 3);
   await page.locator(`[data-version-asset-id="${asset.id}"]`).click();
   const applied = page.waitForResponse((response) => response.request().method() === "POST" && response.request().url().endsWith("/commands") && response.request().postDataJSON().type === "canvas.applyVersion");
-  await page.getByRole("button", { name: "应用到画布", exact: true }).click();
+  await page.getByRole("button", { name: "应用到当前节点", exact: true }).click();
   assert.equal((await applied).status(), 200);
   const restored = (await snapshot()).canvasItems.find((item) => item.id === pendingId);
   assert.equal(restored.binding.objectRef.assetId, asset.id);

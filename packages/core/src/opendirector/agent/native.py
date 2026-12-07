@@ -19,7 +19,7 @@ from opendirector.agent.context import RunContext
 from opendirector.agent.citations import search_sources
 from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.process import terminate
-from opendirector.agent.tools import ROOT, SUGGESTED_REPLIES, SYSTEM, runtime_instructions
+from opendirector.agent.tools import CLI_DISCOVERY, ROOT, SUGGESTED_REPLIES, SYSTEM, runtime_instructions
 from opendirector.installation import BUNDLED
 from opendirector.agent.skill_snapshot import prepare_skills
 from opendirector.agent.directory_links import link_directory, unlink_directory
@@ -144,7 +144,7 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
     else:
         plugin = work / 'plugin'
         (plugin / '.claude-plugin').mkdir(parents=True, exist_ok=True)
-        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.6'}))
+        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.7'}))
         skill_root = work / '.agents/skills'
         skill_root.mkdir(parents=True, exist_ok=True)
         unlink_directory(plugin / 'skills')
@@ -159,22 +159,100 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
     return args, env
 
 
+def native_line(line: bytes) -> tuple[dict | None, str | None]:
+    text = line.decode('utf-8', errors='replace').strip()
+    if not text:
+        return None, None
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return None, text
+    return (raw, None) if isinstance(raw, dict) else (None, text)
+
+
+def redacted(text: str, config, token: str = '') -> str:
+    if token:
+        text = text.replace(token, '[redacted]')
+    secret = (config or {}).get('apiKey')
+    return text.replace(secret, '[redacted]') if secret else text
+
+
+def limited(text: str, config, token: str = '', limit: int = 200) -> str:
+    return redacted(text, config, token)[:limit]
+
+
+def cli_detail(detail: str | None, config, token: str = '') -> str:
+    return f' CLI 输出：{limited(detail, config, token)}' if detail else ''
+
+
+EVENT_TYPES = {
+    'opencode': {'step_start', 'step_finish', 'tool_use', 'text', 'reasoning',
+                 'error', 'diagnostic', 'session'},
+    'codex': {'thread.started', 'turn.started', 'turn.completed', 'turn.failed',
+              'item.started', 'item.updated', 'item.completed', 'error'},
+    'claude': {'system', 'assistant', 'user', 'result', 'stream_event', 'error'},
+    'pi': {'session', 'agent_start', 'agent_end', 'turn_start', 'turn_end',
+           'message_start', 'message_update', 'message_end', 'tool_execution_start',
+           'tool_execution_update', 'tool_execution_end', 'compaction_start',
+           'compaction_end', 'auto_retry_start', 'auto_retry_end'},
+    'antigravity': {'init', 'step_update', 'result', 'error'},
+}
+
+
+def event_like(runtime: str, raw: dict) -> bool:
+    kind = raw.get('event') if runtime == 'antigravity' else raw.get('type')
+    if not isinstance(kind, str):
+        return False
+    kinds = EVENT_TYPES.get(runtime)
+    if kinds is None:
+        return True
+    if kind not in kinds:
+        return False
+    if runtime == 'codex' and kind.startswith('item.'):
+        return isinstance(raw.get('item'), dict)
+    if runtime == 'claude' and kind == 'assistant':
+        message = raw.get('message')
+        content = message.get('content') if isinstance(message, dict) else None
+        return isinstance(content, list) and all(
+            isinstance(part, dict)
+            and (part.get('type') != 'text' or isinstance(part.get('text'), str))
+            for part in content)
+    if runtime == 'opencode' and kind == 'text':
+        part = raw.get('part')
+        return isinstance(part, dict) and isinstance(part.get('text'), str)
+    if runtime == 'pi' and kind.startswith('message_'):
+        return isinstance(raw.get('message'), dict)
+    if runtime == 'antigravity' and kind == 'step_update':
+        return isinstance(raw.get('step_update'), dict)
+    if runtime == 'antigravity' and kind == 'result':
+        return isinstance(raw.get('result'), dict)
+    return True
+
+
 def text_events(runtime: str, raw: dict) -> list[dict]:
+    kind = raw.get('type')
     if runtime == 'claude' and raw.get('error') == 'authentication_failed':
-        raise ProjectError('Claude Code 登录已过期，请在终端执行 claude auth login 后重试。', 401)
-    if runtime == 'codex' and raw['type'] == 'error':
+        raise ProjectError('Claude Code 登录已过期，请在终端执行 claude auth login 后重试。', 401,
+                           code='agent_cli_login')
+    if runtime == 'codex' and kind == 'error':
         # Codex also emits this event while reconnecting. Wait for turn.failed or process exit.
         return []
-    if raw['type'] in {'error', 'turn.failed'} or raw['type'] == 'result' and raw.get('is_error'):
+    if kind in {'error', 'turn.failed'} or kind == 'result' and raw.get('is_error'):
         raise ProjectError(f'{runtime} 运行失败，请检查登录、模型或原生轨迹。', 502)
-    if runtime == 'opencode' and raw['type'] == 'text':
-        return [{'type': 'delta', 'text': raw['part']['text']}]
-    if runtime == 'codex' and raw['type'] == 'item.completed' and raw['item']['type'] == 'agent_message':
-        return [{'type': 'delta', 'text': raw['item']['text']}]
+    if runtime == 'opencode' and kind == 'text':
+        part = raw.get('part')
+        text = part.get('text') if isinstance(part, dict) else None
+        return [{'type': 'delta', 'text': text}] if isinstance(text, str) else []
+    if runtime == 'codex' and kind == 'item.completed' and (raw.get('item') or {}).get('type') == 'agent_message':
+        return [{'type': 'delta', 'text': (raw.get('item') or {}).get('text', '')}]
     if runtime == 'codex' and (sources := search_sources(raw)):
         return [{'type': 'sources', 'sources': sources}]
-    if runtime == 'claude' and raw['type'] == 'assistant':
-        return [{'type': 'delta', 'text': part['text']} for part in raw['message']['content'] if part['type'] == 'text']
+    if runtime == 'claude' and kind == 'assistant':
+        message = raw.get('message')
+        content = message.get('content') if isinstance(message, dict) else None
+        return [{'type': 'delta', 'text': part['text']} for part in content or []
+                if isinstance(part, dict) and part.get('type') == 'text'
+                and isinstance(part.get('text'), str)]
     return []
 
 
@@ -277,8 +355,7 @@ class NativeRuntime:
                     'Use inherited PATH to discover installed programs with Get-Command in PowerShell or command -v in POSIX shells. '
                     'Read source assets at their supplied absolute paths; do not move or modify them. '
                     'Write all intermediate files and outputs into the execution directory. '
-                    'Use opendirector --help to discover OpenDirector commands and opendirector <group> <command> --help for usage. Use opendirector for project changes.\n'
-                    + SUGGESTED_REPLIES)
+                    + CLI_DISCOVERY + SUGGESTED_REPLIES)
                 prompt = execution_context + '\n' + json.dumps(context[-1:] if session_id else context, ensure_ascii=False)
                 skill_instruction = ''
                 if selected:
@@ -302,11 +379,24 @@ class NativeRuntime:
                     if run.runtime == 'default':
                         raise ProjectError(BUNDLED_INSTALL_ERROR, 503, code='agent_dependency_unavailable') from error
                     raise
-                stderr_tail = bytearray()
+                stderr_lines = []
+                stderr_bytes = 0
                 async def drain_stderr():
+                    nonlocal stderr_bytes
+                    pending = b''
                     while chunk := await process.stderr.read(4096):
-                        stderr_tail.extend(chunk)
-                        del stderr_tail[:-8192]
+                        pending += chunk
+                        while (edge := pending.find(b'\n')) >= 0:
+                            line, pending = pending[:edge], pending[edge + 1:]
+                            text = redacted(line.decode('utf-8', errors='replace'), config, token) + '\n'
+                            stderr_lines.append(text)
+                            stderr_bytes += len(text)
+                            while stderr_bytes > 8192 and len(stderr_lines) > 1:
+                                stderr_bytes -= len(stderr_lines.pop(0))
+                        if len(pending) > 8192:
+                            pending = b''
+                    if pending:
+                        stderr_lines.append(redacted(pending.decode('utf-8', errors='replace'), config, token))
                 stderr_task = asyncio.create_task(drain_stderr())
                 if runtime == 'antigravity':
                     instructions = '' if session_id else runtime_instructions(runtime) + '\n' + antigravity.APPENDIX + '\n'
@@ -319,14 +409,13 @@ class NativeRuntime:
                     process.stdin.close()
                 async def record_exit():
                     await stderr_task
-                    diagnostic = stderr_tail.decode('utf-8', errors='replace').replace(token, '[redacted]')
-                    if config and config.get('apiKey'):
-                        diagnostic = diagnostic.replace(config['apiKey'], '[redacted]')
+                    diagnostic = ''.join(stderr_lines)[-8192:]
                     await queue.put({'native': {'type': 'diagnostic', 'stderr': diagnostic,
                                                 'exitCode': process.returncode}})
                 async def output():
                     try:
                         reported_session = None
+                        plain, parsed = None, False
                         if runtime == 'deepseek':
                             async def observe(raw):
                                 await queue.put({'native': raw})
@@ -341,7 +430,18 @@ class NativeRuntime:
                                                             deepseek_server, observe, session_id)
                         else:
                             while line := await process.stdout.readline():
-                                raw = json.loads(line)
+                                raw, text = native_line(line)
+                                if raw is None or not event_like(runtime, raw):
+                                    if text is None and raw is None:
+                                        continue
+                                    text = text if text is not None else json.dumps(raw, ensure_ascii=False)
+                                    diagnostic = limited(text, config, token, 2000)
+                                    if plain is None:
+                                        plain = diagnostic
+                                    await queue.put({'native': {'type': 'diagnostic',
+                                        'stdout': diagnostic}})
+                                    continue
+                                parsed = True
                                 previous_session = reported_session
                                 if runtime == 'codex' and raw['type'] == 'thread.started':
                                     reported_session = raw.get('thread_id')
@@ -359,7 +459,13 @@ class NativeRuntime:
                                 await queue.put({'native': raw})
                         if await process.wait():
                             await record_exit()
-                            raise ProjectError(f'{runtime} 进程退出（{process.returncode}），请检查 CLI 登录和配置。', 502)
+                            raise ProjectError(f'{runtime} 进程退出（{process.returncode}），请检查 CLI 登录和配置。'
+                                               f'{cli_detail(plain, config, token)}', 502, code='agent_cli_exit')
+                        if not parsed and plain:
+                            await record_exit()
+                            raise ProjectError(f'{runtime} 未返回可识别的输出，请检查 CLI 登录和配置。'
+                                               f'{cli_detail(plain, config, token)}', 502,
+                                               code='agent_cli_output_invalid')
                         if reported_session:
                             run.save_native_session(reported_session, selection,
                                 engine_directory=native_work,
@@ -389,6 +495,8 @@ class NativeRuntime:
                         else:
                             yield event
                     await pump
+                    if runtime == 'pi':
+                        pi.finish(pi_state)
             finally:
                 try:
                     await gateway.close()
@@ -402,6 +510,7 @@ class NativeRuntime:
                         for task in model.active:
                             task.cancel()
                         await asyncio.gather(*model.active, return_exceptions=True)
+                        model.close()
                     if runtime == 'deepseek' and pump and not pump.done():
                         while not queue.empty():
                             queue.get_nowait()

@@ -11,17 +11,19 @@ import io
 import json
 import math
 import re
+import zipfile
 from io import BytesIO
 from urllib.parse import quote, urlsplit
 
 import httpx
+import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 from opendirector.domain.assets import MAX_ASSET_BYTES
 from opendirector.domain.capability_messages import constraint_rejection
-from opendirector.domain.capabilities import (ChatRequest, CutoutRequest, DepthRequest, EditMask, ImageRequest, MediaResult, MusicRequest,
-                                          ScoreRequest, Segment, SegmentRequest, SpeechRequest, TrackRequest, Tracks, VideoEditRequest,
-                                          VideoRequest)
+from opendirector.domain.capabilities import (BodyCapture, BodyRequest, CameraRequest, CameraTrack, ChatRequest, CutoutRequest,
+                                          DepthRequest, EditMask, ImageRequest, MediaResult, MusicRequest, ScoreRequest, Segment,
+                                          SegmentRequest, SpeechRequest, TrackRequest, Tracks, VideoEditRequest, VideoRequest)
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.image_inputs import image_input_policy, validate_image_request
 from opendirector.domain.bigmodel_image import validate_bigmodel_image
@@ -37,7 +39,7 @@ from opendirector.domain.request_constraints import constraint_failure
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.reference_inputs import data_uri, image_type, request_size
-from opendirector.integrations.volcengine import VolcengineGeneration, bounded, endpoint
+from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, VolcengineGeneration, bounded, endpoint, retry_poll
 from opendirector.media import processing as media
 from opendirector.media.async_work import blocking
 
@@ -113,8 +115,8 @@ class ModelAdapter:
     capabilities: frozenset[str] = frozenset()
     supports_native_mask = False
 
-    def __init__(self, transport=None, poll_interval=3):
-        self.transport, self.poll_interval = transport, poll_interval
+    def __init__(self, transport=None, poll_interval=3, retry_delays=DEFAULT_POLL_RETRY_DELAYS):
+        self.transport, self.poll_interval, self.retry_delays = transport, poll_interval, retry_delays
 
     def image_parameters(self, width, height, **options):
         """Only adapters with an exact image-route projection supply fields."""
@@ -159,6 +161,12 @@ class ModelAdapter:
 
     async def depth(self, config, request: DepthRequest) -> MediaResult:
         raise ProjectError('所选模型不支持深度动作捕捉。', 409)
+
+    async def camera(self, config, request: CameraRequest) -> CameraTrack:
+        raise ProjectError('所选模型不支持相机与场景估计。', 409)
+
+    async def bodies(self, config, request: BodyRequest) -> BodyCapture:
+        raise ProjectError('所选模型不支持三维人体重建。', 409)
 
 
 class BigModelImages(ModelAdapter):
@@ -669,9 +677,11 @@ class VllmOmniVideo(ModelAdapter):
                     await submitted(external_id)
                 stage = 'poll'
                 url = base + '/' + quote(external_id, safe='')
-                while True:
+                async def read_status():
                     async with client.stream('GET', url, headers=headers) as response:
-                        value = json.loads(await bounded(response, stage=stage, secrets=secrets))
+                        return json.loads(await bounded(response, stage=stage, secrets=secrets))
+                while True:
+                    value = await retry_poll(read_status, self.retry_delays)
                     status = value.get('status')
                     if status == 'completed':
                         stage = 'download'
@@ -901,7 +911,9 @@ class OpenAIChat(ModelAdapter):
     THINKING = re.compile(r'<think>.*?</think>', re.S)
 
     async def chat(self, config, request: ChatRequest) -> str:
-        payload = {'model': config['modelId'], 'messages': list(request.messages), 'max_tokens': request.max_tokens, 'stream': False}
+        from opendirector.integrations.chat_completions import token_limit_field
+
+        payload = {'model': config['modelId'], 'messages': list(request.messages), token_limit_field(config): request.max_tokens, 'stream': False}
 
         async def work():
             async with _client(self, config, timeout=120) as client:
@@ -950,7 +962,10 @@ class VllmOmniSegmentation(ModelAdapter):
                                                      limit=512 * 1024 * 1024))
             frames = tuple(tuple(tuple(int(count) for count in item['mask']['counts']) for item in frame['instances'])
                            for frame in value['frames'])
-            return Tracks(int(value['width']), int(value['height']), float(value['fps'] or 24), frames)
+            identities = tuple(tuple(item.get('id') for item in frame['instances']) for frame in value['frames'])
+            if any(isinstance(identity, bool) or not isinstance(identity, int) for frame in identities for identity in frame):
+                identities = ()
+            return Tracks(int(value['width']), int(value['height']), float(value['fps'] or 24), frames, identities)
         return await _call('submit', work)
 
 
@@ -989,6 +1004,129 @@ class VllmOmniDepth(ModelAdapter):
             return media.disparity(work.write('meters.mp4', data), work.path / 'inverse.mp4', near=near, far=far)
 
 
+def npz_shapes(data: bytes) -> dict[str, tuple[int, ...]]:
+    shapes = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for name in archive.namelist():
+                with archive.open(name) as member:
+                    version = np.lib.format.read_magic(member)
+                    reader = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+                    shapes[name.removesuffix('.npy')] = tuple(reader(member)[0])
+    except zipfile.BadZipFile:
+        raise ValueError('not an NPZ archive') from None
+    return shapes
+
+
+BODY_VECTORS = {'box': 4, 'camera_translation': 3, 'global_rotation': 3}
+BODY_PARAMETERS = ('body_pose', 'hand_pose', 'shape', 'scale')
+
+
+def _numbers(values, length=None) -> bool:
+    return (isinstance(values, list) and (length is None or len(values) == length)
+            and all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) for value in values))
+
+
+def checked_bodies(value, requested: set[tuple[int, int]]) -> tuple[list[dict], bytes]:
+    found = [dict(body, frame_index=int(frame['frame_index'])) for frame in value['frames'] for body in frame['bodies']]
+    keys = [(body['frame_index'], int(body['id'])) for body in found]
+    if len(keys) != len(set(keys)) or set(keys) != requested:
+        raise ValueError('bodies answer covers other people')
+    for body in found:
+        if (any(not _numbers(body.get(name), length) for name, length in BODY_VECTORS.items())
+                or any(not _numbers(body.get(name)) for name in BODY_PARAMETERS)
+                or not isinstance(body.get('keypoints_3d'), list) or not all(_numbers(point, 3) for point in body['keypoints_3d'])):
+            raise ValueError('bodies answer record')
+    archive = base64.b64decode(value['vertices'], validate=True)
+    shapes, rows = npz_shapes(archive), len(found)
+    vertices, faces = shapes.get('vertices', ()), shapes.get('faces', ())
+    if (len(vertices) != 3 or vertices[0] != rows or vertices[2] != 3 or len(faces) != 2 or faces[1] != 3
+            or shapes.get('frame_index') != (rows,) or shapes.get('id') != (rows,)):
+        raise ValueError('bodies answer meshes')
+    with np.load(io.BytesIO(archive), allow_pickle=False) as arrays:
+        meshes = list(zip(arrays['frame_index'].tolist(), arrays['id'].tolist()))
+    if len(set(meshes)) != rows or set(meshes) != requested:
+        raise ValueError('bodies answer meshes cover other people')
+    return found, archive
+
+
+def is_camera_model(config) -> bool:
+    name = config['modelId'].rstrip('/').rsplit('/', 1)[-1].lower()
+    return name.startswith('da3') or 'depth-anything-3' in name
+
+
+class VllmOmniCamera(ModelAdapter):
+
+    capabilities = frozenset({'video.camera'})
+    MAP_EDGE = 504
+    RESPONSE_BYTES = 384 * 1024 * 1024
+
+    async def camera(self, config, request: CameraRequest) -> CameraTrack:
+        form = {'model': config['modelId'], 'max_res': str(self.MAP_EDGE), 'return_depth': 'true', 'colormap': 'grayscale'}
+
+        async def work():
+            async with _client(self, config, timeout=1800) as client:
+                async with client.stream('POST', endpoint(config['url'], '/videos/depth'), headers=auth_headers(config),
+                                         data=form, files=[('video', ('clip.mp4', request.video, 'video/mp4'))],
+                                         extensions={'model_parameters': {'fields': form, 'file_count': 1}}) as response:
+                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
+                                                     limit=self.RESPONSE_BYTES))
+            cameras = value['cameras']
+            indices = tuple(int(item) for item in value['frame_indices'])
+            intrinsics = tuple(tuple(tuple(float(number) for number in row) for row in matrix) for matrix in cameras['intrinsics'])
+            extrinsics = tuple(tuple(tuple(float(number) for number in row) for row in matrix) for matrix in cameras['extrinsics'])
+            shapes = {len(indices), len(intrinsics), len(extrinsics), int(value['num_frames'])}
+            if (value['inverse'] is not False or cameras.get('convention') != 'opencv_world_to_camera' or len(shapes) != 1
+                    or not indices or list(indices) != sorted(set(indices)) or indices[0] < 0 or indices[-1] >= request.frames
+                    or any(len(matrix) != 3 or any(len(row) != 3 for row in matrix) for matrix in intrinsics)
+                    or any(not math.isfinite(number) for matrix in (*intrinsics, *extrinsics) for row in matrix for number in row)
+                    or any(matrix[axis][axis] <= 0 for matrix in intrinsics for axis in (0, 1))
+                    or any(len(matrix) != 3 or any(len(row) != 4 for row in matrix) for matrix in extrinsics)):
+                raise ValueError('camera response')
+            maps = base64.b64decode(value['depth'], validate=True)
+            expected = (len(indices), int(value['height']), int(value['width']))
+            arrays = npz_shapes(maps)
+            if (not 0 < min(expected[1:]) <= max(expected[1:]) <= self.MAP_EDGE
+                    or arrays.get('depth') != expected or arrays.get('conf') != expected):
+                raise ValueError('camera maps')
+            return CameraTrack(str(value['model']), expected[2], expected[1], indices, intrinsics, extrinsics, maps)
+        return await _call('submit', work)
+
+
+class VllmOmniBodies(ModelAdapter):
+
+    capabilities = frozenset({'video.body_capture'})
+    RESPONSE_BYTES = 192 * 1024 * 1024
+
+    async def bodies(self, config, request: BodyRequest) -> BodyCapture:
+        tracks = request.tracks
+        frames = []
+        for index, counts in enumerate(tracks.frames):
+            if counts:
+                frames.append({'frame_index': index, 'instances': [
+                    {'id': int(tracks.identities[index][slot]), 'box': [round(value, 2) for value in tracks.boxes[index][slot]],
+                     'mask': {'size': [tracks.height, tracks.width], 'counts': list(counts[slot])}}
+                    for slot in range(len(counts))]})
+        listed = json.dumps(frames)
+        matrices = json.dumps({str(frame['frame_index']): request.intrinsics[frame['frame_index']] for frame in frames})
+        form = {'model': config['modelId'], 'use_masks': 'true', 'return_vertices': 'true'}
+
+        async def work():
+            async with _client(self, config, timeout=1800) as client:
+                async with client.stream('POST', endpoint(config['url'], '/videos/bodies'), headers=auth_headers(config), data=form,
+                                         files=[('video', ('clip.mp4', request.video, 'video/mp4')),
+                                                ('frames', ('frames.json', listed.encode(), 'application/json')),
+                                                ('intrinsics', ('intrinsics.json', matrices.encode(), 'application/json'))],
+                                         extensions={'model_parameters': {'fields': form, 'file_count': 3}}) as response:
+                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
+                                                     limit=self.RESPONSE_BYTES))
+            requested = {(int(frame['frame_index']), int(item['id'])) for frame in frames for item in frame['instances']}
+            found, archive = checked_bodies(value, requested)
+            return str(value['model']), tuple(str(name) for name in value['keypoint_names']), found, archive
+        model, names, found, archive = await _call('submit', work)
+        return BodyCapture(model, names, tuple(found), (archive,))
+
+
 def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, legacy_image_policy=False) -> ModelAdapter | None:
     """The adapter serving a configuration, chosen from its explicit profile and protocol."""
     kind, protocol = config['kind'], config.get('protocol')
@@ -1004,7 +1142,9 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
     if profile == 'vllm-omni-segmentation':
         return VllmOmniSegmentation(transport, poll_interval)
     if profile == 'vllm-omni-depth':
-        return VllmOmniDepth(transport, poll_interval)
+        return (VllmOmniCamera if is_camera_model(config) else VllmOmniDepth)(transport, poll_interval)
+    if profile == 'vllm-omni-bodies':
+        return VllmOmniBodies(transport, poll_interval)
     if profile == 'vllm-omni-score':
         return VllmOmniScore(transport, poll_interval)
     if kind == 'agent':

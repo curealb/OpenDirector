@@ -23,6 +23,7 @@ export function ModelCapabilityCard({
   disabled,
   onChange,
   onValidity,
+  compact = false,
 }: {
   modelId: string;
   connection: ModelConfigInput;
@@ -30,6 +31,7 @@ export function ModelCapabilityCard({
   saved?: ModelConfig;
   options: ModelOptions;
   disabled: boolean;
+  compact?: boolean;
   onChange: (patch: ModelOptions) => void;
   onValidity: (error: string) => void;
 }) {
@@ -78,7 +80,7 @@ export function ModelCapabilityCard({
     nativeCapabilities?.outputs.flatMap((output) => output.durations) ?? [];
   const video =
     connection.kind === "video" &&
-    !["vllm_omni_segmentation", "vllm_omni_depth"].includes(
+    !["vllm_omni_segmentation", "vllm_omni_depth", "vllm_omni_bodies"].includes(
       connection.protocol,
     );
   const updateDraft = (next: VideoCapabilityDraft, nextAdapter = adapter) => {
@@ -122,7 +124,103 @@ export function ModelCapabilityCard({
     }
   };
   if (connection.kind !== "agent" && !video) return null;
-  const inputModalities = options.inputModalities ?? saved?.inputModalities ?? ["text"];
+  const inputModalities =
+    options.inputModalities ?? saved?.inputModalities ?? ["text"];
+  const agentInputs = connection.kind === "agent" && (
+    <>
+      <div className="cw-model-modalities">
+        {compact && (
+          <span className="cw-model-modality-label">
+            {t("models.service.capabilities")}
+          </span>
+        )}
+        <label>
+          <input type="checkbox" checked disabled />
+          {t("models.service.textInput")}
+        </label>
+        {(["image", "video", "audio"] as const).map((kind) => (
+          <label key={kind}>
+            <input
+              type="checkbox"
+              checked={inputModalities.includes(kind)}
+              onChange={(event) =>
+                onChange({
+                  inputModalities: event.target.checked
+                    ? [...inputModalities, kind]
+                    : inputModalities.filter((input) => input !== kind),
+                })
+              }
+            />
+            {t(`models.service.${kind}Input`)}
+          </label>
+        ))}
+      </div>
+      {!compact && (
+        <p className="cw-model-note">
+          {t("models.service.mediaInputNote")}
+        </p>
+      )}
+    </>
+  );
+  const officialFacts = official && (
+    <div className="cw-model-capability-facts">
+      <span>
+        {t(
+          connection.protocol === "bigmodel_video"
+            ? "models.service.bigmodelVideoSummary"
+            : connection.protocol === "higgsfield_open"
+              ? "models.service.higgsfieldSummary"
+              : connection.protocol === "kling_video"
+                ? modelId === "kling-4.0-flash"
+                  ? "models.service.klingFlashSummary"
+                  : "models.service.klingSummary"
+                : "models.service.officialSummary",
+        )}
+      </span>
+      {nativeCapabilities ? (
+        <>
+          <span>
+            {nativeCapabilities.outputs
+              .map((output) => output.resolution)
+              .join(" / ")}
+          </span>
+          <span>
+            {t("models.service.secondsRange", {
+              min: Math.min(...nativeDurations),
+              max: Math.max(...nativeDurations),
+            })}
+          </span>
+        </>
+      ) : (
+        !error && <span>{t("models.service.loadingNative")}</span>
+      )}
+      <small>
+        {t(
+          connection.protocol === "bigmodel_video"
+            ? "models.service.bigmodelVideoReferences"
+            : connection.protocol === "higgsfield_open"
+              ? "models.service.higgsfieldReferences"
+              : connection.protocol === "kling_video"
+                ? "models.service.klingReferences"
+                : "models.service.officialReferences",
+        )}
+      </small>
+    </div>
+  );
+  if (compact && (connection.kind === "agent" || official)) {
+    return (
+      <div className="cw-model-capability-card is-compact">
+        <fieldset disabled={disabled || loading}>
+          {agentInputs || officialFacts}
+          {error && (
+            <p role="alert" className="cw-model-feedback">
+              {error}
+            </p>
+          )}
+        </fieldset>
+      </div>
+    );
+  }
   return (
     <details
       className="cw-model-capability-card"
@@ -130,82 +228,14 @@ export function ModelCapabilityCard({
     >
       <summary>
         {connection.kind === "agent"
-          ? t("models.service.inputCapabilities")
+          ? t("models.service.capabilities")
           : t("models.service.referenceOutput")}
       </summary>
       <fieldset disabled={disabled || loading}>
         {connection.kind === "agent" ? (
-          <>
-            <div className="cw-model-modalities">
-              <label>
-                <input type="checkbox" checked disabled />
-                {t("models.service.textInput")}
-              </label>
-              {(["image", "video", "audio"] as const).map((kind) => (
-                <label key={kind}>
-                  <input
-                    type="checkbox"
-                    checked={inputModalities.includes(kind)}
-                    onChange={(event) =>
-                      onChange({
-                        inputModalities: event.target.checked
-                          ? [...inputModalities, kind]
-                          : inputModalities.filter((input) => input !== kind),
-                      })
-                    }
-                  />
-                  {t(`models.service.${kind}Input`)}
-                </label>
-              ))}
-            </div>
-            <p className="cw-model-note">
-              {t("models.service.mediaInputNote")}
-            </p>
-          </>
+          agentInputs
         ) : official ? (
-          <div className="cw-model-capability-facts">
-            <span>
-              {t(
-                connection.protocol === "bigmodel_video"
-                  ? "models.service.bigmodelVideoSummary"
-                  : connection.protocol === "higgsfield_open"
-                  ? "models.service.higgsfieldSummary"
-                  : connection.protocol === "kling_video"
-                  ? modelId === "kling-4.0-flash"
-                    ? "models.service.klingFlashSummary"
-                    : "models.service.klingSummary"
-                  : "models.service.officialSummary",
-              )}
-            </span>
-            {nativeCapabilities ? (
-              <>
-                <span>
-                  {nativeCapabilities.outputs
-                    .map((output) => output.resolution)
-                    .join(" / ")}
-                </span>
-                <span>
-                  {t("models.service.secondsRange", {
-                    min: Math.min(...nativeDurations),
-                    max: Math.max(...nativeDurations),
-                  })}
-                </span>
-              </>
-            ) : (
-              !error && <span>{t("models.service.loadingNative")}</span>
-            )}
-            <small>
-              {t(
-                connection.protocol === "bigmodel_video"
-                  ? "models.service.bigmodelVideoReferences"
-                  : connection.protocol === "higgsfield_open"
-                  ? "models.service.higgsfieldReferences"
-                  : connection.protocol === "kling_video"
-                  ? "models.service.klingReferences"
-                  : "models.service.officialReferences",
-              )}
-            </small>
-          </div>
+          officialFacts
         ) : (
           <>
             {connection.protocol === "vllm_omni" && (

@@ -47,7 +47,7 @@ OpenDirector 把 OpenAI Images API 作为**可选**图像生成服务接入。�
 | 服务行为 | 类别 | 用户看到的提示 |
 | --- | --- | --- |
 | `401` / `invalid_api_key` | 鉴权失败 | 请在设置中检查 API Key |
-| `429` / `rate_limit_exceeded` | 频率限制 | 核对调用频率及套餐额度 |
+| `429` / `rate_limit_exceeded` | 频率限制 | 稍后再试；批量提交时降低并发或调用频率，并逐步拉长重试间隔 |
 | `429` / `billing_hard_limit_reached` | 额度不足 | 核对账户余额和套餐额度 |
 | `400` / `moderation_blocked` | 输入被拒 | 判定提示词或参考图片违反内容政策，请调整后再生成 |
 | `5xx` | 服务暂时不可用 | 先核对已有任务，再处理当前步骤 |

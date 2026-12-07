@@ -2,7 +2,7 @@
  * both frame slots when the model declares a last frame (#83).
  * Uses the isolated creation_server.py; no remote generation.
  */
-import { addCanvasNode } from "./canvas_creation.mjs";
+import { addCanvasNode, collapseCanvasAssistant } from "./canvas_creation.mjs";
 import assert from "node:assert/strict";
 import { launchBrowser } from "./engine.mjs";
 import { chooseGenerationModel } from "./model_picker.mjs";
@@ -68,6 +68,7 @@ try {
   await page
     .getByText("已保存到本机", { exact: true })
     .waitFor({ state: "attached" });
+  await collapseCanvasAssistant(page);
 
   // Two distinct real images, each uploaded as its own canvas node.
   for (const [index, color] of ["#d33", "#36c"].entries()) {

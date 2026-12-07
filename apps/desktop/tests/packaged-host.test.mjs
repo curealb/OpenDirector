@@ -25,6 +25,10 @@ test('Packaged Python starts privately, inspects work, rejects unauthenticated m
     const response = await fetch(host.url + '/api/health', { headers: {
       'X-OpenDirector-Desktop': host.token, 'X-OpenDirector-Request': '1' } });
     assert.deepEqual(await response.json(), { status: 'ok' });
+    const threeLicense = await fetch(host.url + '/assets/motion-templates/LICENSE', { headers: {
+      'X-OpenDirector-Desktop': host.token, 'X-OpenDirector-Request': '1' } });
+    assert.equal(threeLicense.status, 200);
+    assert.match(await threeLicense.text(), /three\.js authors/);
     const ownSession = randomUUID();
     const otherSession = randomUUID();
     host.registerSession(ownSession);

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright-core");
 const base = process.env.CREATION_WEB_URL ?? "http://127.0.0.1:8019";
+const modifier = process.platform === "darwin" ? "Meta" : "Control";
 const headers = { "X-OpenDirector-Request": "1", "Content-Type": "application/json" };
 const health = await fetch(base + "/api/creation-test-health", { headers });
 assert.equal((await health.json()).isolated, true);
@@ -37,20 +38,20 @@ try {
   await nodes.first().waitFor();
   const source = await nodes.first().getAttribute("data-id");
   await nodes.first().click();
-  await page.keyboard.press("Control+c");
-  await page.keyboard.press("Control+v");
-  await page.keyboard.press("Control+v");
+  await page.keyboard.press(`${modifier}+c`);
+  await page.keyboard.press(`${modifier}+v`);
+  await page.keyboard.press(`${modifier}+v`);
   await page.waitForFunction(() => document.querySelectorAll(".react-flow__node").length === 3);
-  await page.keyboard.press("Control+z");
+  await page.keyboard.press(`${modifier}+z`);
   await page.waitForFunction(() => document.querySelectorAll(".react-flow__node").length === 2);
   assert.equal(await nodes.first().getAttribute("data-id"), source);
-  await page.keyboard.press("Control+z");
+  await page.keyboard.press(`${modifier}+z`);
   await page.waitForFunction(() => document.querySelectorAll(".react-flow__node").length === 1);
   assert.equal(await nodes.first().getAttribute("data-id"), source);
   const snapshot = await (await fetch(base + path, { headers })).json();
   assert.deepEqual(snapshot.canvasItems.filter(item => item.visible).map(item => item.id), [source]);
 
-  await page.keyboard.press("Control+y");
+  await page.keyboard.press(`${modifier}+y`);
   await page.waitForFunction(() => document.querySelectorAll(".react-flow__node").length === 2);
   let release, started;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -62,13 +63,13 @@ try {
     }
     await route.continue();
   });
-  await page.keyboard.press("Control+z");
+  await page.keyboard.press(`${modifier}+z`);
   await held;
   const redone = page.waitForResponse((response) =>
     response.url().endsWith("/commands") &&
     response.request().postDataJSON()?.type === "history.redo",
   );
-  await page.keyboard.press("Control+y");
+  await page.keyboard.press(`${modifier}+y`);
   release();
   assert.equal((await (await redone).json()).status, "applied");
   await page.waitForFunction(() => document.querySelectorAll(".react-flow__node").length === 2);

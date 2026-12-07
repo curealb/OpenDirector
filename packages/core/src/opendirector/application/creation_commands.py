@@ -13,7 +13,7 @@ from opendirector.ports.dispatch import register_command_dispatcher
 
 _ASSET_COMMANDS = {'asset.import', 'asset.writeText', 'asset.updateMetadata'}
 _HISTORY_COMMANDS = {
-    'history.undo', 'history.redo', 'generationSpec.restore', 'canvas.applyVersion', 'asset.delete',
+    'history.undo', 'history.redo', 'generationSpec.restore', 'canvas.applyVersion', 'canvas.exportVersion', 'asset.delete',
 }
 
 

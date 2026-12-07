@@ -67,6 +67,31 @@ test("provider presets separate official protocol from self-hosted model names",
   assert.deepEqual(matchingConnections([{ ...model, providerId: "shared" }, { ...model, id: "two", providerId: "shared" }, { ...model, id: "three", providerId: "other" }], "video", { ...model, protocol: "minimax_video_v2", authMode: "bearer", apiKey: "" }).map((item) => item.id), ["one", "three"]);
 });
 
+test("MiniMax chat presets offer M4 and M3.1 Flash on both regional endpoints", () => {
+  const presets = [
+    { id: "minimax-agent", url: "https://api.minimax.cn/v1", zh: "MiniMax（中国站）", en: "MiniMax (China)" },
+    { id: "minimax-agent-global", url: "https://api.minimax.io/v1", zh: "MiniMax（国际站）", en: "MiniMax (Global)" },
+  ];
+  const previous = getActiveLocale();
+  try {
+    for (const { id, url, zh, en } of presets) {
+      const preset = PROVIDER_PRESETS.find((item) => item.id === id);
+      assert.ok(preset);
+      assert.equal(preset.url, url);
+      assert.deepEqual(preset.kinds, ["agent"]);
+      assert.deepEqual(preset.modelsByKind, { agent: ["MiniMax-M4", "MiniMax-M3.1-Flash"] });
+      assert.equal(preset.protocol, "openai");
+      assert.equal(preset.authMode, "bearer");
+      setActiveLocale("zh-CN");
+      assert.equal(providerOptions("agent").find((item) => item.id === id)?.name, zh);
+      setActiveLocale("en-US");
+      assert.equal(providerOptions("agent").find((item) => item.id === id)?.name, en);
+    }
+  } finally {
+    setActiveLocale(previous);
+  }
+});
+
 test("Beijing Model Studio offers Qwen chat in both languages", () => {
   const preset = PROVIDER_PRESETS.find((item) => item.id === "bailian-beijing");
   assert.ok(preset);

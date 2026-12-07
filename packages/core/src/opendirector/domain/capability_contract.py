@@ -434,6 +434,8 @@ UNROUTED: dict[str, str] = {
     'image.segment': NO_UPSTREAM_PROFILE,
     'video.matting': NO_UPSTREAM_PROFILE,
     'video.motion_capture': NO_UPSTREAM_PROFILE,
+    'video.camera': NO_UPSTREAM_PROFILE,
+    'video.body_capture': NO_UPSTREAM_PROFILE,
     # Upstream publishes no transcription operation at all.
     'audio.score': NO_UPSTREAM_OPERATION,
     # Request field of an operation that does publish a profile.

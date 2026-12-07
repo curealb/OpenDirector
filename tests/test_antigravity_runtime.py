@@ -93,11 +93,11 @@ def cli(tmp_path, monkeypatch):
     return record
 
 
-def run(tmp_path, *, messages=None, selected=(), conversation=None):
+def run(tmp_path, *, messages=None, selected=(), conversation=None, model='acme-fast-low', thinking='auto'):
     return RunContext(runtime='antigravity', project_id=uuid4(), turn_id=uuid4(), session='test',
         conversation_id=conversation or uuid4(), directory=tmp_path / 'project', config=None,
         messages=messages or [{'role': 'user', 'content': 'Make a video'}],
-        runtime_model='acme-fast-low', thinking='auto', selected_skills=list(selected), skills=[])
+        runtime_model=model, thinking=thinking, selected_skills=list(selected), skills=[])
 
 
 def collect(context):
@@ -125,6 +125,18 @@ def test_parse_models_skips_progress_line():
     assert [(row['id'], row['label']) for row in rows] == [
         ('acme-fast-low', 'Acme Fast (Low)'), ('acme-pro-high', 'Acme Pro (High)')]
     assert all(row['efforts'] == [] for row in rows)
+
+
+def test_parse_models_keeps_xhigh_and_orchestrator_without_efforts():
+    output = (
+        'Fetching available models...\n'
+        'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
+        'gemini-pro-orchestrator\tGemini Pro Orchestrator\n'
+    )
+    assert antigravity.parse_models(output) == [
+        {'id': 'gemini-4-neon-xhigh', 'label': 'Gemini 4 Neon (XHigh)', 'efforts': []},
+        {'id': 'gemini-pro-orchestrator', 'label': 'Gemini Pro Orchestrator', 'efforts': []},
+    ]
 
 
 @pytest.mark.parametrize(('mode', 'expected'), [
@@ -198,9 +210,27 @@ def test_turn_sends_stream_json_and_reconciles_result(cli, tmp_path):
     message = json.loads(lines[0])
     assert message['event'] == 'user'
     prompt = message['message']['content']
-    assert 'opendirector' in prompt and 'view_file' in prompt and 'Make a video' in prompt
+    assert 'opendirector --operation-id <UUID> editor create --file payload.json' in prompt
+    assert 'valid UUID' in prompt
+    assert "'payload.document@motion.data.inputs.[]'" in prompt
+    assert 'read_file' in prompt and 'view_file' not in prompt
+    assert 'Make a video' in prompt
     trace = next(tmp_path.rglob('*.antigravity.jsonl')).read_text()
     assert 'opendirector project show' in trace
+
+
+@pytest.mark.parametrize(('model', 'thinking'), [
+    ('acme-fast-low', 'high'),
+    ('gemini-4-neon-high', 'high'),
+    ('gemini-4-neon-xhigh', 'low'),
+    ('gemini-pro-orchestrator', 'low'),
+])
+def test_turn_omits_effort_flag_for_concrete_models(cli, tmp_path, model, thinking):
+    collect(run(tmp_path, model=model, thinking=thinking))
+    argv = json.loads(cli.read_text())['argv']
+    assert argv[argv.index('--model') + 1] == model
+    assert '--effort' not in argv
+    assert not any(arg.startswith('--effort=') for arg in argv)
 
 
 @pytest.mark.parametrize(('mode', 'expected'), [
@@ -258,7 +288,7 @@ def test_resume_keeps_the_workspace_and_skips_history(cli, tmp_path):
     assert record['cwd'] == work
     prompt = json.loads(record['stdin'])['message']['content']
     assert 'Make a video' not in prompt and 'And a title' in prompt
-    assert 'view_file' not in prompt
+    assert 'read_file' not in prompt and 'opendirector --operation-id' not in prompt
 
 
 def test_missing_native_conversation_replays_the_history(cli, tmp_path):
@@ -271,7 +301,8 @@ def test_missing_native_conversation_replays_the_history(cli, tmp_path):
     assert '--conversation' not in record['argv']
     assert record['cwd'] == work
     prompt = json.loads(record['stdin'])['message']['content']
-    assert 'Make a video' in prompt and 'And a title' in prompt and 'view_file' in prompt
+    assert 'Make a video' in prompt and 'And a title' in prompt
+    assert 'read_file' in prompt and 'view_file' not in prompt
 
 
 def test_antigravity_error_codes_have_english_localization():

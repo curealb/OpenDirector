@@ -8,6 +8,7 @@ import pytest
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector_api.localization import localized_error_for_language
 from opendirector_api.main import create_app
 
 
@@ -333,12 +334,36 @@ def test_read_service_models_protocol():
         asyncio.run(read_service_models(config, httpx.MockTransport(
             lambda request: httpx.Response(503))))
     assert failure.value.code == 'model_list_http_error'
+    assert 'GET https://models.example/v1/models' in str(failure.value)
+    assert '服务端暂时不可用' in str(failure.value)
     with pytest.raises(ProjectError):
         asyncio.run(read_service_models(config, httpx.MockTransport(
             lambda request: httpx.Response(200, json={'data': [{'id': 123}]}))))
     with pytest.raises(ProjectError):
         asyncio.run(read_service_models(config, httpx.MockTransport(
             lambda request: httpx.Response(200, json={'error': {'message': 'Upstream rejected the request'}}))))
+
+
+@pytest.mark.parametrize('kind', ['agent', 'image', 'video', 'audio'])
+def test_every_model_kind_keeps_the_model_list_failure_code(kind):
+    import asyncio
+    import httpx
+    from opendirector.integrations.model_capabilities import read_service_models
+
+    config = payload(kind, protocol='openai', authMode='bearer')
+    with pytest.raises(ProjectError, match='HTTP 401') as failure:
+        asyncio.run(read_service_models(
+            config, httpx.MockTransport(lambda request: httpx.Response(401))))
+    assert failure.value.code == 'model_list_http_error'
+    english = localized_error_for_language(
+        'en-US', chinese=str(failure.value), status=failure.value.status,
+        code=failure.value.code)
+    assert english.startswith(
+        'Could not load the model list (HTTP 401, GET https://models.example/v1/models): ')
+    assert 'the key is invalid' in english
+    assert localized_error_for_language(
+        'zh-CN', chinese=str(failure.value), status=failure.value.status,
+        code=failure.value.code) == str(failure.value)
 
 
 def test_minimax_video_model_list_does_not_contact_provider():
@@ -484,3 +509,100 @@ def test_batch_video_cards_keep_distinct_adapter_and_output_settings(api):
     first, second = response.json()
     assert first['videoCapabilities']['outputs'][0]['resolution'] == '540P'
     assert second['videoCapabilities'] is None and second['inputRules']['profile'] == 'vllm-omni-h3'
+
+
+def test_object_storage_belongs_to_the_provider_account(tmp_path):
+    configs = ModelConfigs(tmp_path)
+    saved = configs.save_many('audio', 'https://ark.example/api/v3', ['doubao-seed-audio-1-5-261128', 'seed-tts-2.0'],
+                              'test-secret', protocol='volcengine', auth_mode='bearer')
+    first = saved[0]['id']
+    account = {'accessKey': 'ak-probe', 'secretKey': 'sk-probe', 'bucket': 'bucket-a', 'region': 'cn-beijing'}
+    assert configs.storage(first) == {'bucket': None, 'region': None, 'configured': False}
+    assert configs.save_storage(first, account) == {'bucket': 'bucket-a', 'region': 'cn-beijing', 'configured': True}
+    assert configs.resolve(saved[1]['id'], 'audio')['storage'] == account
+    assert 'ak-probe' not in json.dumps(configs.storage(first))
+    configs.save('audio', 'https://ark.example/api/v3', 'doubao-seed-audio-1-5-261128', 'new-secret', first,
+                 protocol='volcengine', auth_mode='bearer')
+    assert ModelConfigs(tmp_path).resolve(first, 'audio')['storage'] == account
+    assert configs.save_storage(first, {'secretKey': '', 'bucket': 'bucket-b'})['bucket'] == 'bucket-b'
+    assert configs.resolve(first, 'audio')['storage']['secretKey'] == 'sk-probe'
+    other = configs.save('image', 'https://image.example/v1', 'demo', 'test-secret')
+    with pytest.raises(ProjectError, match='同时填写'):
+        configs.save_storage(other['id'], {'bucket': 'bucket-a'})
+    with pytest.raises(ProjectError, match='对象存储设置无效'):
+        configs.save_storage(other['id'], {'bucket': 'bucket-a', 'token': 'x'})
+
+
+def test_batch_edit_keeps_stored_storage_when_keys_are_not_reentered(api):
+    client, store = api
+    account = {'accessKey': 'ak-probe', 'secretKey': 'sk-probe', 'bucket': 'bucket-a', 'region': 'cn-beijing'}
+    saved = client.post('/api/model-configs/batch', json={
+        **payload('audio', protocol='volcengine', modelIds=['doubao-seed-audio-1-5-261128', 'seed-tts-2.0']),
+        'storage': account,
+    }).json()
+    path = f"/api/model-services/{saved[0]['id']}/storage"
+    assert client.get(path).json() == {'bucket': 'bucket-a', 'region': 'cn-beijing', 'configured': True}
+
+    # The edit form only reads bucket/region back; blank keys mean "keep the stored ones".
+    updated = client.post('/api/model-configs/batch', json=payload(
+        'audio', protocol='volcengine', configId=saved[0]['id'], apiKey='',
+        modelIds=['doubao-seed-audio-1-5-261128', 'seed-tts-2.0'],
+        storage={'bucket': 'bucket-b', 'region': 'cn-beijing'}))
+    assert updated.status_code == 200, updated.text
+    assert 'ak-probe' not in updated.text and 'sk-probe' not in updated.text
+    stored = ModelConfigs(store.repository).resolve(saved[0]['id'], 'audio')['storage']
+    assert stored == {'accessKey': 'ak-probe', 'secretKey': 'sk-probe', 'bucket': 'bucket-b',
+                      'region': 'cn-beijing'}
+    assert client.get(path).json() == {'bucket': 'bucket-b', 'region': 'cn-beijing', 'configured': True}
+
+    # A save that does not mention storage at all (the read may still be pending) keeps it too.
+    untouched = client.post('/api/model-configs/batch', json=payload(
+        'audio', protocol='volcengine', configId=saved[0]['id'], apiKey='',
+        modelIds=['doubao-seed-audio-1-5-261128', 'seed-tts-2.0']))
+    assert untouched.status_code == 200, untouched.text
+    assert ModelConfigs(store.repository).resolve(saved[1]['id'], 'audio')['storage'] == stored
+
+
+def test_batch_storage_is_atomic_and_a_failed_retry_leaves_one_connection(api):
+    client, store = api
+    path = store.state_dir / 'models.json'
+    account = {'accessKey': 'ak-probe', 'secretKey': 'sk-probe', 'bucket': 'bucket-a', 'region': 'cn-beijing'}
+    failed = client.post('/api/model-configs/batch', json={
+        **payload('audio', protocol='volcengine', modelIds=['doubao-seed-audio-1-5-261128']),
+        'storage': {'bucket': 'bucket-a'},
+    })
+    assert failed.status_code == 409 and failed.json()['code'] == 'model_storage_incomplete'
+    assert client.get('/api/model-configs').json() == []
+    assert not path.exists()
+
+    # Retrying in the same form creates exactly one service, not a second orphan.
+    saved = client.post('/api/model-configs/batch', json={
+        **payload('audio', protocol='volcengine', modelIds=['doubao-seed-audio-1-5-261128']),
+        'storage': account,
+    })
+    assert saved.status_code == 200, saved.text
+    models = client.get('/api/model-configs').json()
+    assert len(models) == 1
+    assert set(json.loads(path.read_text())['services']) == {str(models[0]['providerId'])}
+    assert client.get(f"/api/model-services/{models[0]['id']}/storage").json()['configured'] is True
+
+
+def test_storage_settings_are_configured_through_the_api(api):
+    client, _ = api
+    created = client.post('/api/model-configs', json=payload('audio')).json()
+    path = f"/api/model-services/{created['id']}/storage"
+    assert client.get(path).json() == {'bucket': None, 'region': None, 'configured': False}
+    saved = client.post(path, json={'accessKey': 'ak-probe', 'secretKey': 'sk-probe',
+                                    'bucket': 'bucket-a', 'region': 'cn-beijing'})
+    assert saved.status_code == 200
+    assert saved.json() == {'bucket': 'bucket-a', 'region': 'cn-beijing', 'configured': True}
+    assert 'sk-probe' not in saved.text and 'ak-probe' not in saved.text
+    assert client.get(path).json()['configured'] is True
+    assert client.post(path, json={'bucket': ''}).json()['bucket'] == 'bucket-a'
+    fresh = client.post('/api/model-configs', json=payload('image')).json()
+    refused = client.post(f"/api/model-services/{fresh['id']}/storage", json={'bucket': 'bucket-a'})
+    assert refused.status_code == 409 and refused.json()['code'] == 'model_storage_incomplete'
+    english = client.post(f"/api/model-services/{fresh['id']}/storage", json={'bucket': 'bucket-a'},
+                          headers={'accept-language': 'en-US'})
+    assert english.json()['detail'].startswith('Object storage needs an access key')
+    assert client.post(f"/api/model-services/{uuid4()}/storage", json={}).status_code == 404

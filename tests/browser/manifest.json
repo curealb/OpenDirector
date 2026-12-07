@@ -71,6 +71,13 @@
       "note": "Mounts /tests/browser/assistant_activity_fixture.tsx through Vite. vite preview cannot serve that module, so this script is not in the production lane."
     },
     {
+      "file": "assistant_wait_outcome.mjs",
+      "lanes": [
+        "gate"
+      ],
+      "note": "Mounts /tests/browser/assistant_activity_fixture.tsx through Vite to check unsettled job waits in en-US and zh-CN; not in the production lane for the same reason as assistant_activity.mjs."
+    },
+    {
       "file": "assistant_auxiliary_panels.mjs",
       "fixture": true,
       "previewSafe": true,
@@ -97,6 +104,24 @@
         "production"
       ],
       "note": "Needs --assistant-fixture services; holds the fixture gate."
+    },
+    {
+      "file": "assistant_revision.mjs",
+      "fixture": true,
+      "previewSafe": true,
+      "lanes": [
+        "extendedFixture",
+        "production"
+      ],
+      "note": "Needs --assistant-fixture services; stops a reply, edits and resends it, and checks the request identity and the active path."
+    },
+    {
+      "file": "trace_timing_overview.mjs",
+      "fixture": true,
+      "lanes": [
+        "extendedFixture"
+      ],
+      "note": "Needs --assistant-fixture services. Builds a 100-turn session, so it is not preview-safe."
     },
     {
       "file": "prompt_optimizer_workspace.mjs",
@@ -189,6 +214,15 @@
       "note": "The model service editor keeps the shared control metrics, font and checkbox rows in the first-run host as well as in the settings dialog."
     },
     {
+      "file": "canvas_clipboard_order.mjs",
+      "lanes": ["extended"]
+    },
+    {
+      "file": "canvas_system_clipboard.mjs",
+      "previewSafe": true,
+      "lanes": ["gate"]
+    },
+    {
       "file": "canvas_crop.mjs",
       "previewSafe": true,
       "lanes": [
@@ -256,9 +290,19 @@
       ]
     },
     {
+      "file": "canvas_png_alpha.mjs",
+      "lanes": ["extended"],
+      "note": "Checks transparent, translucent and opaque canvas image pixels over another node in both themes. Seeds projects through /src on Vite."
+    },
+    {
       "file": "canvas_progressive_load.mjs",
       "lanes": ["gate"],
       "note": "Bilingual structure-first opening with one held and one failed media read, retained asset bindings, retry and late reads across a project switch. Seeds projects through /src on Vite."
+    },
+    {
+      "file": "canvas_toolbar_topbar.mjs",
+      "lanes": ["gate"],
+      "note": "#513: after dragging a node near the top, a manual pan and at several zoom levels, the selected node toolbar never covers the top bar or its project switcher; real clicks in both locales. Seeds projects through /src on Vite."
     },
     {
       "file": "canvas_wheel.mjs",
@@ -665,6 +709,14 @@
       "note": "Discovers a new text model from a loopback GET /models service, saves it, and selects it in the assistant."
     },
     {
+      "file": "model_select_all.mjs",
+      "previewSafe": true,
+      "lanes": [
+        "gate"
+      ],
+      "note": "Discovers a loopback GET /models catalog, keeps one checkbox per model with per-row capability details, keeps an edited selection across refresh, and saves one service with every model enabled."
+    },
+    {
       "file": "zhipu_catalog_fixture.mjs",
       "helper": true,
       "note": "Shared loopback catalog fixture for the new-model and Zhipu feedback tests."
@@ -708,6 +760,15 @@
       ],
       "previewSafe": false,
       "note": "Empty-canvas example picker: a wrapped .canvas download imports through the shared archive path, and an HTML page is reported without creating a project. The catalog and the sample are routed in-page, so no external host is needed."
+    },
+    {
+      "file": "motion_studio.mjs",
+      "lanes": [
+        "gate",
+        "production"
+      ],
+      "previewSafe": true,
+      "note": "Motion Studio create, template load, duration edit, authoritative save, reload persistence, and zh-CN/en-US UI labels."
     }
   ]
 }

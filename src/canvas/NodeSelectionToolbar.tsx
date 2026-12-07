@@ -120,6 +120,7 @@ const imageTools: readonly [CanvasToolId, MessageKey, string, ToolGlyphName][] =
     ["cutout", "canvas.selection.tool.cutout", "subject", "cutout"],
   ];
 const videoTools: readonly [CanvasToolId, MessageKey, string][] = [
+  ["video-compress", "tools.compression.title", "video"],
   ["video-partial-reshoot", "canvas.selection.tool.videoReshoot", "camera"],
   ["video-upscale", "canvas.selection.tool.upscale", "video"],
   ["video-edit", "canvas.selection.tool.videoEdit", "edit"],
@@ -452,6 +453,12 @@ export function NodeSelectionToolbar({
       t("canvas.selection.depthCapture"),
       "subject",
     );
+    addTool(
+      "video-structure-reference",
+      t("canvas.selection.structureReference"),
+      "subject",
+    );
+    addTool("video-blockout", t("canvas.selection.videoBlockout"), "subject");
     addEditor("video-trim", t("canvas.selection.trimVideo"), "trim", "trim");
     addMenu(
       "sound-separation",

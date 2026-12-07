@@ -169,14 +169,38 @@ try {
   const editor = panel.getByRole("textbox", { name: "消息内容", exact: true });
   await editor.waitFor();
   const picker = page.getByRole("dialog", { name: "引用项目资产", exact: true });
+  const videoOption = picker.getByRole("option", { name: /^镜头\.mp4/ });
+  const previewPath = `/api/creation/projects/${projectId}/assets/${nodes.video.asset.id}/preview`;
+  const previewReads = () => requests.filter((path) => path === previewPath).length;
+  assert.equal(previewReads(), 0);
+  await page.route(`**${previewPath}`, (route) => route.fulfill({ status: 422, json: {} }), { times: 1 });
 
+  const referenceButton = panel.getByRole("button", { name: "引用项目素材", exact: true });
+  const unavailable = page.waitForResponse(`**${previewPath}`);
+  await referenceButton.click();
+  assert.equal((await unavailable).status(), 422);
+  await videoOption.locator(".cw-reference-mention-thumbnail svg").waitFor();
+  assert.notEqual(await videoOption.getAttribute("aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "hidden" });
+  await referenceButton.click();
+  const thumbnail = videoOption.locator("img");
+  await thumbnail.waitFor();
+  assert.ok(await thumbnail.evaluate(async (image) => {
+    await image.decode();
+    return image.naturalWidth > 0;
+  }));
+  assert.equal(previewReads(), 2);
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "hidden" });
   await editor.click();
   await editor.pressSequentially("参考 @");
-  await picker.getByRole("option").first().waitFor();
+  await thumbnail.waitFor();
+  assert.equal(previewReads(), 2, "Reopening must reuse the cached video frame");
   assert.equal(await picker.getByRole("status").count(), 0, "The picker must not wait on the catalog");
   assert.equal(await picker.getByRole("option").count(), 2);
   const before = requests.length;
-  await picker.getByRole("option", { name: /^镜头\.mp4/ }).click();
+  await videoOption.click();
   await picker.waitFor({ state: "hidden" });
   const chip = editor.locator("[data-reference]");
   await chip.waitFor();
@@ -185,7 +209,7 @@ try {
   assert.equal(reference.nodeId, nodes.video.id);
   const pick = requests.slice(before);
   assert.deepEqual(
-    pick.filter((path) => path.includes("/reference-catalog")),
+    pick.filter((path) => path.includes("/reference-catalog?")),
     [`/api/creation/projects/${projectId}/reference-catalog?nodeId=${nodes.video.id}`],
   );
   assert.deepEqual(

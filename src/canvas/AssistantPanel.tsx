@@ -1,7 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import openDirectorLogo from "../assets/open_director_logo.png";
-import { runtimeModels, type AssistantModelSelection, type ChatAsset, type ModelSelections } from "../backend/chat";
+import {
+  runtimeModels,
+  type AssistantModelSelection,
+  type ChatAsset,
+  type ChatMessage,
+  type ModelSelections,
+} from "../backend/chat";
 import { assistantModelSelection } from "./agentPreferences";
+import { assistantFailureText } from "./assistantFailure";
 import { creationClient } from "../backend/creationClient.ts";
 import { fingerprint } from "../backend/generation.ts";
 import type { BackendModels } from "../backend/models";
@@ -59,6 +66,10 @@ function kindOf(asset: ChatAsset) {
       : asset.type.startsWith("audio/")
         ? "audio"
         : "text";
+}
+
+function submittedJobs(message: ChatMessage) {
+  return (message.inheritedJobs ?? []).filter((job) => job.jobId);
 }
 
 /** Shared conversation and composer for chat creation and the canvas assistant. */
@@ -499,6 +510,12 @@ export function AssistantPanel({
         )}
         {value.messages.map((message, index) => {
           const previous = value.messages[index - 1];
+          const next = value.messages[index + 1];
+          const editable = message.role === "user" &&
+            next?.role === "assistant" &&
+            (next.status === "stopped" || next.status === "interrupted") &&
+            index === value.messages.length - 2 &&
+            !chat.sending;
           const trace = message.role === "assistant" && message !== latestReply && message.status !== "streaming" &&
             previous?.role === "user" && new URLSearchParams({
               traceProject: documentId,
@@ -574,7 +591,7 @@ export function AssistantPanel({
                   ? chat.thinkingNow
                     ? t("assistant.activity.thinking")
                     : t("assistant.activity.replying")
-                  : t("assistant.reply.empty"))
+                  : assistantFailureText(message, t) || t("assistant.reply.empty"))
               )}
             </div>
             {!collapsible && message.role === "assistant" && previous?.role === "user" &&
@@ -604,9 +621,36 @@ export function AssistantPanel({
                 {t("assistant.panel.trace")} ↗
               </a>
             )}
+            {editable && (
+              <button
+                type="button"
+                className="cw-assistant-message-edit"
+                disabled={!!chat.editing}
+                onClick={() => chat.beginEdit(message)}
+              >
+                {t("assistant.panel.editResend")}
+              </button>
+            )}
+            {!!submittedJobs(message).length && (
+              <details className="cw-assistant-inherited">
+                <summary>
+                  {t("assistant.panel.inheritedJobs", {
+                    count: submittedJobs(message).length,
+                  })}
+                </summary>
+                <ul>
+                  {(message.inheritedJobs ?? []).map((job) => (
+                    <li key={job.commandId}>
+                      <span>{job.name}</span>
+                      {!job.jobId && <small>{t("assistant.panel.inheritedJobNotSubmitted")}</small>}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {message.role === "user" && !!message.assets?.length && <AttachmentStrip projectId={documentId} assets={message.assets.map(resolveAsset)} />}
             {(message.status === "stopped" ||
-              message.status === "interrupted") && (
+              (message.status === "interrupted" && !message.error)) && (
               <small className="cw-assistant-message-status">
                 {message.status === "stopped"
                   ? t("assistant.panel.stopped")
@@ -617,7 +661,15 @@ export function AssistantPanel({
         );
         })}
       </div>
-      <div className="cw-assistant-composer-area">
+      <div className={`cw-assistant-composer-area${chat.editing ? " is-editing" : ""}`}>
+        {chat.editing && (
+          <div className="cw-assistant-editing" role="status">
+            <span>{t("assistant.panel.editingNotice")}</span>
+            <button type="button" onClick={chat.cancelEdit}>
+              {t("assistant.panel.cancelEdit")}
+            </button>
+          </div>
+        )}
         {readOnly && projectAssetsButton}
         {chat.error && (
           <div className="cw-assistant-error" role="alert">

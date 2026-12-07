@@ -6,10 +6,20 @@
  * translating on read preserves stable ids/values and avoids cloning the whole
  * catalog for every locale.
  */
+import { translate } from "../i18n/messages.ts";
 import type { Locale } from "../i18n/types.ts";
 import type { CanvasToolDefinition, ToolField } from "./toolCatalog.ts";
 
 const EN: Record<string, string> = {
+  [translate("zh-CN", "tools.blockout.title")]: translate("en-US", "tools.blockout.title"),
+  [translate("zh-CN", "tools.blockout.description")]: translate("en-US", "tools.blockout.description"),
+  "视频压缩": "Compress Video",
+  "压缩档位": "Compression preset",
+  "原分辨率 · 高画质": "Original resolution · High quality",
+  "1080p · 均衡（推荐）": "1080p · Balanced (recommended)",
+  "720p · 小文件": "720p · Small file",
+  "480p · 预览": "480p · Preview",
+
   "仅自定义画幅使用，单位像素；服务上限未确认。":
     "Only used for custom aspect ratios, in pixels; the service limit is unconfirmed.",
   "选区矩形数据无效。": "Invalid selection rectangle data.",
@@ -152,6 +162,9 @@ const EN: Record<string, string> = {
   "选择黑色、绿色或透明背景，或输出黑底白色的对象遮罩；输出格式由服务提供。":
     "Choose a black, green, or transparent background, or output a white-on-black object mask; output formats depend on the service.",
   "遮罩": "Mask",
+  "结构参考": "Structure Reference",
+  "去除外观，只保留原片的动作、时序、机位和场景结构，作为以相同动作、节奏和机位重新生成视频的参考：场景为灰色浮雕，跟踪到的对象各用一种纯色。输出 480P / 720P、与原片逐帧对齐的结构参考视频，素材最长 30 秒；需要接入视频跟踪和深度模型。":
+    "Strips appearance and keeps the source's motion, timing, camera and scene structure, as a reference for regenerating the clip with the same motion, pacing and camera: the scene becomes gray relief and each tracked subject one solid color. Outputs a 480P / 720P structure reference video aligned frame by frame with the source, up to 30 seconds; requires a video tracking model and a depth model.",
   "遮罩合成": "Mask Composite",
   "保留内容视频在遮罩视频白色区域内的画面，其余变黑；可拉伸遮罩内的明暗范围。本地处理，不调用模型。":
     "Keeps the content video inside the white area of the mask video and blacks out the rest; can stretch brightness inside the mask. Local processing, no model.",
@@ -274,6 +287,8 @@ export function translateTool(
   locale: Locale,
   tool: CanvasToolDefinition,
 ): CanvasToolDefinition {
+  if (tool.id === "video-compress") return { ...tool, title: translate(locale, "tools.compression.title"), description: translate(locale, "tools.compression.hint") };
+  if (tool.id === "video-blockout") return { ...tool, title: translate(locale, "tools.blockout.title"), description: translate(locale, "tools.blockout.description") };
   if (locale === "zh-CN") return tool;
   return {
     ...tool,

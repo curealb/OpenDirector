@@ -1347,3 +1347,67 @@ def test_a_lapsed_lease_has_a_stable_code_and_a_heartbeat_restores_it(projects):
     assert lapsed.value.status == 409 and lapsed.value.code == 'session_expired'
     projects.heartbeat(session, created.projectId)
     projects.view(created.projectId, client, view, session=session)
+
+
+def count_transactions(store, monkeypatch):
+    entered = []
+    transaction = store.local.transaction
+
+    def counted():
+        entered.append(1)
+        return transaction()
+    monkeypatch.setattr(store.local, 'transaction', counted)
+    return entered
+
+
+def test_snapshot_if_changed_copies_only_when_the_head_moves(projects, monkeypatch):
+    created = create(projects)
+    entered = count_transactions(projects, monkeypatch)
+    head, first = projects.snapshot_if_changed(created.projectId, None)
+    assert head == created.commandId == projects.head(created.projectId)
+    assert first == projects.snapshot(created.projectId)
+    entered.clear()
+    projects.snapshot(created.projectId)
+    full = len(entered)
+    entered.clear()
+    assert projects.snapshot_if_changed(created.projectId, head) == (head, None)
+    assert len(entered) == full
+    renamed = rename(created)
+    projects.execute(renamed)
+    entered.clear()
+    projects.snapshot(created.projectId)
+    full = len(entered)
+    entered.clear()
+    moved, second = projects.snapshot_if_changed(created.projectId, head)
+    assert len(entered) == full
+    assert moved == renamed.commandId and second == projects.snapshot(created.projectId)
+    assert second.project.name == 'Renamed'
+    assert second is not projects.snapshot_if_changed(created.projectId, None)[1]
+
+
+def test_snapshot_if_changed_finishes_a_pending_publication_like_snapshot(projects):
+    """head() skips journal recovery; the gated read must not."""
+    created = create(projects)
+    command = rename(created)
+    fail_at(projects, 'bundle_written')
+    with pytest.raises(OSError):
+        projects.execute(command)
+    assert projects.head(created.projectId) == created.commandId
+    projects._checkpoint = lambda stage: None
+    head, snapshot = projects.snapshot_if_changed(created.projectId, created.commandId)
+    assert head == command.commandId
+    assert snapshot.project.name == 'Renamed'
+    assert list(projects.intents.glob('*.json')) == []
+
+
+def test_snapshot_if_changed_rejects_a_rewritten_head_like_snapshot(projects):
+    created = create(projects)
+    head, _ = projects.snapshot_if_changed(created.projectId, None)
+    file = projects.root / 'Example' / 'commits' / f'{head}.json'
+    file.write_bytes(file.read_bytes().replace(b'Example', b'Corrupt'))
+    with pytest.raises(ProjectError) as gated:
+        projects.snapshot_if_changed(created.projectId, head)
+    with pytest.raises(ProjectError) as full:
+        projects.snapshot(created.projectId)
+    assert gated.value.code == full.value.code == 'storage_unavailable'
+    assert str(gated.value) == str(full.value)

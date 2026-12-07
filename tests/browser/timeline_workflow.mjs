@@ -145,53 +145,36 @@ try {
     "applied",
   );
   await call(`/api/creation/projects/${pid}/open`, {});
-  assert.equal(
-    (
-      await command(pid, "creation.batch", {
-        operations: [
-          {
-            type: "editor.create",
-            payload: {
-              document: {
-                id: editorId,
-                projectId: pid,
-                kind: "timeline",
-                data: {
-                  fps: 20,
-                  width: 128,
-                  height: 96,
-                  tracks: [
-                    {
-                      id: "visual",
-                      kind: "visual",
-                      title: "Visual",
-                      clips: [],
-                    },
-                  ],
-                },
-              },
-            },
-          },
-          {
-            type: "canvas.show",
-            payload: {
-              item: {
-                id: itemId,
-                projectId: pid,
-                kind: "timeline",
-                title: "Timeline acceptance",
-                position: { x: 150, y: 150 },
-                binding: {
-                  role: "editor",
-                  objectRef: { id: editorId, kind: "timeline" },
-                },
-              },
-            },
-          },
-        ],
-      })
-    ).status,
-    "applied",
+  const timelineInput = {
+    itemId,
+    title: "Timeline acceptance",
+    position: { x: 150, y: 150 },
+    document: {
+      id: editorId,
+      projectId: pid,
+      kind: "timeline",
+      data: {
+        fps: 20,
+        width: 128,
+        height: 96,
+        tracks: [{ id: "visual", kind: "visual", title: "Visual", clips: [] }],
+      },
+    },
+  };
+  const createdTimeline = JSON.parse(execFileSync(pythonExecutable(), [
+    "-m", "opendirector.cli", "--url", api, "--project", pid, "--session", seedSession,
+    "timeline", "create", "--file", "-",
+  ], {
+    input: JSON.stringify({ payload: timelineInput }),
+    encoding: "utf8",
+    env: { ...process.env, PYTHONPATH: sourcePythonPath(), OPENDIRECTOR_AGENT_SOCKET: "", OPENDIRECTOR_AGENT_HOST: "" },
+    timeout: 30000,
+    windowsHide: true,
+  }));
+  assert.equal(createdTimeline.status, "applied");
+  assert.deepEqual(
+    new Map(createdTimeline.changed.map(({ objectType, id }) => [objectType, id])),
+    new Map([["canvas_item", itemId], ["editor_document", editorId]]),
   );
   const released = await fetch(api + `/api/creation/sessions/${seedSession}`, {
     method: "DELETE",

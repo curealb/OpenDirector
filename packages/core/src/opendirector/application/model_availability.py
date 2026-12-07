@@ -56,6 +56,9 @@ def requests_for(config, *, inputs=None):
     if kind == 'image' and protocol == 'openai':
         return [request('image_generation', 'text_to_image', '/images/generations', 'image'),
                 request('image_edit', 'image_to_image', '/images/edits', 'image')]
+    if kind == 'video' and protocol == 'volcengine':
+        return [request('video_generation', profile, '/contents/generations/tasks', 'video')
+                for profile in ('text_to_video', 'image_to_video')]
     if kind == 'video' and protocol == 'vllm_omni':
         profiles = ['text_to_video', 'image_to_video', 'video_to_video']
         # Continuation uses a cached job, not a video upload. Publish its own
@@ -66,8 +69,6 @@ def requests_for(config, *, inputs=None):
                 for profile in profiles]
     if kind == 'audio' and protocol in {'openai', 'vllm_omni_music'}:
         return [request('speech', 'lyrics_to_music' if protocol == 'vllm_omni_music' else 'text_to_speech', '/audio/speech', 'audio')]
-    # Ark/Minimax and specialized segmentation, depth, score protocols have
-    # different wire contracts. A shared media label proves no Omni operation.
     return []
 
 
@@ -145,6 +146,8 @@ def generation_request(config, spec, references, *, parameters=None):
 
 
 def tool_request(config, capability, *, actual=False):
+    if config['kind'] == 'video' and config.get('protocol') == 'volcengine':
+        return None
     # RGBA cutout sends an image edit with background=transparent. Its adapter
     # still decides whether cutout is offered; the contract has no cutout profile.
     upstream_capability = 'image.edit' if capability == 'image.cutout' else capability

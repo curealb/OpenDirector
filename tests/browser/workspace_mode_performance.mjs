@@ -133,7 +133,7 @@ async function sample(page, destination, imageCount) {
               readySeen = hit(document.querySelector('#canvas-assistant [contenteditable="true"]'));
             } else {
               const images = [...document.querySelectorAll(".cw-node-media .cw-image-preview")];
-              readySeen = hit(document.querySelector(".cw-rail-add")) && images.length === imageCount
+              readySeen = hit(document.querySelector('.cw-rail [data-node-kind="image"]')) && images.length === imageCount
                 && images.every(image => image.complete && image.naturalWidth > 0);
             }
           }

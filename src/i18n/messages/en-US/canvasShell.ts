@@ -127,6 +127,8 @@ export const canvasShell = {
   "canvas.selection.lastFrame": "Last frame",
   "canvas.selection.customFrame": "Capture custom frame",
   "canvas.selection.depthCapture": "Depth motion capture",
+  "canvas.selection.structureReference": "Structure reference",
+  "canvas.selection.videoBlockout": "Video blockout",
   "canvas.selection.trimVideo": "Trim duration",
   "canvas.selection.audioSeparation": "Separate audio",
   "canvas.selection.extractAudio": "Extract audio",

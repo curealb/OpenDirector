@@ -44,7 +44,6 @@ const key = (
     code: "",
     mod: false,
     shift: false,
-    hasClipboard: false,
     editText: false,
     hasSingle: false,
     ...patch,
@@ -259,11 +258,9 @@ test("canvas shortcuts map to history, selection, import, and nudges", () => {
   assert.equal(key({ key: "o", mod: true })?.type, "import");
   assert.equal(key({ key: "s", mod: true })?.type, "save");
   assert.equal(key({ key: "v", mod: true })?.type, undefined);
-  assert.deepEqual(key({ key: "v", mod: true, hasClipboard: true }), {
-    type: "paste",
-    duplicate: false,
-  });
-  assert.deepEqual(key({ key: "d", mod: true }), { type: "paste", duplicate: true });
+  for (const clipboardKey of ["c", "x", "v"])
+    assert.equal(key({ key: clipboardKey, mod: true }), null);
+  assert.deepEqual(key({ key: "d", mod: true }), { type: "duplicate" });
   assert.deepEqual(key({ key: "g", code: "KeyG", mod: true, shift: true }), {
     type: "group",
     ungroup: true,
