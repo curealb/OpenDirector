@@ -729,6 +729,11 @@ async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
 @pytest.mark.anyio
 @pytest.mark.parametrize(('name', 'arguments'), [
     ('motion_inspect', {'editorId': 'invalid-uuid'}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'times': ['invalid']}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'frameIndices': ['invalid']}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'range': ['invalid', 1]}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'count': 'invalid'}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'seamAt': 'invalid'}),
     ('motion_render', {'editorId': 'invalid-uuid', 'path': 'render.mp4'}),
     ('motion_render', {'publishItemId': 'invalid-uuid'}),
     ('motion_render', {'operationId': 'invalid-uuid', 'publishItemId': str(uuid4())}),
@@ -893,3 +898,105 @@ async def test_read_only_tools_skip_write_lease_renewal(tmp_path, monkeypatch):
     await gw.close()
     assert renew_calls[0][1]['still_active']() is False
     assert projects.renew_agent_turn_lease(pid, agent_session, project_dir, still_active=lambda: False) is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('arguments', [
+    {'name': 'missing-skill'}, {'name': 'motion-director', 'file': '../SKILL.md'},
+])
+async def test_motion_skill_input_allows_corrected_retry(gateway, arguments):
+    invalid = await gateway.call('skill', 'motion_skill_read', arguments)
+    assert invalid.error and invalid.release_id
+    assert 'skill' not in gateway.calls
+    corrected = await gateway.call('skill', 'motion_skill_read', {'name': 'motion-director'})
+    assert corrected.error is None and corrected.value['ok'] is True
+    conflict = await gateway.call('skill', 'motion_skill_read', arguments)
+    assert conflict.value['code'] == 'command_conflict'
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_motion_input_retry_preserves_committed_document_and_tracking(gateway, tmp_path, monkeypatch):
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Motion retry'})))
+    projects.open(run.project_id, run.session)
+    gateway.execution_directory = tmp_path
+    renew = projects.renew_agent_turn_lease
+    renewed = []
+
+    def renew_lease(*args, **kwargs):
+        renewed.append(args)
+        return renew(*args, **kwargs)
+
+    monkeypatch.setattr(projects, 'renew_agent_turn_lease', renew_lease)
+    missing = await gateway.call('edit', 'motion_edit', {})
+    assert missing.error and missing.release_id and not renewed
+    arguments = {'action': 'save_files', 'html': '<div data-clip-id="hero" data-track="text">Hello</div>'}
+    for invalid_args in ({'operationId': 'invalid'}, {'width': 321}, {'patches': 'invalid'}):
+        invalid = await gateway.call('edit', 'motion_edit', {**arguments, **invalid_args})
+        assert invalid.error and invalid.release_id
+        assert 'edit' not in gateway.calls
+        assert not projects.snapshot(run.project_id).editorDocuments
+    for content in ('not-json', '{}'):
+        (tmp_path / 'patches.json').write_text(content)
+        invalid = await gateway.call('edit', 'motion_edit', {**arguments, 'patchesPath': 'patches.json'})
+        assert invalid.error and invalid.release_id
+        assert not projects.snapshot(run.project_id).editorDocuments
+    created = await gateway.call('edit', 'motion_edit', arguments)
+    assert created.error is None and created.value['status'] == 'applied'
+    assert not created.release_id
+    editor_id = created.value['editorId']
+    assert run.edited_documents == {editor_id: 1}
+    assert (await gateway.call('edit', 'motion_edit', arguments)).value == created.value
+    conflict = await gateway.call('edit', 'motion_edit', {**arguments, 'duration': 10})
+    assert conflict.value['code'] == 'command_conflict'
+    assert [str(doc.id) for doc in projects.snapshot(run.project_id).editorDocuments] == [editor_id]
+
+    renewals_before_reads = len(renewed)
+    for invalid_args in ({'editorId': 'invalid'}, {'revision': 'invalid'}, {'revision': 0},
+                         {'scriptOffset': 'invalid'}, {'scriptLimit': 'invalid'}):
+        invalid = await gateway.call('scene', 'motion_scene', {'editorId': editor_id, **invalid_args})
+        assert invalid.error and invalid.release_id
+        assert 'scene' not in gateway.calls
+    scene = await gateway.call('scene', 'motion_scene', {'editorId': editor_id})
+    assert scene.error is None and scene.value['editorId'] == editor_id
+    assert scene.value['revision'] == 1
+    conflict = await gateway.call('scene', 'motion_scene', {'editorId': editor_id, 'includeSource': True})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(renewed) == renewals_before_reads
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('validation_error', [False, True])
+async def test_motion_failure_after_write_keeps_call_id_bound(gateway, monkeypatch, validation_error):
+    from pydantic import TypeAdapter
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Motion bound failure'})))
+    projects.open(run.project_id, run.session)
+    execute = projects.execute
+    attempts = []
+
+    def fail_after_write(*args, **kwargs):
+        attempts.append(args[0].commandId)
+        execute(*args, **kwargs)
+        if validation_error:
+            TypeAdapter(int).validate_python('invalid receipt', strict=True)
+        raise ValueError('Failure after motion write')
+
+    monkeypatch.setattr(projects, 'execute', fail_after_write)
+    arguments = {'action': 'save_files', 'html': '<div data-clip-id="hero" data-track="text">Hello</div>'}
+    failed = await gateway.call('edit', 'motion_edit', arguments)
+    assert failed.error and not failed.release_id
+    assert len(projects.snapshot(run.project_id).editorDocuments) == 1
+    assert (await gateway.call('edit', 'motion_edit', arguments)).value == failed.value
+    conflict = await gateway.call('edit', 'motion_edit', {**arguments, 'duration': 10})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(attempts) == 1
+    await gateway.close()

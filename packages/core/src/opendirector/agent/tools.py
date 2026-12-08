@@ -608,61 +608,86 @@ class AgentTools:
             if name == 'motion_skills':
                 return motion_skills_catalog()
             if name == 'motion_skill_read':
-                return await asyncio.to_thread(
-                    get_motion_skill_or_raise,
-                    str(arguments['name']),
-                    str(arguments['file']) if arguments.get('file') is not None else None,
-                )
+                try:
+                    return await asyncio.to_thread(
+                        get_motion_skill_or_raise,
+                        str(arguments['name']),
+                        str(arguments['file']) if arguments.get('file') is not None else None,
+                    )
+                except ProjectError as err:
+                    if err.code in {'motion_skill_not_found', 'motion_skill_invalid'}:
+                        err._invalid_tool_input = True
+                    raise
             if name == 'motion_scene':
-                editor_id = UUID(str(arguments['editorId']))
-                rev_arg = int(arguments['revision']) if arguments.get('revision') is not None else None
-                obj_query = TypeAdapter(Query).validate_python(
-                    {
-                        'type': 'object.get',
-                        'projectId': project_id,
-                        'queryId': uuid5(turn_id, call_id),
-                        'objectId': editor_id,
-                        **({'revision': rev_arg} if rev_arg is not None else {}),
-                    }
-                )
+                try:
+                    editor_id = UUID(str(arguments['editorId']))
+                    rev_arg = int(arguments['revision']) if arguments.get('revision') is not None else None
+                    obj_query = TypeAdapter(Query).validate_python(
+                        {
+                            'type': 'object.get',
+                            'projectId': project_id,
+                            'queryId': uuid5(turn_id, call_id),
+                            'objectId': editor_id,
+                            **({'revision': rev_arg} if rev_arg is not None else {}),
+                        }
+                    )
+                    script_offset = int(arguments.get('scriptOffset') or 0)
+                    script_limit = int(arguments.get('scriptLimit') or 65536)
+                except (KeyError, ValueError) as err:
+                    err._invalid_tool_input = True
+                    raise
                 doc_dict = await CreationCanvas(self.projects).query(obj_query)
                 return inspect_motion_document_scene(
                     doc_dict,
                     include_source=bool(arguments.get('includeSource', False)),
                     clip_id=str(arguments['clipId']) if arguments.get('clipId') is not None else None,
                     sections=list(arguments['sections']) if arguments.get('sections') is not None else None,
-                    script_offset=int(arguments.get('scriptOffset') or 0),
-                    script_limit=int(arguments.get('scriptLimit') or 65536),
+                    script_offset=script_offset,
+                    script_limit=script_limit,
                 )
             if name == 'motion_edit':
-                raw_op = arguments.get('operationId')
-                command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
-                params = dict(arguments)
-                needs_work = any(params.get(k) is not None for k in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath'))
-                if needs_work:
-                    work_dir = await asyncio.to_thread(_resolve_work_dir)
-                    if params.get('htmlPath') is not None:
-                        params['html'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['htmlPath']))
-                    if params.get('cssPath') is not None:
-                        params['css'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['cssPath']), allow_empty=True)
-                    if params.get('scriptPath') is not None:
-                        params['script'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['scriptPath']), allow_empty=True)
-                    if params.get('patchesPath') is not None:
-                        raw_patches = _json.loads(await asyncio.to_thread(_read_exec_text, work_dir, str(params['patchesPath'])))
-                        if not isinstance(raw_patches, list):
-                            raise ProjectError('patches 文件必须是 JSON 数组。', 422, code='invalid_input')
-                        params['patches'] = raw_patches
+                try:
+                    raw_op = arguments.get('operationId')
+                    command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
+                    params = dict(arguments)
+                    needs_work = any(params.get(k) is not None for k in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath'))
+                    if needs_work:
+                        work_dir = await asyncio.to_thread(_resolve_work_dir)
+                        if params.get('htmlPath') is not None:
+                            params['html'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['htmlPath']))
+                        if params.get('cssPath') is not None:
+                            params['css'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['cssPath']), allow_empty=True)
+                        if params.get('scriptPath') is not None:
+                            params['script'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['scriptPath']), allow_empty=True)
+                        if params.get('patchesPath') is not None:
+                            raw_patches = _json.loads(await asyncio.to_thread(_read_exec_text, work_dir, str(params['patchesPath'])))
+                            if not isinstance(raw_patches, list):
+                                raise ProjectError('patches 文件必须是 JSON 数组。', 422, code='invalid_input')
+                            params['patches'] = raw_patches
 
-                for key in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath', 'operationId'):
-                    params.pop(key, None)
+                    for key in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath', 'operationId'):
+                        params.pop(key, None)
+                    edit = MotionEditInput.model_validate(params)
+                except (KeyError, ValueError) as err:
+                    err._invalid_tool_input = True
+                    raise
+                except ProjectError as err:
+                    if err.code == 'invalid_input':
+                        err._invalid_tool_input = True
+                    raise
                 return await edit_motion_document(
-                    self.projects, project_id, command_id, MotionEditInput.model_validate(params),
+                    self.projects, project_id, command_id, edit,
                     session=session, source='agent',
                 )
 
             if name == 'motion_inspect':
                 try:
                     editor_id = UUID(str(arguments['editorId']))
+                    times = [float(x) for x in arguments['times']] if arguments.get('times') is not None else None
+                    frame_indices = [int(x) for x in arguments['frameIndices']] if arguments.get('frameIndices') is not None else None
+                    time_range = [float(x) for x in arguments['range']] if arguments.get('range') is not None else None
+                    count = int(arguments['count']) if arguments.get('count') is not None else None
+                    seam_at = float(arguments['seamAt']) if arguments.get('seamAt') is not None else None
                 except (KeyError, ValueError) as err:
                     err._invalid_tool_input = True
                     raise
@@ -702,11 +727,11 @@ class AgentTools:
                     duration=float(doc.data.duration),
                     clip_id=str(arguments['clipId']) if arguments.get('clipId') is not None else None,
                     targets=list(arguments['targets']) if arguments.get('targets') is not None else None,
-                    times=[float(x) for x in arguments['times']] if arguments.get('times') is not None else None,
-                    frame_indices=[int(x) for x in arguments['frameIndices']] if arguments.get('frameIndices') is not None else None,
-                    time_range=[float(x) for x in arguments['range']] if arguments.get('range') is not None else None,
-                    count=int(arguments['count']) if arguments.get('count') is not None else None,
-                    seam_at=float(arguments['seamAt']) if arguments.get('seamAt') is not None else None,
+                    times=times,
+                    frame_indices=frame_indices,
+                    time_range=time_range,
+                    count=count,
+                    seam_at=seam_at,
                     mobile_preview=bool(arguments.get('mobilePreview', False)),
                     mode=arguments.get('mode'),
                     include_image=want_inline_image or (target_dir is not None),
