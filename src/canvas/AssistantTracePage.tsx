@@ -35,7 +35,8 @@ type TraceRecord = {
     role?: string;
     payload?: { text?: string };
     timestamp?: number;
-    part?: { text?: string; tool?: string; reason?: string; state?: { status?: string } };
+    durationMs?: number;
+    part?: { text?: string; tool?: string; reason?: string; error?: string; state?: { status?: string } };
     item?: { type?: string; text?: string; role?: string; command?: string; aggregated_output?: string; exit_code?: number | null; status?: string; message?: string };
     message?: { role?: string; content?: { type?: string; text?: string }[] };
   };
@@ -144,6 +145,14 @@ const TraceEntries = memo(function TraceEntries({ traces, rawModel }: {
     const type = record?.native?.event_type ?? record?.native?.type ?? record?.event ?? record?.type;
     const part = record?.native?.part;
     const codexItem = record?.native?.item;
+    if (type === "error" && part?.reason?.startsWith("antigravity_")) {
+      const summary = [
+        t(part.reason === "antigravity_agent_response" ? "trace.responseFailed" : "trace.upstreamError"),
+        record?.native?.durationMs === undefined ? undefined : t("trace.elapsedSeconds", { seconds: Math.round(record.native.durationMs / 100) / 10 }),
+        part.error?.trim(), part.text?.trim(),
+      ].filter(Boolean).join(" · ");
+      return <TraceRow key={key} kind="event" summary={summary} value={record} />;
+    }
     if (codexItem?.type === "command_execution") {
       const state = codexItem.status ?? "in_progress";
       const status = state === "in_progress" ? t("trace.running") : codexItem.exit_code === 0 ? t("trace.succeeded") : t("trace.failed");

@@ -729,6 +729,11 @@ async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
 @pytest.mark.anyio
 @pytest.mark.parametrize(('name', 'arguments'), [
     ('motion_inspect', {'editorId': 'invalid-uuid'}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'times': ['invalid']}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'frameIndices': ['invalid']}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'range': ['invalid', 1]}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'count': 'invalid'}),
+    ('motion_inspect', {'editorId': str(uuid4()), 'seamAt': 'invalid'}),
     ('motion_render', {'editorId': 'invalid-uuid', 'path': 'render.mp4'}),
     ('motion_render', {'publishItemId': 'invalid-uuid'}),
     ('motion_render', {'operationId': 'invalid-uuid', 'publishItemId': str(uuid4())}),
@@ -745,4 +750,253 @@ async def test_new_tool_input_validation_releases_id(gateway, tmp_path, name, ar
     invalid = await gateway.call('invalid', name, arguments)
     assert invalid.error and invalid.release_id
     assert 'invalid' not in gateway.calls
+    await gateway.close()
+
+
+@pytest.mark.parametrize('lease_state', ['expired', 'swept'])
+@pytest.mark.parametrize('project_change', ['rename', 'trash'])
+@pytest.mark.anyio
+async def test_active_turn_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path, lease_state, project_change):
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    store = LocalProjects(tmp_path / 'repo')
+    projects = CreationProjects(store)
+    configs = ModelConfigs(store.repository)
+    pid = uuid4()
+    projects.execute(parse_command({
+        'commandId': uuid4(), 'projectId': pid, 'type': 'project.create', 'payload': {'name': 'SleepRecovery'},
+    }))
+    browser_session = str(uuid4())
+    projects.open(pid, browser_session)
+    with store.transaction() as db:
+        project_dir, _, _ = projects._load(db, pid)
+    agent_session = str(uuid4())
+    with store.transaction() as db:
+        store.start_agent_session(db, pid, project_dir, agent_session)
+    store.release(browser_session)
+
+    run = RunContext(
+        runtime='default', project_id=pid, turn_id=uuid4(), session=agent_session,
+        directory=project_dir, config=None, messages=[{'role': 'user', 'content': 'Long turn'}],
+        selected_skills=[],
+    )
+    gw = ToolGateway(AgentTools(projects, None, configs), run)
+    gw.execution_directory = tmp_path / 'work'
+    gw.execution_directory.mkdir()
+
+    with store.transaction() as db:
+        statement = 'UPDATE sessions SET expires=0 WHERE id=?' if lease_state == 'expired' else 'DELETE FROM sessions WHERE id=?'
+        db.execute(statement, (store.agent_session_key(agent_session),))
+
+    spec_id = str(uuid4())
+    created = await gw.call('create-after-sleep', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': spec_id, 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })
+    assert created.error is None, created.value
+    assert created.value['status'] == 'applied'
+
+    with store.transaction() as db:
+        db.execute('DELETE FROM sessions WHERE id=?', (store.agent_session_key(agent_session),))
+    proj_rev = projects.snapshot(pid).project.revision
+    projects.execute(parse_command({
+        'commandId': uuid4(),
+        'projectId': pid,
+        'type': f'project.{project_change}',
+        'expectedVersions': [{'objectType': 'project', 'id': str(pid), 'revision': proj_rev}],
+        'payload': {'name': 'RenamedProject'} if project_change == 'rename' else {},
+    }))
+    assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is False
+    refused = await gw.call('after-move', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })
+    assert refused.error is not None
+    assert refused.value.get('code') == ('not_found' if project_change == 'trash' else 'session_expired')
+    await gw.close()
+    assert (await gw.call('closed-turn', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })).error
+    with store.transaction() as db:
+        assert db.execute('SELECT id FROM sessions WHERE id=?', (store.agent_session_key(agent_session),)).fetchone() is None
+
+
+@pytest.mark.anyio
+async def test_read_only_tools_skip_write_lease_renewal(tmp_path, monkeypatch):
+    from opendirector.agent.gateway import _requires_edit_lease
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    assert _requires_edit_lease('execute_command', {}) is True
+    assert _requires_edit_lease('read_project', {}) is False
+    assert _requires_edit_lease('motion_render', {'editorId': str(uuid4()), 'path': 'out.mp4'}) is False
+    assert _requires_edit_lease('motion_render', {'publishItemId': str(uuid4())}) is True
+    for task_tool in ('compression_task', 'structure_reference_task', 'blockout_task'):
+        assert _requires_edit_lease(task_tool, {'taskId': str(uuid4()), 'action': 'get'}) is False
+        assert _requires_edit_lease(task_tool, {'taskId': str(uuid4()), 'action': 'cancel'}) is True
+        assert _requires_edit_lease(task_tool, {'taskId': str(uuid4()), 'action': 'publish'}) is True
+
+    store = LocalProjects(tmp_path / 'repo')
+    projects = CreationProjects(store)
+    configs = ModelConfigs(store.repository)
+    pid = uuid4()
+    projects.execute(parse_command({
+        'commandId': uuid4(), 'projectId': pid, 'type': 'project.create', 'payload': {'name': 'LeaseScope'},
+    }))
+    browser_session = str(uuid4())
+    projects.open(pid, browser_session)
+    with store.transaction() as db:
+        project_dir, _, _ = projects._load(db, pid)
+    agent_session = str(uuid4())
+    with store.transaction() as db:
+        store.start_agent_session(db, pid, project_dir, agent_session)
+    store.release(browser_session)
+    run = RunContext(
+        runtime='default', project_id=pid, turn_id=uuid4(), session=agent_session,
+        directory=project_dir, config=None, messages=[], selected_skills=[],
+    )
+    gw = ToolGateway(AgentTools(projects, None, configs), run)
+    renew_calls = []
+    orig = projects.renew_agent_turn_lease
+
+    def spy(*args, **kwargs):
+        renew_calls.append((args, kwargs))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(projects, 'renew_agent_turn_lease', spy)
+
+    assert (await gw.call('r1', 'read_project', {})).error is None
+    assert (await gw.call('r2', 'query', {'type': 'project.get'})).error is None
+    assert (await gw.call('r3', 'model_availability', {})).error is None
+    assert renew_calls == []
+
+    created = await gw.call('w1', 'execute_command', {
+        'type': 'generationSpec.create',
+        'payload': {'spec': {
+            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+            'purpose': 'generation', 'modelConfigId': str(uuid4()),
+        }},
+    })
+    assert created.error is None, created.value
+    assert len(renew_calls) == 1
+    assert renew_calls[0][1]['still_active']() is True
+    await gw.close()
+    assert renew_calls[0][1]['still_active']() is False
+    assert projects.renew_agent_turn_lease(pid, agent_session, project_dir, still_active=lambda: False) is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('arguments', [
+    {'name': 'missing-skill'}, {'name': 'motion-director', 'file': '../SKILL.md'},
+])
+async def test_motion_skill_input_allows_corrected_retry(gateway, arguments):
+    invalid = await gateway.call('skill', 'motion_skill_read', arguments)
+    assert invalid.error and invalid.release_id
+    assert 'skill' not in gateway.calls
+    corrected = await gateway.call('skill', 'motion_skill_read', {'name': 'motion-director'})
+    assert corrected.error is None and corrected.value['ok'] is True
+    conflict = await gateway.call('skill', 'motion_skill_read', arguments)
+    assert conflict.value['code'] == 'command_conflict'
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_motion_input_retry_preserves_committed_document_and_tracking(gateway, tmp_path, monkeypatch):
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Motion retry'})))
+    projects.open(run.project_id, run.session)
+    gateway.execution_directory = tmp_path
+    renew = projects.renew_agent_turn_lease
+    renewed = []
+
+    def renew_lease(*args, **kwargs):
+        renewed.append(args)
+        return renew(*args, **kwargs)
+
+    monkeypatch.setattr(projects, 'renew_agent_turn_lease', renew_lease)
+    missing = await gateway.call('edit', 'motion_edit', {})
+    assert missing.error and missing.release_id and not renewed
+    arguments = {'action': 'save_files', 'html': '<div data-clip-id="hero" data-track="text">Hello</div>'}
+    for invalid_args in ({'operationId': 'invalid'}, {'width': 321}, {'patches': 'invalid'}):
+        invalid = await gateway.call('edit', 'motion_edit', {**arguments, **invalid_args})
+        assert invalid.error and invalid.release_id
+        assert 'edit' not in gateway.calls
+        assert not projects.snapshot(run.project_id).editorDocuments
+    for content in ('not-json', '{}'):
+        (tmp_path / 'patches.json').write_text(content)
+        invalid = await gateway.call('edit', 'motion_edit', {**arguments, 'patchesPath': 'patches.json'})
+        assert invalid.error and invalid.release_id
+        assert not projects.snapshot(run.project_id).editorDocuments
+    created = await gateway.call('edit', 'motion_edit', arguments)
+    assert created.error is None and created.value['status'] == 'applied'
+    assert not created.release_id
+    editor_id = created.value['editorId']
+    assert run.edited_documents == {editor_id: 1}
+    assert (await gateway.call('edit', 'motion_edit', arguments)).value == created.value
+    conflict = await gateway.call('edit', 'motion_edit', {**arguments, 'duration': 10})
+    assert conflict.value['code'] == 'command_conflict'
+    assert [str(doc.id) for doc in projects.snapshot(run.project_id).editorDocuments] == [editor_id]
+
+    renewals_before_reads = len(renewed)
+    for invalid_args in ({'editorId': 'invalid'}, {'revision': 'invalid'}, {'revision': 0},
+                         {'scriptOffset': 'invalid'}, {'scriptLimit': 'invalid'}):
+        invalid = await gateway.call('scene', 'motion_scene', {'editorId': editor_id, **invalid_args})
+        assert invalid.error and invalid.release_id
+        assert 'scene' not in gateway.calls
+    scene = await gateway.call('scene', 'motion_scene', {'editorId': editor_id})
+    assert scene.error is None and scene.value['editorId'] == editor_id
+    assert scene.value['revision'] == 1
+    conflict = await gateway.call('scene', 'motion_scene', {'editorId': editor_id, 'includeSource': True})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(renewed) == renewals_before_reads
+    await gateway.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('validation_error', [False, True])
+async def test_motion_failure_after_write_keeps_call_id_bound(gateway, monkeypatch, validation_error):
+    from pydantic import TypeAdapter
+    from opendirector.domain.creation.commands import parse_command
+
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Motion bound failure'})))
+    projects.open(run.project_id, run.session)
+    execute = projects.execute
+    attempts = []
+
+    def fail_after_write(*args, **kwargs):
+        attempts.append(args[0].commandId)
+        execute(*args, **kwargs)
+        if validation_error:
+            TypeAdapter(int).validate_python('invalid receipt', strict=True)
+        raise ValueError('Failure after motion write')
+
+    monkeypatch.setattr(projects, 'execute', fail_after_write)
+    arguments = {'action': 'save_files', 'html': '<div data-clip-id="hero" data-track="text">Hello</div>'}
+    failed = await gateway.call('edit', 'motion_edit', arguments)
+    assert failed.error and not failed.release_id
+    assert len(projects.snapshot(run.project_id).editorDocuments) == 1
+    assert (await gateway.call('edit', 'motion_edit', arguments)).value == failed.value
+    conflict = await gateway.call('edit', 'motion_edit', {**arguments, 'duration': 10})
+    assert conflict.value['code'] == 'command_conflict'
+    assert len(attempts) == 1
     await gateway.close()

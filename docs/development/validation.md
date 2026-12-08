@@ -286,6 +286,10 @@ Replace `all` with comma-separated runtime IDs to select a subset. Bundled reads
 
 ## 隔离浏览器验证
 
+Release 浏览器门禁把原来串行的核心脚本分成 `isolated-a` 和 `isolated-b`，按历史耗时切分。两组各自启动后端和 Vite，并保持组内原有顺序；语音和助手组保持独立。任何一组失败都会使 Release 门禁失败。不指定 `--shard` 的 `npm run test:browser` 仍按原有顺序跑完核心脚本。
+
+The Release browser gate splits its formerly serial core scripts into `isolated-a` and `isolated-b` based on historical timings. Each starts its own backend and Vite server, and retains the original order within the shard. Voice and assistant keep their separate jobs. Any shard failure fails the Release gate. Without `--shard`, `npm run test:browser` still runs all core scripts in the original order.
+
 [`tests/browser/creation_server.py`](../../tests/browser/creation_server.py) 提供临时项目和模型替身，支持 [`scripts/verify_creation_browser.mjs`](../../scripts/verify_creation_browser.mjs) 等浏览器检查。测试必须使用隔离服务，不指向用户工程或真实付费模型。
 
 分别启动 API 和 Vite：

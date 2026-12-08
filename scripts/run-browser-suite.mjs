@@ -11,8 +11,9 @@
  *   node scripts/run-browser-suite.mjs
  */
 import { spawnSync } from "node:child_process";
+import { parseArgs } from "node:util";
 
-const workflows = [
+const firstShard = [
   { name: "large video import", script: "tests/browser/large_video_import.mjs" },
   { name: "timeline node output", script: "tests/browser/timeline_node_output.mjs" },
   {
@@ -53,6 +54,9 @@ const workflows = [
   { name: "session lease", script: "tests/browser/session_lease.mjs" },
   { name: "mp4 export", script: "tests/browser/mp4_export.mjs" },
   { name: "editor save", script: "tests/browser/editor_save.mjs" },
+];
+
+const secondShard = [
   { name: "canvas crop", script: "tests/browser/canvas_crop.mjs" },
   { name: "canvas text Markdown", script: "tests/browser/canvas_text_markdown.mjs" },
   {
@@ -92,6 +96,23 @@ const workflows = [
   { name: "model editor hosts", script: "tests/browser/model_editor_hosts.mjs" },
   { name: "motion studio", script: "tests/browser/motion_studio.mjs" },
 ];
+
+const shards = new Map([
+  ["isolated-a", firstShard],
+  ["isolated-b", secondShard],
+]);
+const { values: { shard, list } } = parseArgs({
+  options: { shard: { type: "string" }, list: { type: "boolean" } },
+});
+const workflows = shard === undefined ? [...firstShard, ...secondShard] : shards.get(shard);
+if (!workflows?.length) {
+  console.error(`Unknown or empty browser shard: ${shard}`);
+  process.exit(1);
+}
+if (list) {
+  console.log(JSON.stringify(workflows));
+  process.exit(0);
+}
 
 const failures = [];
 const started = Date.now();

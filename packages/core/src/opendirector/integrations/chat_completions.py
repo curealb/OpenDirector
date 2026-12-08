@@ -41,11 +41,23 @@ def chat_audio_input(config: dict, data: bytes, audio_format: str) -> dict:
     return {"type": "input_audio", "input_audio": {"data": encoded, "format": audio_format}}
 
 
+_OPENAI_HIGH_CAP_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+_DEEPSEEK_HIGH_CAP_TAGS = ("flash", "reasoner", "v4")
+
+
+def _is_openai_high_cap_model(model_id: str) -> bool:
+    return model_id.rsplit("/", 1)[-1].lower().startswith(_OPENAI_HIGH_CAP_PREFIXES)
+
+
+def _is_deepseek_high_cap_model(model_id: str) -> bool:
+    low = model_id.lower()
+    return any(tag in low for tag in _DEEPSEEK_HIGH_CAP_TAGS)
+
+
 def _uses_max_completion_tokens(hostname: str | None, model_id: str) -> bool:
-    name = model_id.rsplit("/", 1)[-1].lower()
     if hostname == "api.openai.com":
         return True
-    return name.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+    return _is_openai_high_cap_model(model_id)
 
 
 def _uses_openai_responses_for_tools(config: dict) -> bool:
@@ -164,6 +176,64 @@ def token_limit_field(config: dict) -> str:
     return "max_completion_tokens" if _uses_max_completion_tokens(urlsplit(config["url"]).hostname, str(config["modelId"])) else "max_tokens"
 
 
+STRUCTURED_OUTPUT_HOSTS = frozenset({
+    "api.deepseek.com",
+    "api.openai.com",
+    "api.anthropic.com",
+    "open.bigmodel.cn",
+    "dashscope.aliyuncs.com",
+    "api.moonshot.cn",
+    "api.kimi.com",
+    "ark.cn-beijing.volces.com",
+    "api.atlascloud.ai",
+})
+
+def structured_output_max_tokens(config: dict, thinking: str | None = None) -> int:
+    hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
+    model_id = str(config.get("modelId") or "").lower()
+    thinking_level = (thinking or "auto").strip().lower()
+    thinking_off = thinking_level in {"off", "none", "disabled"}
+    if token_limit_field(config) == "max_completion_tokens":
+        return 65536 if thinking_level == "high" else 32768
+    if hostname == "api.deepseek.com" or "deepseek" in model_id:
+        high_cap_model = _is_deepseek_high_cap_model(model_id)
+        if thinking_off:
+            return 32768 if high_cap_model else 16384
+        if high_cap_model and thinking_level == "high":
+            return 131072
+        return 65536 if high_cap_model else 32768
+    if hostname in STRUCTURED_OUTPUT_HOSTS:
+        return 16384
+    return CHAT_MAX_TOKENS
+
+
+def gateway_max_tokens(config: dict, thinking: str | None = None) -> int:
+    hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
+    model_id = str(config.get("modelId") or "").lower()
+    thinking_level = (thinking or "auto").strip().lower()
+    if hostname == "api.openai.com" and _is_openai_high_cap_model(model_id):
+        return 65536 if thinking_level == "high" else 32768
+    if hostname == "api.deepseek.com":
+        return structured_output_max_tokens(config, thinking_level)
+    return CHAT_MAX_TOKENS
+
+
+def gateway_chat_payload(config: dict, messages: list[dict], thinking: str = "auto") -> dict:
+    return chat_payload(
+        config,
+        messages,
+        thinking,
+        max_tokens=gateway_max_tokens(config, thinking),
+        reserve_reasoning=True,
+    )
+
+
+def gateway_output_limit(config: dict, thinking: str = "auto") -> tuple[str, int]:
+    field = token_limit_field(config)
+    payload = gateway_chat_payload(config, [], thinking)
+    return field, int(payload[field])
+
+
 def chat_payload(
     config: dict,
     messages: list[dict],
@@ -191,7 +261,7 @@ def chat_payload(
                 headroom = DEEPSEEK_THINKING_HEADROOM.get(effort, 24576)
                 cap = (
                     DEEPSEEK_THINKING_MAX_EFFORT_CAP
-                    if effort == "max"
+                    if effort == "max" and _is_deepseek_high_cap_model(model_id_lower)
                     else DEEPSEEK_THINKING_MAX_TOKENS_CAP
                 )
                 value[token_field] = min(

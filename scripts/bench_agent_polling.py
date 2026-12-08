@@ -686,7 +686,8 @@ def run_contention(options, out):
             projects.open(project_id, session)
             warm_writes(projects, project_id)
             with projects.local.transaction() as db:
-                projects.local.start_agent_session(db, project_id, root, agent_session)
+                project_dir, _ = projects._find(db, project_id)
+                projects.local.start_agent_session(db, project_id, project_dir, agent_session)
             current = probe.originals["snapshot"](project_id)
             revisions = {item.id: item.revision for item in current.canvasItems}
             cursor = [current.eventCursor]
@@ -705,7 +706,7 @@ def run_contention(options, out):
                 cursor[0] = value["nextCursor"]
 
             operations = {
-                "renewAgentSession": lambda: projects.local.renew_agent_session(agent_session),
+                "renewAgentSession": lambda: projects.renew_agent_turn_lease(project_id, agent_session, project_dir),
                 "browserHeartbeat": lambda: projects.heartbeat(session, project_id),
                 "changes": changes,
                 "save": move,

@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from opendirector.application import motion_skills
-from opendirector.application.motion_director_agent import (
+from opendirector.application.motion_web_edit import (
     _sanitize_html_fragment,
     sanitize_web_doc,
 )
@@ -595,10 +595,8 @@ def test_deepseek_motion_max_tokens_and_truncated_tool_call_cleanup(tmp_path: Pa
 
 
 def test_director_patch_clips_and_system_prompt_capabilities(tmp_path: Path):
-    from opendirector.application.motion_director_agent import (
-        _build_director_system_prompt,
-        _execute_director_tool,
-    )
+    from opendirector.application.motion_director_agent import _build_director_system_prompt
+    from opendirector.application.motion_web_edit import execute_motion_edit as _execute_director_tool
     from opendirector.application.motion_skills import discover_motion_skills
 
     base_web = {
@@ -820,7 +818,7 @@ def test_web_search_and_generate_image_tools(tmp_path: Path):
 
 
 def test_duplicate_outer_stage_wrapper_unwrapped_and_scoped():
-    from opendirector.application.motion_director_agent import sanitize_web_doc
+    from opendirector.application.motion_web_edit import sanitize_web_doc
     from opendirector.application.motion_web_render import build_web_motion_render_html
 
     nested = '<div id="stage">\n  <h1 data-clip-id="t1" data-track="text">所见，即所连。</h1>\n  <div data-clip-id="box">ok</div>\n</div>'
@@ -844,7 +842,8 @@ def test_duplicate_outer_stage_wrapper_unwrapped_and_scoped():
 
 
 def test_connected_prompt_texts_preserve_full_length_beyond_600_chars(tmp_path):
-    from opendirector.application.motion_director_agent import _execute_director_tool, stream_motion_director_chat
+    from opendirector.application.motion_director_agent import stream_motion_director_chat
+    from opendirector.application.motion_web_edit import execute_motion_edit as _execute_director_tool
     from opendirector.application.motion_generation import MotionGeneration
     from opendirector.infrastructure.model_configs import ModelConfigs
 
@@ -913,10 +912,8 @@ def test_connected_prompt_texts_preserve_full_length_beyond_600_chars(tmp_path):
 
 
 def test_director_inspect_scene_full_source_scoped_css_replace_and_patch_script(tmp_path):
-    from opendirector.application.motion_director_agent import (
-        _execute_director_tool,
-        stream_motion_director_chat,
-    )
+    from opendirector.application.motion_director_agent import stream_motion_director_chat
+    from opendirector.application.motion_web_edit import execute_motion_edit as _execute_director_tool
     from opendirector.application.motion_generation import MotionGeneration
     from opendirector.infrastructure.model_configs import ModelConfigs
 
@@ -1192,10 +1189,8 @@ def test_director_inspect_scene_full_source_scoped_css_replace_and_patch_script(
 
 
 def test_director_batch1_lean_inspect_patch_css_script_validation_override_guards_and_render_parity(tmp_path):
-    from opendirector.application.motion_director_agent import (
-        _execute_director_tool,
-        stream_motion_director_chat,
-    )
+    from opendirector.application.motion_director_agent import stream_motion_director_chat
+    from opendirector.application.motion_web_edit import execute_motion_edit as _execute_director_tool
     from opendirector.application.motion_generation import MotionGeneration
     from opendirector.application.motion_web_render import build_web_motion_render_html
     from opendirector.infrastructure.model_configs import ModelConfigs
@@ -1774,10 +1769,10 @@ def test_web_motion_headless_chrome_inspect_frames_reproduces_sb3_good_bad_and_s
 
 
 def test_css_unitless_time_calc_lint_and_patch_css_warnings():
-    from opendirector.application.motion_director_agent import (
-        _build_director_system_prompt,
-        _execute_director_tool,
+    from opendirector.application.motion_director_agent import _build_director_system_prompt
+    from opendirector.application.motion_web_edit import (
         _lint_motion_composition,
+        execute_motion_edit as _execute_director_tool,
     )
     from opendirector.application.motion_skills import discover_motion_skills
 
@@ -1997,18 +1992,18 @@ def test_motion_api_redacts_exception_text_and_localizes_provider_errors(tmp_pat
     assert secret_inspect not in json.dumps(body_insp)
     assert body_insp["errorCode"] == "motion_inspect_failed"
 
-    orig_read_text = Path.read_text
+    orig_open = Path.open
 
-    def _boom_read_text(self: Path, *args, **kwargs):
+    def _boom_open(self: Path, *args, **kwargs):
         if self.name == "SKILL.md":
             raise OSError(secret_skill)
-        return orig_read_text(self, *args, **kwargs)
+        return orig_open(self, *args, **kwargs)
 
     catalog = motion_skills.discover_motion_skills()
     assert catalog
     first_skill = catalog[0]["name"]
     monkeypatch.setattr(motion_skills, "discover_motion_skills", lambda: catalog)
-    monkeypatch.setattr(Path, "read_text", _boom_read_text)
+    monkeypatch.setattr(Path, "open", _boom_open)
     skill_res = motion_skills.read_motion_skill(first_skill, "SKILL.md")
     assert skill_res["ok"] is False
     assert skill_res["error"] == "Failed to read skill file."

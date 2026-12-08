@@ -224,6 +224,7 @@ def test_inspect_frames_validation_http_and_prompt_budget(tmp_path: Path, monkey
         "references/visual-craft-and-choreography.md",
         "references/visual-recipes.md",
         "references/web-motion-cookbook.md",
+        "references/cli-workflow.md",
     }
     for lang in ("zh-CN", "en-US"):
         prompt = _build_director_system_prompt(catalog, [], lang, width=1080, height=1920, has_image_gen=True)
@@ -477,6 +478,7 @@ def test_style_reference_image_dimensions_and_filmstrip_comparison_prompt(
         "references/visual-craft-and-choreography.md",
         "references/visual-recipes.md",
         "references/web-motion-cookbook.md",
+        "references/cli-workflow.md",
     }
     recipes_txt = read_motion_skill("motion-director", "references/visual-recipes.md")["content"]
     craft_txt = read_motion_skill("motion-director", "references/visual-craft-and-choreography.md")["content"]
@@ -608,6 +610,45 @@ def _require_chrome() -> None:
         find_chrome_binary()
     except Exception:
         pytest.skip("Local Chrome not available")
+
+
+def test_chrome_clip_opacity_uses_overrides_and_inner_css_after_seek():
+    _require_chrome()
+    from opendirector.application.motion_web_edit import execute_motion_edit
+
+    web = {
+        "baseWidth": 320, "baseHeight": 180,
+        "html": '<div data-clip-id="panel" data-enter="none" data-exit="none"><div class="inner"></div></div>',
+        "css": '[data-clip-id] { position:absolute;left:40px;top:40px;width:160px;height:80px;opacity:0.1; } '
+               '.inner { width:100%;height:100%;background:#ffffff;opacity:0.2; }',
+        "script": "",
+    }
+    session = MotionInspectSession()
+    try:
+        for css_opacity in ("0.1", "0.8"):
+            web["css"] = web["css"].replace("opacity:0.1", f"opacity:{css_opacity}")
+            result = inspect_web_motion_frames(web=web, width=320, height=180, duration=1.0,
+                                              clip_id="panel", targets=[".inner"], times=[0.3, 0.7],
+                                              chrome_session=session)
+            assert result["ok"], result
+            for frame in result["frames"]:
+                assert frame["clip"]["opacity"] == 1.0
+                assert frame["targets"][0]["opacity"] == pytest.approx(0.2)
+        receipt, updated, _, _, _ = execute_motion_edit(
+            "patch_clips", {"patches": [{"id": "panel", "opacity": 0.4}]},
+            working_web=web, working_duration=1.0, selected_ids=[], connected_texts=[],
+            connected_images=[], connected_videos=[], audio_titles=[],
+        )
+        assert receipt["ok"], receipt
+        result = inspect_web_motion_frames(web=updated, width=320, height=180, duration=1.0,
+                                          clip_id="panel", targets=[".inner"], times=[0.3, 0.7],
+                                          chrome_session=session)
+        assert result["ok"], result
+        for frame in result["frames"]:
+            assert frame["clip"]["opacity"] == pytest.approx(0.4)
+            assert frame["targets"][0]["opacity"] == pytest.approx(0.08)
+    finally:
+        session.close()
 
 
 def test_chrome_range_burst_moving_vs_static_and_canvas_guard():
@@ -837,6 +878,10 @@ def test_chrome_mobile_360px_legibility_16x9_and_9x16():
     assert leg["belowFloorCount"] >= 1
     assert leg["textOverflowCount"] >= 1
     assert leg["safeZoneBleedCount"] >= 1
+    overflow = next(item for item in leg["overflowingClips"] if item["clipId"] == "overflow-box")
+    assert overflow["selector"].startswith("#stage > ")
+    assert overflow["box"]["x"] == pytest.approx(140, abs=1)
+    assert overflow["box"]["w"] == pytest.approx(120, abs=1)
     assert any(p["pair"] == ["held-a", "held-b"] for p in leg["textOverlapPairs"])
     assert any(p["pair"] == ["anchor", "flyer"] for p in leg.get("transientOverlaps") or [])
     assert not any(p["pair"] == ["anchor", "flyer"] for p in leg["textOverlapPairs"])
@@ -916,7 +961,10 @@ def test_chrome_warm_inspect_session_reuse_and_cleanup():
 
 
 def test_validate_frame_script_catches_reference_error_and_preserves_working_script():
-    from opendirector.application.motion_director_agent import _execute_director_tool, _validate_frame_script
+    from opendirector.application.motion_web_edit import (
+        _validate_frame_script,
+        execute_motion_edit as _execute_director_tool,
+    )
 
     valid_script = (
         "const R = ctx.root, T = ctx.t;\n"

@@ -3,8 +3,12 @@
     <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="src/assets/opendirector-header-dark.png" />
     <source media="(prefers-reduced-motion: reduce)" srcset="src/assets/opendirector-header-light.png" />
     <source media="(prefers-color-scheme: dark)" srcset="src/assets/opendirector-header-dark.gif" />
-    <img src="src/assets/opendirector-header-light.gif" alt="OpenDirector — animated logo" width="660" />
+    <img src="src/assets/opendirector-header-light.gif" alt="OpenDirector — animated logo" width="330" />
   </picture>
+</p>
+
+<p align="center">
+  <img src="docs/guides/assets/opendirector-creative-agent-poster.jpg" alt="OpenDirector creative agent poster with the AI Assistant, connected canvas and timeline" width="900" />
 </p>
 
 <p align="center">

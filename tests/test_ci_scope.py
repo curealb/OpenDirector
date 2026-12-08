@@ -1,4 +1,5 @@
 """Exercise the actual Git range: skips must never hide code or unknown scope."""
+import ast
 import importlib.util
 import json
 import os
@@ -323,4 +324,39 @@ def test_ci_and_release_share_read_only_installer_checks():
     installers = workflow('desktop-installers')
     assert installers['permissions'] == {'contents': 'read'}
     assert set(installers['jobs']) == {'macos', 'windows'}
-    assert workflow('desktop-release')['jobs']['attach-installers']['needs'] == 'installers'
+
+
+def release_job_runs(job, results, cancelled):
+    condition = job['if'].removeprefix('${{').removesuffix('}}').strip()
+    for dependency in job['needs']:
+        condition = condition.replace(f'needs.{dependency}.result', repr(results[dependency]))
+    condition = condition.replace('!cancelled()', repr(not cancelled)).replace('&&', 'and').replace('||', 'or')
+
+    def value(node):
+        if isinstance(node, ast.BoolOp):
+            combine = all if isinstance(node.op, ast.And) else any
+            return combine(value(operand) for operand in node.values)
+        if isinstance(node, ast.Compare):
+            assert len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)
+            return ast.literal_eval(node.left) == ast.literal_eval(node.comparators[0])
+        return ast.literal_eval(node)
+
+    return value(ast.parse(condition, mode='eval').body)
+
+
+@pytest.mark.parametrize('installers,wheels,attachment,cancelled,attach,publish', [
+    ('success', 'success', 'success', False, True, True),
+    ('success', 'skipped', 'success', False, True, False),
+    ('success', 'failure', 'skipped', False, False, False),
+    ('success', 'cancelled', 'skipped', False, False, False),
+    ('failure', 'success', 'skipped', False, False, False),
+    ('success', 'success', 'failure', False, True, False),
+    ('success', 'success', 'success', True, False, False),
+])
+def test_release_artifact_and_pypi_gates(installers, wheels, attachment, cancelled, attach, publish):
+    jobs = yaml.safe_load((ROOT / '.github/workflows/desktop-release.yml').read_text(encoding='utf-8'))['jobs']
+    assert set(jobs['attach-installers']['needs']) == {'installers', 'wheels'}
+    assert set(jobs['publish-pypi']['needs']) == {'wheels', 'attach-installers'}
+    results = {'installers': installers, 'wheels': wheels, 'attach-installers': attachment}
+    assert release_job_runs(jobs['attach-installers'], results, cancelled) is attach
+    assert release_job_runs(jobs['publish-pypi'], results, cancelled) is publish

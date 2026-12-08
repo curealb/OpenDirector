@@ -6,6 +6,12 @@ When implementing or reviewing a change, trace the affected behavior from its en
 
 When work exposes a consequential risk or a recurring problem, add a lesson or update an existing one with the trigger, failure, suggested check, and a verifiable issue, PR, or commit. Add evidence when a problem recurs. Move requirements proven durable in practice into the validation guide, and revise or remove outdated lessons. Do not count distinct defects as repetitions of the same problem, or add a lesson for every routine fix.
 
+## Incremental style edits must use the property owner
+
+- **Trigger:** A saved CSS change succeeds but repeated inspection or export does not show its intended effect.
+- **Evidence:** In [RFC #678](https://github.com/ThinkFlowLab/OpenDirector/issues/678) real-model validation, the Agent repeatedly reduced CSS opacity on a clip wrapper and exported again. The runtime sets that wrapper's opacity on every seek. The [Chrome regression](../../tests/test_motion_inspect_v2.py) verifies that wrapper CSS values 0.1 and 0.8 both render at opacity 1, while a shared clip patch produces 0.4 and an inner element retains its own CSS opacity.
+- **Check:** Document runtime-owned properties with their supported editing operation. Use scoped inspection to confirm the rendered change before export; a committed source edit alone does not prove a visual change. / 对运行时控制的属性说明正确编辑入口，通过局部检帧确认实际效果；源码保存成功不代表视觉修改已经生效。
+
 ## Parameter IDs can encode the environment rather than the scenario
 
 - **Trigger:** Comparing collected test IDs or per-test timing evidence across platforms or dependency versions.
@@ -219,3 +225,15 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Trigger:** Launching the packaged desktop app from macOS Finder/Dock or a desktop launcher and probing an external CLI harness whose entry point uses `#!/usr/bin/env <interpreter>`.
 - **Lesson:** Finder launches OpenDirector with `launchd`'s minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`). Even when fallback discovery finds `~/.pi/agent/bin/pi`, the npm entry script invokes `/usr/bin/env node` while `node` lives in `/opt/homebrew/bin`, causing `pi --version` to exit 127. Terminal-launched smoke tests inherited the CI shell's full `PATH` and missed the failure, and discarding probe `stderr` hid the exit-127 root cause.
 - **Check:** Resolve the user's login shell `PATH` once when starting the desktop Host (keeping bundled `runtime/bin` first and falling back cleanly on timeout/failure), log non-zero probe `stderr`, and run POSIX packaged desktop smoke under a stripped `/usr/bin:/bin:/usr/sbin:/sbin` `PATH` with a split-directory `#!/usr/bin/env` harness fixture.
+
+## Shared skills can be eager prompts in another entry point
+
+- **Trigger:** Adding main-chat CLI recipes to the Motion Director root skill for issue #678.
+- **Evidence:** The built-in Director includes the root skill in every system prompt. The added recipes expanded that prompt to 9,943 characters and failed its existing 7,500-character budget tests.
+- **Check:** Keep transport-specific recipes in an explicitly requested reference file and point the corresponding harness to it. Verify both skill discovery and the built-in prompt budget; a successful CLI skill read alone does not validate the other consumer. [Regression](../../tests/test_motion_wave2_wave3.py)
+
+## Redirected launcher output can use a legacy encoding
+
+- **Trigger:** Starting the installed Windows console entry point with stdout redirected.
+- **Evidence:** The [Windows wheel rehearsal](https://github.com/FayeSpica/OpenDirector/actions/runs/47838923243/job/146697101502) reached a healthy API, then exited when the launcher's ready message failed to encode on the redirected stream.
+- **Check:** Keep the launch URL printable on legacy streams and verify that the installed launcher still serves requests after it reports readiness.
