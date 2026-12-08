@@ -21,9 +21,9 @@ pytestmark = pytest.mark.cpu
 from opendirector.application.creation_assets import CreationAssets
 from opendirector.application.motion_director_agent import (
     MAX_AGENT_STEPS,
-    _execute_director_tool,
     stream_motion_director_chat,
 )
+from opendirector.application.motion_web_edit import execute_motion_edit as _execute_director_tool
 from opendirector.application.motion_generation import MotionGeneration
 from opendirector.application.motion_web_render import (
     compile_motion_audio_plan,
@@ -1056,7 +1056,7 @@ def test_motion_bilingual_errors_and_desktop_activity_and_cli_commands(tmp_path,
 
 
 def test_motion_script_validator_never_executes_host_code_and_static_file_blocks_traversal(tmp_path, monkeypatch):
-    from opendirector.application import motion_director_agent as agent_mod
+    from opendirector.application import motion_web_edit as agent_mod
     from opendirector.application import motion_web_render as mwr
 
     sentinel = tmp_path / "rce_sentinel.txt"

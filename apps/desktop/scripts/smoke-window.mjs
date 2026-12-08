@@ -57,7 +57,7 @@ export async function smokeWindow({ window, host, getLocale }) {
   if (result.projectIds.length === 1) await smokeTraceWindows(window, result.projectIds[0]);
   if (process.env.OPENDIRECTOR_DESKTOP_SMOKE_USER_PATH === '1') {
     const projectId = result.projectIds[0];
-    const headers = { 'X-OpenDirector-Request': '1', 'X-OpenDirector-Desktop': host.token };
+    const headers = { 'X-OpenDirector-Request': '1' };
     const statusResponse = await fetch(`${host.url}/api/creation/projects/${projectId}/assistant/runtimes/pi/status`, { headers });
     const statusPayload = statusResponse.ok ? await statusResponse.json() : { status: `http-${statusResponse.status}` };
     const modelsResponse = await fetch(`${host.url}/api/creation/projects/${projectId}/assistant/runtimes/pi/models`, { headers });
@@ -355,7 +355,7 @@ async function smokeLargeVideo(window, host, projectId, fixture, firstLaunch) {
   ), 'Large video did not bind to a saved canvas node', 300);
   if (binding.blocked) throw new Error('Large video import attempted FileReader.readAsDataURL');
   const response = await fetch(`${host.url}/api/creation/projects/${projectId}/assets/${binding.assetId}/content`, {
-    headers: { 'X-OpenDirector-Request': '1', 'X-OpenDirector-Desktop': host.token },
+    headers: { 'X-OpenDirector-Request': '1' },
   });
   await verifyLargeVideoBytes(response, fixture);
   return binding;

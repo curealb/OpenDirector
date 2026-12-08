@@ -155,10 +155,33 @@ READ_AND_PLANNING_TOOLS = frozenset({
     'timeline_package_export',
     'asset_download',
     'motion_skills',
+    'motion_skill_read',
+    'motion_scene',
     'motion_inspect',
     'ask_user',
     'update_plan',
 })
+
+
+_LEASE_MUTATION_TOOLS = frozenset({
+    'execute_command',
+    'motion_edit',
+    'timeline_package_import',
+    'video_compress',
+    'video_structure_reference',
+    'video_blockout',
+})
+_LEASE_TASK_TOOLS = frozenset({'compression_task', 'structure_reference_task', 'blockout_task'})
+
+
+def _requires_edit_lease(name: str, arguments: object) -> bool:
+    if name in _LEASE_MUTATION_TOOLS:
+        return True
+    if name == 'motion_render':
+        return isinstance(arguments, dict) and bool(arguments.get('publishItemId'))
+    if name in _LEASE_TASK_TOOLS:
+        return isinstance(arguments, dict) and arguments.get('action') in {'cancel', 'publish'}
+    return False
 
 
 def _read_only(name, arguments) -> bool:
@@ -168,6 +191,8 @@ def _read_only(name, arguments) -> bool:
     is not a mapping or whose type is not a string is simply not read-only.
     Raising here would leave the tool result contract.
     """
+    if name in {'motion_skills', 'motion_skill_read', 'motion_scene'} and isinstance(arguments, dict):
+        return True
     if name != 'query' or not isinstance(arguments, dict):
         return False
     kind = arguments.get('type')
@@ -182,6 +207,7 @@ class ToolGateway:
         self.execution_directory: Path | None = None
         self.roots: list[Path] = []
         self.closed = False
+        self.motion_inspect_session = None
         self.waiting_input = False
         self.waiting_decision: dict | None = None
         self.waiting_task: dict | None = None
@@ -195,7 +221,7 @@ class ToolGateway:
     async def _current_stage(self) -> str:
         if self.waiting_input:
             return 'waiting_input'
-        if self.run.task_stage == 'running' and self.waiting_task is None:
+        if self.run.task_stage == 'running' and (self.waiting_task is None or self.waiting_task.get('stage') == 'running'):
             return 'running'
         decisions = getattr(self.business, 'decisions', None)
         if decisions is not None:
@@ -263,16 +289,28 @@ class ToolGateway:
                     validated_query.model_dump(mode='json', exclude={'projectId', 'queryId'})
                     if validated_query is not None else arguments
                 )
+                if _requires_edit_lease(name, arguments):
+                    await asyncio.to_thread(
+                        self.business.projects.renew_agent_turn_lease,
+                        self.run.project_id,
+                        self.run.session,
+                        self.run.directory,
+                        still_active=lambda: not self.closed,
+                    )
+                if name == 'motion_inspect' and self.motion_inspect_session is None:
+                    from opendirector.application.motion_web_render import MotionInspectSession
+                    self.motion_inspect_session = MotionInspectSession()
                 dispatched = True
                 value = await self.business.execute(self.run.project_id, self.run.turn_id, self.run.session,
                     call_id, name, forwarded, self.roots, self.run.config,
                     self.run.runtime if self.run.config is None else None,
                     self.execution_directory, **({'runtime_model': self.run.runtime_model, 'thinking': self.run.thinking}
-                        if name == 'prompt_optimize' else {}))
-                if name in {'execute_command', 'timeline_package_import'} and isinstance(value, dict):
+                        if name == 'prompt_optimize' else {}),
+                    **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}))
+                if name in {'execute_command', 'timeline_package_import', 'motion_edit'} and isinstance(value, dict):
                     receipt = value.get('receipt') if name == 'timeline_package_import' else value
                     if receipt and receipt.get('status') == 'applied':
-                        for changed in receipt['changed']:
+                        for changed in receipt.get('changed', ()):
                             if changed['objectType'] == 'editor_document':
                                 self.run.edited_documents[changed['id']] = changed['revision']
                 if name == 'read_project':
@@ -338,3 +376,7 @@ class ToolGateway:
             if name == 'query' and isinstance(arguments, dict) and arguments.get('type') in WAITING_QUERIES:
                 task.cancel()
         await asyncio.gather(*(task for _, task in self.calls.values() if task is not None), return_exceptions=True)
+        if self.motion_inspect_session is not None:
+            session = self.motion_inspect_session
+            self.motion_inspect_session = None
+            await asyncio.to_thread(session.close)

@@ -6,18 +6,20 @@
 
 ## 安装并连接
 
-使用 **DSH 0.2.2-rc.1**、**Node.js 24.9.0 或更新版本**，并确保 `pnpm` 在 `PATH` 中。先按[安装指南](../../docs/guides/installation.zh-CN.md)启动 OpenDirector，再从本插件目录打包，并先创建带对话界面的 Web profile，再加入插件包：
+使用 **DSH 0.2.2-rc.1 或更新版本**、**Node.js 24.9.0 或更新版本**，并确保 `pnpm` 在 `PATH` 中。先按[安装指南](../../docs/guides/installation.zh-CN.md)启动 OpenDirector，再从本插件目录打包，并先创建带对话界面的 Web profile，再加入插件包：
 
 ```sh
 npm pack
 dsh --profile studio --from-default-profile web --dump-config
-dsh plugin --profile studio add ./opendirector-dsh-plugin-0.1.0.tgz
+dsh plugin --profile studio add ./dsh-opendirector-0.1.0.tgz
 dsh --profile studio
 ```
 
 打开启动时打印的完整 DSH Web 地址，选择工作区和已配置的 DSH 对话模型。先从 `web` 初始化才能得到聊天界面；直接向全新 profile 安装插件只会创建基础组合。已有 Web profile 则只需将 `plugin ... add` 命令中的名称换成它。压缩包安装、Web 对话和画布交接已使用 DSH 0.2.2-rc.1 验证。
 
-默认 OpenDirector 地址为 `http://127.0.0.1:8000`，普通本地安装无需额外配置。插件行名为 `opendirector`，DSH 在自己的对话与规划流程中调用它提供的八个原生工具。
+如果旧 profile 装过 `@opendirector/dsh-plugin`，先执行 `dsh plugin --profile studio remove @opendirector/dsh-plugin`，再安装新的 tarball。两条命令都用同一个 profile 名称。
+
+当 `baseUrl` 留空（默认）时，插件会自动从 `<workspace>/.opendirector/server.json` 发现运行中的 OpenDirector Desktop 实例（默认 `http://127.0.0.1:18000` 或冲突顺延后的端口），未发现时回退到独立 `opendirector serve` 默认的 `http://127.0.0.1:8000`。插件行名为 `opendirector`，DSH 在自己的对话与规划流程中调用它提供的八个原生工具。
 
 开发时，也可以先安装本检出的依赖，再链接到已有 profile：
 
@@ -68,7 +70,7 @@ dsh plugin --profile studio add /absolute/path/to/OpenDirector/plugins/deepseek-
 
 | 配置 | 默认值 | 用途 |
 | --- | --- | --- |
-| `baseUrl` | `http://127.0.0.1:8000` | OpenDirector API 地址；支持 HTTP/HTTPS，不带账号密码、查询参数或片段。 |
+| `baseUrl` | `""`（自动发现 Desktop `server.json`，否则 `http://127.0.0.1:8000`） | OpenDirector API 地址；支持 HTTP/HTTPS，不带账号密码、查询参数或片段。 |
 | `canvasBaseUrl` | 与 `baseUrl` 相同 | OpenDirector 前端地址，工程链接会追加到此地址后。 |
 | `locale` | `en-US` | 工具描述、摘要和错误支持 `en-US`、`zh-CN`。 |
 | `requestTimeoutMs` | `30000` | 单次请求的超时。媒体响应头和等待下一块数据各最多等五秒。超时不会取消已接受的生成任务。 |
@@ -85,7 +87,7 @@ dsh plugin --profile studio add /absolute/path/to/OpenDirector/plugins/deepseek-
 改为 `disabled: false` 可重新启用。支持热重载的 profile 会在重载时应用变更，其他 profile 需要重启。卸载命令：
 
 ```sh
-dsh plugin --profile <profile> remove @opendirector/dsh-plugin
+dsh plugin --profile <profile> remove dsh-opendirector
 ```
 
 停用插件或停止等待不会中断 OpenDirector 已接受的任务。重新启用后，用 `opendirector_job` 可以继续查询已保存的结果。
@@ -147,4 +149,4 @@ node test/creation.integration.mjs
 
 这会检查创建工程、PNG候选落盘、采用与重放、编辑会话冲突，以及停用插件期间已接受任务继续完成。脚本先检查隔离夹具标记再写入；用 `OPENDIRECTOR_FIXTURE_URL` 可选择其他夹具端口。图片来自测试夹具，不调用模型服务。
 
-本包将 DSH 兼容版本固定为 `0.2.2-rc.1`。DSH 仍在开发预览阶段，升级宿主前应重新确认兼容性。OpenDirector 自身的运行环境要求以安装指南为准。
+最低支持的 DSH 版本是 `0.2.2-rc.1`。发布演练会在 `0.2.2-rc.1` 和 `0.2.2-rc.5` 上试装。OpenDirector 自身的运行环境要求以安装指南为准。

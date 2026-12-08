@@ -909,6 +909,103 @@ def test_revision_scoped_object_queries_use_head_snapshot_before_shared_records(
     assert not_a_job.value.issue.code == "missing_object"
 
 
+def test_cli_defers_command_schemas_and_http_client_until_used(help_color):
+    probe = """
+import json
+import os
+import sys
+from uuid import uuid4
+import httpx
+from pydantic import BaseModel
+from typer.testing import CliRunner
+
+schemas = []
+original_schema = BaseModel.model_json_schema
+
+def record_schema(cls, *args, **kwargs):
+    schemas.append(cls.__name__)
+    return original_schema.__func__(cls, *args, **kwargs)
+
+BaseModel.model_json_schema = classmethod(record_schema)
+
+http_clients = 0
+original_http = httpx.Client
+
+def record_http(*args, **kwargs):
+    global http_clients
+    http_clients += 1
+    return original_http(*args, **kwargs)
+
+httpx.Client = record_http
+
+from opendirector import cli
+
+after_import_schemas = list(schemas)
+loaded_modules = [
+    name for name in ("opendirector.agent.tools", "opendirector.application.creation_canvas")
+    if name in sys.modules
+]
+
+os.environ["OPENDIRECTOR_AGENT_SOCKET"] = "/tmp/unused-agent.sock"
+project_id = str(uuid4())
+spec_id = str(uuid4())
+
+def fake_call(self, name, arguments, *, identity=None):
+    if name == "read_project":
+        return {"project": {"project": {"id": project_id, "name": "Lazy", "revision": 1}}}
+    return {"status": "applied", "projectId": project_id, "changed": []}
+
+cli.Client.call = fake_call
+runner = CliRunner()
+
+summary = runner.invoke(cli.app, ["--project", project_id, "project", "show", "--summary"])
+assert summary.exit_code == 0, summary.output
+after_summary_schemas = list(schemas)
+live_http_clients = http_clients
+
+submitted = runner.invoke(cli.app, [
+    "--project", project_id, "generation", "submit",
+    "--spec-id", spec_id, "--expected-spec-revision", "1",
+    "--expected-version", f"generation_spec:{spec_id}:1",
+])
+assert submitted.exit_code == 0, submitted.output
+after_submit_schemas = list(schemas)
+
+print(json.dumps({
+    "afterImportSchemas": after_import_schemas,
+    "loadedModules": loaded_modules,
+    "afterSummarySchemas": after_summary_schemas,
+    "liveHttpClients": live_http_clients,
+    "afterSubmitSchemas": after_submit_schemas,
+}))
+"""
+    completed = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True, timeout=20)
+    report = json.loads(completed.stdout)
+    assert report["afterImportSchemas"] == []
+    assert report["loadedModules"] == []
+    assert report["afterSummarySchemas"] == []
+    assert report["liveHttpClients"] == 0
+    assert report["afterSubmitSchemas"] == ["GenerationSubmit"]
+
+    runner = CliRunner()
+    editor_help = runner.invoke(cli.app, ["editor", "save", "--help"], terminal_width=120)
+    assert editor_help.exit_code == 0, editor_help.output
+    rendered = plain_help(editor_help.output)
+    assert "Example command document for --file:" in rendered
+    assert '"type": "editor.save"' in rendered
+    assert '"expectedVersions"' in rendered
+
+    branch_help = runner.invoke(cli.app, ["editor", "save", "--help-field", "payload.document@timeline"])
+    assert branch_help.exit_code == 0, branch_help.output
+    branch = json.loads(branch_help.output)
+    assert branch["path"] == "payload.document@timeline"
+    assert "data" in branch["fields"]
+
+    create_help = runner.invoke(cli.app, ["project", "create", "--help"], terminal_width=120)
+    assert create_help.exit_code == 0, create_help.output
+    assert "Example command document for --file:" not in plain_help(create_help.output)
+
+
 @pytest.mark.parametrize("live", [False, True], ids=["http", "agent"])
 def test_receipt_show_works_in_http_and_agent_modes_and_reports_missing_receipt(tmp_path, monkeypatch, live):
     import asyncio
@@ -1134,6 +1231,8 @@ def test_cli_reads_accept_clients_without_identity_support(capsys, has_operation
         (cli.project_show, {'view': 'summary', 'item_id': [identity]}),
         (cli.timeline_export, {'editor_id': identity, 'revision': 1, 'output': Path('timeline.zip')}),
         (cli.motion_skills, {}),
+        (cli.motion_skill_read, {'name': 'motion-director'}),
+        (cli.motion_scene, {'editor_id': identity}),
         (cli.motion_inspect, {'editor_id': identity}),
         (cli.model_availability, {}),
         (cli.model_list, {}),
@@ -1189,9 +1288,14 @@ def test_agent_reads_forward_operation_id(monkeypatch):
     client.query.assert_called_with('job.get', identity=op_id, objectId=str(job_id))
     assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'skills']).exit_code == 0
     client.call.assert_called_with('motion_skills', {}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'skill-read', 'motion-director']).exit_code == 0
+    client.call.assert_called_with('motion_skill_read', {'name': 'motion-director'}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'scene', '--editor-id', str(item_id)]).exit_code == 0
+    client.call.assert_called_with('motion_scene',
+        {'editorId': str(item_id), 'includeSource': False, 'scriptOffset': 0, 'scriptLimit': 65536}, identity=op_id)
     assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'inspect', '--editor-id', str(item_id)]).exit_code == 0
     client.call.assert_called_with('motion_inspect',
-        {'editorId': str(item_id), 'mode': 'overview', 'includeImage': False}, identity=op_id)
+        {'editorId': str(item_id), 'includeImage': False, 'mobilePreview': False}, identity=op_id)
 
 
 @pytest.mark.parametrize('summary', [False, True])

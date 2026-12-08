@@ -338,10 +338,20 @@ def test_killing_the_calling_process_group_also_ends_the_worker_and_its_children
 
 
 def alive(pid):
+    proc_stat = Path(f'/proc/{pid}/stat')
+    if proc_stat.parent.parent.exists():
+        try:
+            stat_text = proc_stat.read_text()
+            return stat_text.rpartition(')')[2].split()[0] != 'Z'
+        except (OSError, IndexError):
+            return False
     try:
-        return Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z'
-    except OSError:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def worker_script(monkeypatch, body):
@@ -382,6 +392,29 @@ def test_cancel_also_stops_processes_the_worker_started(monkeypatch, tmp_path):
         downloads.download_video('https://www.example.com/v/1', tmp_path, cancelled=lambda: marker.exists())
     assert cancelled.value.code == 'url_import_cancelled'
     child = int(marker.read_text())
+    deadline = time.monotonic() + 5
+    while alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not alive(child)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX process groups')
+def test_stop_kills_process_group_even_after_worker_exits(tmp_path):
+    marker = tmp_path / 'orphan.pid'
+    worker = subprocess.Popen(
+        [sys.executable, '-c',
+         'import pathlib, subprocess, sys; '
+         'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
+         f'part = pathlib.Path({str(marker) + ".part"!r}); part.write_text(str(child.pid)); '
+         f'part.rename({str(marker)!r})'],
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 5
+    while (not marker.exists() or worker.poll() is None) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.exists() and worker.poll() is not None
+    child = int(marker.read_text())
+    downloads._stop(worker)
     deadline = time.monotonic() + 5
     while alive(child) and time.monotonic() < deadline:
         time.sleep(0.05)

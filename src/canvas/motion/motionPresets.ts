@@ -736,6 +736,7 @@ const STATIC_TOOL_SUMMARY_KEYS: Record<string, MessageKey> = {
   "invalid json arguments": "motion.chat.toolSummary.invalidJson",
   "image gen failed": "motion.chat.toolSummary.imageGenFailed",
   "search failed": "motion.chat.toolSummary.searchFailed",
+  "fetch failed": "motion.chat.toolSummary.fetchFailed",
   "read skill failed": "motion.chat.toolSummary.readSkillFailed",
   "mount failed": "motion.chat.toolSummary.mountFailed",
   "prepare failed": "motion.chat.toolSummary.prepareFailed",
@@ -776,6 +777,13 @@ export function localizeToolSummary(
     return t("motion.chat.toolSummary.sourcesCount", {
       count: Number(sourcesMatch[1]),
       provider: sourcesMatch[2]!,
+    });
+  }
+  const fetchedMatch = /^(\d+)\s+chars\s+·\s+(.+)$/i.exec(trimmed);
+  if (fetchedMatch) {
+    return t("motion.chat.toolSummary.fetchedChars", {
+      count: Number(fetchedMatch[1]),
+      provider: fetchedMatch[2]!,
     });
   }
   const lockedMatch = /^locked:\s*(.+)$/i.exec(trimmed);

@@ -1,58 +1,36 @@
-"""Private parent-controlled API host for the desktop application."""
+"""Parent-controlled local API and web host for the desktop application."""
 import asyncio
 from contextlib import redirect_stdout
 import json
 import logging
 import os
-import secrets
+from pathlib import Path
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 import uvicorn
-from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Scope, Receive, Send
-from starlette.requests import Request
-
-from opendirector_api.localization import localized_error
 
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.installation import data_root
 from opendirector_api.main import create_app
 from opendirector_api.server import logging_config
 
-
-class DesktopAuthentication:
-    """Protect every HTTP resource, including media and the application document."""
-
-    def __init__(self, app: ASGIApp, *, token: str) -> None:
-        self.app = app
-        self.token = token
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        headers = dict(scope.get('headers', []))
-        supplied = headers.get(b'x-opendirector-desktop', b'')
-        if not secrets.compare_digest(supplied, self.token.encode('ascii')):
-            if scope['type'] == 'websocket':
-                await send({'type': 'websocket.close', 'code': 1008})
-            elif scope['type'] == 'http':
-                await JSONResponse({'detail': localized_error(Request(scope), chinese='桌面连接已失效，请重新打开应用。', status=403, code='desktop_auth_required')}, status_code=403)(scope, receive, send)
-            else:
-                await self.app(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
+DEFAULT_PORT = 18000
+PORT_SCAN_LIMIT = 20
 
 
 class Initialize(BaseModel):
     model_config = ConfigDict(extra='forbid')
     type: Literal['initialize']
     version: Literal[1]
-    token: str = Field(min_length=64, max_length=64, pattern=r'^[a-f0-9]+$')
+    port: int | None = Field(default=None, ge=0, le=65535)
 
 
 class Control(BaseModel):
@@ -68,6 +46,89 @@ class SessionRegistration(BaseModel):
 
 
 CONTROL = TypeAdapter(Annotated[Control | SessionRegistration, Field(discriminator='type')])
+
+
+def resolve_preferred_port(preferred_port: int | None = None) -> int:
+    if preferred_port is not None:
+        return preferred_port
+    raw = os.environ.get('OPENDIRECTOR_DESKTOP_PORT')
+    if raw is not None and raw.strip():
+        try:
+            parsed = int(raw.strip())
+        except ValueError:
+            logging.getLogger(__name__).warning('Ignoring invalid OPENDIRECTOR_DESKTOP_PORT=%r', raw)
+        else:
+            if 0 <= parsed <= 65535:
+                return parsed
+            logging.getLogger(__name__).warning('Ignoring out-of-range OPENDIRECTOR_DESKTOP_PORT=%r', raw)
+    return DEFAULT_PORT
+
+
+def bind_local_listener(preferred_port: int | None = None, *, max_attempts: int = PORT_SCAN_LIMIT) -> socket.socket:
+    """Bind 127.0.0.1 starting at preferred_port, stepping upward on conflict, then falling back to an ephemeral port."""
+    start = resolve_preferred_port(preferred_port)
+    candidates: list[int] = []
+    if start > 0:
+        for offset in range(max(1, max_attempts)):
+            candidate = start + offset
+            if candidate > 65535:
+                break
+            candidates.append(candidate)
+    candidates.append(0)
+
+    last_error: OSError | None = None
+    for port in candidates:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(('127.0.0.1', port))
+            listener.listen(128)
+            return listener
+        except OSError as error:
+            listener.close()
+            last_error = error
+    assert last_error is not None
+    raise last_error
+
+
+def write_server_discovery(state_dir: Path, *, url: str, port: int, workspace: Path) -> Path:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    target = state_dir / 'server.json'
+    payload = json.dumps({
+        'version': 1,
+        'mode': 'desktop',
+        'url': url,
+        'port': port,
+        'pid': os.getpid(),
+        'workspace': str(workspace),
+    }, ensure_ascii=False, indent=2) + '\n'
+    fd, tmp_name = tempfile.mkstemp(prefix='.server-', suffix='.tmp', dir=state_dir)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(payload)
+        if os.name != 'nt':
+            os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def remove_server_discovery(path: Path | None, *, pid: int) -> None:
+    if path is None:
+        return
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict) and data.get('pid') == pid:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def runtime_check() -> dict[str, str]:
@@ -86,7 +147,7 @@ def runtime_check() -> dict[str, str]:
     return versions
 
 
-async def serve(token: str) -> None:
+async def serve(preferred_port: int | None = None) -> None:
     output = sys.stdout
 
     def emit(event: dict[str, object]) -> None:
@@ -98,12 +159,11 @@ async def serve(token: str) -> None:
         versions = await asyncio.to_thread(runtime_check)
         store = LocalProjects(data_root())
         app = create_app(store)
-    app.add_middleware(DesktopAuthentication, token=token)
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.bind(('127.0.0.1', 0))
-    listener.listen(128)
+    listener = bind_local_listener(preferred_port)
     port = listener.getsockname()[1]
-    os.environ['OPENDIRECTOR_API_URL'] = f'http://127.0.0.1:{port}'
+    url = f'http://127.0.0.1:{port}'
+    os.environ['OPENDIRECTOR_API_URL'] = url
+    discovery_path: Path | None = None
     sessions: set[str] = set()
     commands: asyncio.Queue[str] = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -118,9 +178,11 @@ async def serve(token: str) -> None:
 
     class DesktopServer(uvicorn.Server):
         async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            nonlocal discovery_path
             await super().startup(sockets)
             if not self.should_exit:
-                emit({'type': 'ready', 'version': 1, 'url': f'http://127.0.0.1:{port}', 'runtime': versions})
+                discovery_path = write_server_discovery(store.state_dir, url=url, port=port, workspace=store.repository)
+                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,
                                          timeout_graceful_shutdown=15))
@@ -154,6 +216,7 @@ async def serve(token: str) -> None:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
         listener.close()
+        remove_server_discovery(discovery_path, pid=os.getpid())
         for session_id in sessions:
             await asyncio.to_thread(store.release, session_id)
     emit({'type': 'shutdown-complete'})
@@ -162,7 +225,7 @@ async def serve(token: str) -> None:
 def main() -> None:
     try:
         message = Initialize.model_validate_json(sys.stdin.readline(65537))
-        asyncio.run(serve(message.token))
+        asyncio.run(serve(message.port))
     except ValueError:
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': 'Invalid desktop control message.'}), flush=True)
         raise SystemExit(1) from None

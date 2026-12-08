@@ -273,7 +273,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        journey: [isolated, voice, assistant]
+        journey: [isolated-a, isolated-b, voice, assistant]
     env:
       CREATION_WEB_URL: http://127.0.0.1:5179
       CREATION_API_URL: http://127.0.0.1:8019
@@ -311,7 +311,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/opendirector-browser" --no-save --no-package-lock playwright-core@1.58.2
           node "$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
       - name: Isolated browser workflows
-        if: always() && steps.install.outcome == 'success' && matrix.journey == 'isolated'
+        if: always() && steps.install.outcome == 'success' && startsWith(matrix.journey, 'isolated-')
+        env:
+          BROWSER_SHARD: ${{ matrix.journey }}
         run: |
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
           python tests/browser/creation_server.py --port 8019 >"$RUNNER_TEMP/creation-server.log" 2>&1 &
@@ -327,7 +329,7 @@ jobs:
           done
           curl --fail -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health"
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
-          node scripts/run-browser-suite.mjs
+          node scripts/run-browser-suite.mjs --shard "$BROWSER_SHARD"
       - name: Voice library workflows
         if: always() && steps.install.outcome == 'success' && matrix.journey == 'voice'
         timeout-minutes: 5

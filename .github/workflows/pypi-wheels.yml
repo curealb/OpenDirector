@@ -1,0 +1,202 @@
+name: PyPI wheels
+
+on:
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.release-ref.outputs.version }}
+    secrets:
+      TEST_PYPI_API_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release-ref:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Verify the official release tag
+        id: release
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != ThinkFlowLab/OpenDirector || "$GITHUB_REF_PROTECTED" != true ||
+                "$GITHUB_REF_TYPE" != tag ]]; then
+            echo "::error::PyPI release requires a protected tag in the official repository."
+            exit 1
+          fi
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          git merge-base --is-ancestor HEAD origin/main
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: release-ref
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macosx_15_0_arm64
+          - os: windows-2022
+            platform: win_amd64
+          - os: ubuntu-22.04
+            platform: manylinux_2_35_x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      WHEEL: opendirector-${{ needs.release-ref.outputs.version }}-py3-none-${{ matrix.platform }}.whl
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Build the wheel
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '15.0'
+          OPENDIRECTOR_RELEASE_WHEEL: '1'
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python -m pip install build twine
+          build_args=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 15.* ]]
+            build_args+=(-C=--build-option=--plat-name=macosx-15.0-arm64)
+          fi
+          python -m build --wheel --outdir wheel-dist "${build_args[@]}"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            [[ "$(lipo -archs packages/core/src/opendirector/_bundled/bin/opencode)" == arm64 ]]
+          fi
+      - name: Repair the Linux wheel for glibc 2.35
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install auditwheel patchelf
+          auditwheel repair --only-plat --plat manylinux_2_35_x86_64 --wheel-dir release-wheels wheel-dist/*.whl
+      - name: Collect the native wheel
+        if: runner.os != 'Linux'
+        run: mv wheel-dist release-wheels
+      - name: Validate metadata and checksum
+        working-directory: release-wheels
+        run: |
+          python -m twine check --strict "$WHEEL"
+          python -c 'import os, pathlib; assert pathlib.Path(os.environ["WHEEL"]).stat().st_size <= 100 * 1024**2'
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 --binary "$WHEEL"
+          else
+            sha256sum --binary "$WHEEL"
+          fi > "$WHEEL.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pypi-wheel-${{ matrix.os }}
+          path: release-wheels/${{ env.WHEEL }}*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  testpypi:
+    needs: [release-ref, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.release-ref.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pypi-wheel-*
+          path: release-wheels
+          merge-multiple: true
+      - run: python -m pip install twine
+      - name: Upload the wheel set to TestPyPI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.TEST_PYPI_API_TOKEN }}
+        run: python scripts/ci/pypi_release.py testpypi "$VERSION" release-wheels
+
+  verify:
+    needs: [release-ref, testpypi]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022, ubuntu-22.04]
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.release-ref.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: pypi-wheel-${{ matrix.os }}
+          path: release-wheels
+      - name: Prepare FFmpeg and ffprobe for media smoke
+        run: |
+          mkdir media-tools
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+            for tool in ffmpeg ffprobe; do
+              ln -s "$(command -v "$tool")" "media-tools/$tool"
+            done
+          else
+            target=darwin-arm64
+            extension=
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              target=win32-x64
+              extension=.exe
+            fi
+            for tool in ffmpeg ffprobe; do
+              curl --fail --silent --show-error --location --retry 3 \
+                "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/$tool-$target" \
+                --output "media-tools/$tool$extension"
+              chmod +x "media-tools/$tool$extension"
+            done
+          fi
+      - name: Install the verified TestPyPI wheel and run the isolated smoke test
+        run: |
+          python -m venv wheel-venv
+          installed=wheel-venv/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then installed=wheel-venv/Scripts/python.exe; fi
+          "$installed" -m pip --isolated download --no-cache-dir --no-deps --only-binary=:all: \
+            --index-url https://test.pypi.org/simple/ --dest index-wheels "opendirector==$VERSION"
+          (
+            cd index-wheels
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              shasum -a 256 --check ../release-wheels/*.sha256
+            else
+              sha256sum --check ../release-wheels/*.sha256
+            fi
+          )
+          "$installed" -m pip --isolated install --index-url https://pypi.org/simple/ index-wheels/*.whl
+          "$installed" -m pip check
+          python scripts/verify_install.py --python "$installed" --media-bin-dir media-tools

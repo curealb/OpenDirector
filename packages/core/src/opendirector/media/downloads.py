@@ -59,15 +59,20 @@ def download_format():
 
 
 def _stop(worker):
-    if worker.poll() is None:
-        try:
-            if WINDOWS:
+    if WINDOWS:
+        if worker.poll() is None:
+            try:
                 subprocess.run(['taskkill', '/PID', str(worker.pid), '/T', '/F'], capture_output=True, check=False, timeout=5)
-            else:
-                os.killpg(worker.pid, signal.SIGKILL)
-        except (OSError, subprocess.SubprocessError):
-            with suppress(ProcessLookupError):
-                worker.kill()
+            except (OSError, subprocess.SubprocessError):
+                with suppress(ProcessLookupError):
+                    worker.kill()
+    else:
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except OSError:
+            if worker.poll() is None:
+                with suppress(ProcessLookupError):
+                    worker.kill()
     worker.wait()
 
 

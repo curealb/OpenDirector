@@ -156,6 +156,39 @@
   }
 
   const baseMediaSrcMap = new WeakMap();
+  const iframeBlobUrls = new Map();
+  const isPendingBlobToken = (src) =>
+    typeof src === "string" && src.includes("#od-blob=");
+
+  function resolveMediaSrc(rawSrc) {
+    if (typeof rawSrc !== "string" || !rawSrc) return "";
+    if (isPendingBlobToken(rawSrc)) {
+      return iframeBlobUrls.get(rawSrc) || "";
+    }
+    return rawSrc;
+  }
+
+  function onMediaReady() {
+    try {
+      seek(curTime, curPlaying);
+      if (BOOT.interactive) postLayout();
+    } catch {}
+  }
+
+  function listenMediaOnce(el, eventName) {
+    if (el && typeof el.addEventListener === "function") {
+      el.addEventListener(eventName, onMediaReady, { once: true });
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    for (const objUrl of iframeBlobUrls.values()) {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {}
+    }
+    iframeBlobUrls.clear();
+  });
 
   function bindMediaElements() {
     stage.querySelectorAll("video[data-media-slot], video[data-media-index]").forEach((vEl) => {
@@ -163,25 +196,33 @@
       vEl.muted = true;
       vEl.playsInline = true;
       vEl.preload = "auto";
-      if (item && item.src) {
-        baseMediaSrcMap.set(vEl, item.src);
-        if (vEl.getAttribute("src") !== item.src) {
-          vEl.src = item.src;
-          vEl.load();
+      const resolvedSrc = item && item.src ? resolveMediaSrc(item.src) : "";
+      if (resolvedSrc) {
+        baseMediaSrcMap.set(vEl, resolvedSrc);
+        if (vEl.getAttribute("src") !== resolvedSrc) {
+          vEl.style.background = "";
+          listenMediaOnce(vEl, "loadeddata");
+          vEl.src = resolvedSrc;
+          if (typeof vEl.load === "function") vEl.load();
         }
-      } else if (BOOT.interactive) {
+      } else if (BOOT.interactive && (!item || !isPendingBlobToken(item.src))) {
         vEl.style.background =
           "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.08), rgba(10,14,26,0.92))";
       }
     });
     stage.querySelectorAll("img[data-media-slot], img[data-media-index]").forEach((imgEl) => {
       const item = pickMediaTarget(imgEl, "image", undefined);
-      if (item && item.src) {
-        baseMediaSrcMap.set(imgEl, item.src);
-        if (imgEl.getAttribute("src") !== item.src) {
-          imgEl.src = item.src;
+      const resolvedSrc = item && item.src ? resolveMediaSrc(item.src) : "";
+      if (resolvedSrc) {
+        baseMediaSrcMap.set(imgEl, resolvedSrc);
+        if (imgEl.getAttribute("src") !== resolvedSrc) {
+          imgEl.style.background = "";
+          imgEl.src = resolvedSrc;
+          if (!imgEl.complete) {
+            listenMediaOnce(imgEl, "load");
+          }
         }
-      } else if (BOOT.interactive) {
+      } else if (BOOT.interactive && (!item || !isPendingBlobToken(item.src))) {
         imgEl.style.background =
           "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.08), rgba(10,14,26,0.92))";
       }
@@ -189,36 +230,16 @@
   }
   bindMediaElements();
 
-  if (BOOT.interactive) {
-    stage.querySelectorAll("img").forEach((imgEl) => {
-      if (!imgEl.complete) {
-        imgEl.addEventListener(
-          "load",
-          () => {
-            try {
-              seek(curTime, curPlaying);
-              postLayout();
-            } catch {}
-          },
-          { once: true },
-        );
-      }
-    });
-    stage.querySelectorAll("video").forEach((vEl) => {
-      if (vEl.readyState < 2) {
-        vEl.addEventListener(
-          "loadeddata",
-          () => {
-            try {
-              seek(curTime, curPlaying);
-              postLayout();
-            } catch {}
-          },
-          { once: true },
-        );
-      }
-    });
-  }
+  stage.querySelectorAll("img").forEach((imgEl) => {
+    if (!imgEl.complete) {
+      listenMediaOnce(imgEl, "load");
+    }
+  });
+  stage.querySelectorAll("video").forEach((vEl) => {
+    if (vEl.readyState < 2) {
+      listenMediaOnce(vEl, "loadeddata");
+    }
+  });
 
   const OWNED_INLINE_PROPS = [
     "width",
@@ -419,15 +440,26 @@
       const kind = mediaEl.tagName === "IMG" ? "image" : "video";
       if (ov.mediaIndex !== undefined) {
         const target = pickMediaTarget(mediaEl, kind, ov.mediaIndex);
-        if (target && target.src && mediaEl.getAttribute("src") !== target.src) {
-          mediaEl.src = target.src;
-          if (mediaEl.tagName === "VIDEO") mediaEl.load();
+        const nextSrc = target && target.src ? resolveMediaSrc(target.src) : "";
+        if (nextSrc && mediaEl.getAttribute("src") !== nextSrc) {
+          if (mediaEl.tagName === "VIDEO") {
+            listenMediaOnce(mediaEl, "loadeddata");
+          } else if (!mediaEl.complete) {
+            listenMediaOnce(mediaEl, "load");
+          }
+          mediaEl.src = nextSrc;
+          if (mediaEl.tagName === "VIDEO" && typeof mediaEl.load === "function") mediaEl.load();
         }
       } else {
         const baseSrc = baseMediaSrcMap.get(mediaEl);
         if (baseSrc && mediaEl.getAttribute("src") !== baseSrc) {
+          if (mediaEl.tagName === "VIDEO") {
+            listenMediaOnce(mediaEl, "loadeddata");
+          } else if (!mediaEl.complete) {
+            listenMediaOnce(mediaEl, "load");
+          }
           mediaEl.src = baseSrc;
-          if (mediaEl.tagName === "VIDEO") mediaEl.load();
+          if (mediaEl.tagName === "VIDEO" && typeof mediaEl.load === "function") mediaEl.load();
         }
       }
     }
@@ -1485,6 +1517,15 @@
     return cls ? "." + cls : (el.tagName || "el").toLowerCase();
   }
 
+  function describeNodeSelector(el) {
+    const parts = [];
+    for (let node = el; node && node !== stage; node = node.parentElement) {
+      const index = Array.prototype.indexOf.call(node.parentElement.children, node) + 1;
+      parts.unshift(`${node.localName}:nth-child(${index})`);
+    }
+    return "#stage > " + parts.join(" > ");
+  }
+
   function measureNodeStage(el, stageRect, sx, sy) {
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
@@ -1735,6 +1776,7 @@
       items.push({
         clipId: cid || null,
         label: describeNodeLabel(el),
+        selector: describeNodeSelector(el),
         text: directText.slice(0, 48),
         stageFontPx,
         fontPxAt360,
@@ -1956,11 +1998,56 @@
     }
   }
 
+  function applyIframeBlobs(blobs) {
+    if (!blobs || typeof blobs !== "object") return;
+    let added = false;
+    for (const [tokenUrl, blob] of Object.entries(blobs)) {
+      if (!tokenUrl || iframeBlobUrls.has(tokenUrl)) continue;
+      if (typeof Blob !== "undefined" && blob instanceof Blob) {
+        try {
+          iframeBlobUrls.set(tokenUrl, URL.createObjectURL(blob));
+          added = true;
+        } catch {}
+      }
+    }
+    if (!added) return;
+    stage.querySelectorAll("[src]").forEach((el) => {
+      const raw = el.getAttribute("src") || "";
+      const mapped = iframeBlobUrls.get(raw);
+      if (mapped) {
+        if (el.tagName === "VIDEO") {
+          listenMediaOnce(el, "loadeddata");
+        } else if (el.tagName === "IMG") {
+          listenMediaOnce(el, "load");
+        }
+        el.setAttribute("src", mapped);
+        if (el.tagName === "VIDEO" && typeof el.load === "function") {
+          el.load();
+        }
+      }
+    });
+    const userStyleEl = document.getElementById("od-user-css");
+    if (userStyleEl && userStyleEl.textContent && userStyleEl.textContent.includes("#od-blob=")) {
+      let cssText = userStyleEl.textContent;
+      for (const [tokenUrl, objUrl] of iframeBlobUrls.entries()) {
+        if (cssText.includes(tokenUrl)) {
+          cssText = cssText.split(tokenUrl).join(objUrl);
+        }
+      }
+      userStyleEl.textContent = cssText;
+    }
+    bindMediaElements();
+    seek(curTime, curPlaying);
+    if (BOOT.interactive) postLayout();
+  }
+
   window.addEventListener("message", (ev) => {
     if (ev.source !== window.parent) return;
     const msg = ev.data;
     if (!msg || typeof msg !== "object") return;
-    if (msg.type === "od:seek") {
+    if (msg.type === "od:blobs") {
+      applyIframeBlobs(msg.blobs);
+    } else if (msg.type === "od:seek") {
       if (typeof msg.duration === "number" && msg.duration > 0) curDuration = msg.duration;
       seek(Number(msg.t || 0), Boolean(msg.playing));
       if (!msg.playing || msg.measure) postLayout();

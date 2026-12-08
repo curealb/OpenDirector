@@ -20,7 +20,7 @@ pip install build
 python -m build
 ```
 
-sdist 包含重建所需的前端源码与 npm 锁文件，不携带当前机器二进制；从 sdist 构建时同样需要 Node.js 和网络。安装已构建 wheel 无需 Node.js，也不触发 npm。当前没有自动上传 PyPI 的发布动作。
+sdist 包含重建所需的前端源码与 npm 锁文件，不携带当前机器二进制；从 sdist 构建时同样需要 Node.js 和网络。安装已构建 wheel 无需 Node.js，也不触发 npm。[正式发布流程](release.md#publish-the-python-wheels)会将同一批 wheel 先发到 TestPyPI 试装，通过后再上传 PyPI。
 
 ## 运行资源与数据
 

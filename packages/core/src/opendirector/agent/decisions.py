@@ -486,8 +486,11 @@ class DecisionStore:
             plan_obj = self._apply_plan_update_locked(
                 task, payload.summary, steps, str(turn_id), force_revision=force_revision,
             )
-            if stage != 'waiting_input' and plan_obj.get('updatedAtTurnId') == str(turn_id) and (
-                stage != 'executing' or task['planRevision'] != previous_revision
+            if (
+                (task.get('mode') == 'ask' or bool(task.get('planOnly')))
+                and stage != 'waiting_input'
+                and plan_obj.get('updatedAtTurnId') == str(turn_id)
+                and (stage != 'executing' or task['planRevision'] != previous_revision)
             ):
                 task['stage'] = 'waiting_confirmation'
             self._write_raw(directory, data)
@@ -863,12 +866,24 @@ class DecisionStore:
     ) -> None:
         command_id = str(command_dict['commandId'])
         try:
-            with self._open_existing_store(project_id) as (_, directory, data):
+            with self._open_existing_store(project_id) as (db, directory, data):
                 if data is None:
                     return
                 task = self._find_task(data, turn_id)
-                if task is None or task['stage'] == 'running':
+                if task is None:
                     return
+                if task['stage'] == 'running':
+                    step = next((step for step in (task.get('plan') or {}).get('steps', [])
+                                 if step.get('kind', 'write') == 'write'
+                                 and call_id == f'cli:{step_operation_id(task, step)}'), None)
+                    # Auto plans describe progress; unrelated writes remain unrestricted.
+                    if step is None:
+                        return
+                    jobs = {}
+                    if receipt.get('jobIds'):
+                        _, _, records = self.projects._load(db, project_id)
+                        jobs = {str(job.id): job for job in records[0].snapshot.jobs}
+                    step['status'] = receipt_outcome(receipt, jobs)
                 task['pendingWrites'] = [p for p in task.get('pendingWrites', []) if p.get('commandId') != command_id]
                 self._store_committed_receipt(
                     task,
@@ -950,7 +965,7 @@ class DecisionStore:
                         err._invalid_tool_input = True
                         raise err
                     expected_call = f"cli:{step_operation_id(task, target)}"
-                    if call_id != expected_call:
+                    if call_id != expected_call and task['stage'] != 'running':
                         raise ProjectError('步骤标识与操作 ID 不一致。', 409)
                     effective_call = expected_call
                 else:

@@ -9,7 +9,7 @@ export const name = 'opendirector'
 export const inject = ['tools']
 
 export const Config = Schema.object({
-  baseUrl: Schema.string().default('http://127.0.0.1:8000'),
+  baseUrl: Schema.string().default(''),
   canvasBaseUrl: Schema.string().default(''),
   locale: Schema.union(['en-US', 'zh-CN']).default('en-US'),
   requestTimeoutMs: Schema.number().default(30000),

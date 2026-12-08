@@ -495,3 +495,194 @@ test("motion runtime stores base media src in WeakMap without writing data-base-
   assert.equal(imgEl.src, "https://example.com/base.png");
   assert.equal(imgEl.getAttribute("data-base-media-src"), null);
 });
+
+test("motion runtime mints iframe-local object URLs on od:blobs from parent and revokes them on pagehide", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const runtimeSrc = fs.readFileSync(
+    path.resolve("packages/core/src/opendirector/application/motion_runtime/motion-runtime-core.js"),
+    "utf8",
+  );
+
+  const makeEl = (tag: string, attrs: Record<string, string>, children: any[] = []) => {
+    const attrMap = new Map<string, string>(Object.entries(attrs));
+    const el: any = {
+      tagName: tag.toUpperCase(),
+      style: { setProperty() {}, removeProperty() {} },
+      classList: { contains: () => false, add() {}, remove() {} },
+      children,
+      childElementCount: children.length,
+      readyState: 0,
+      paused: true,
+      loadCalls: 0,
+      get src() {
+        return attrMap.get("src") ?? "";
+      },
+      set src(v: string) {
+        attrMap.set("src", String(v));
+      },
+      load() {
+        el.loadCalls += 1;
+      },
+      pause() {
+        el.paused = true;
+      },
+      getAttribute(k: string) {
+        return attrMap.get(k) ?? null;
+      },
+      hasAttribute(k: string) {
+        return attrMap.has(k);
+      },
+      setAttribute(k: string, v: string) {
+        attrMap.set(k, String(v));
+      },
+      removeAttribute(k: string) {
+        attrMap.delete(k);
+      },
+      closest() {
+        return null;
+      },
+      querySelector(sel: string) {
+        if (sel.includes("video")) return children.find((c) => c.tagName === "VIDEO") ?? null;
+        if (sel.includes("img")) return children.find((c) => c.tagName === "IMG") ?? null;
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 };
+      },
+    };
+    return el;
+  };
+
+  const tokenVid = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7#od-blob=1";
+  const tokenCss = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7#od-blob=2";
+  const vidEl = makeEl("video", { "data-media-index": "0" });
+  const directImgEl = makeEl("img", { src: tokenCss });
+  const clipEl = makeEl(
+    "div",
+    { "data-clip-id": "v1", "data-track": "video", "data-start": "0", "data-end": "4" },
+    [vidEl],
+  );
+  const userCssEl: any = {
+    textContent: `.hero { background-image: url("${tokenCss}"); }`,
+  };
+  const stageEl: any = {
+    style: { setProperty() {} },
+    querySelectorAll(sel: string) {
+      if (sel === "[data-clip-id]") return [clipEl];
+      if (sel.includes("video[data-media-slot]")) return [vidEl];
+      if (sel === "[src]") return [directImgEl];
+      return [];
+    },
+    querySelector() {
+      return null;
+    },
+  };
+
+  const listeners = new Map<string, Array<(ev: any) => void>>();
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  const parentWin = {};
+
+  const sandbox: any = {
+    console,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    WeakMap,
+    Promise,
+    Blob,
+    URL: {
+      createObjectURL: () => {
+        const u = `blob:null/mock-${createdUrls.length + 1}`;
+        createdUrls.push(u);
+        return u;
+      },
+      revokeObjectURL: (u: string) => {
+        revokedUrls.push(u);
+      },
+    },
+    parseFloat,
+    parseInt,
+    isFinite,
+    isNaN,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    addEventListener: (name: string, fn: (ev: any) => void) => {
+      const list = listeners.get(name) ?? [];
+      list.push(fn);
+      listeners.set(name, list);
+    },
+    getComputedStyle: () => ({ opacity: "1", transform: "none" }),
+    parent: parentWin,
+    document: {
+      documentElement: { style: { setProperty() {} } },
+      body: { style: {} },
+      getElementById: (id: string) => {
+        if (id === "stage") return stageEl;
+        if (id === "od-user-css") return userCssEl;
+        return null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.__OD_BOOT__ = {
+    baseWidth: 640,
+    baseHeight: 360,
+    duration: 4,
+    fps: 30,
+    initialTime: 0.5,
+    interactive: false,
+    exportMode: false,
+    theme: {},
+    overrides: {},
+    mediaBindings: [{ id: "vid-0", kind: "video", src: tokenVid }],
+    script: "",
+  };
+  vm.runInNewContext(runtimeSrc, sandbox);
+
+  assert.equal(vidEl.src, "");
+  assert.equal(directImgEl.src, tokenCss);
+
+  const msgHandlers = listeners.get("message") ?? [];
+  assert.equal(msgHandlers.length, 1);
+
+  const blob1 = new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" });
+  const blob2 = new Blob([new Uint8Array([4, 5, 6])], { type: "image/png" });
+
+  msgHandlers[0]({
+    source: {},
+    data: { type: "od:blobs", blobs: { [tokenVid]: blob1 } },
+  });
+  assert.equal(createdUrls.length, 0);
+  assert.equal(vidEl.src, "");
+
+  msgHandlers[0]({
+    source: parentWin,
+    data: { type: "od:blobs", blobs: { [tokenVid]: blob1, [tokenCss]: blob2 } },
+  });
+  assert.deepEqual(createdUrls, ["blob:null/mock-1", "blob:null/mock-2"]);
+  assert.equal(vidEl.src, "blob:null/mock-1");
+  assert.equal(vidEl.loadCalls, 1);
+  assert.equal(directImgEl.src, "blob:null/mock-2");
+  assert.equal(userCssEl.textContent, '.hero { background-image: url("blob:null/mock-2"); }');
+
+  msgHandlers[0]({
+    source: parentWin,
+    data: { type: "od:blobs", blobs: { [tokenVid]: blob1, [tokenCss]: blob2 } },
+  });
+  assert.equal(createdUrls.length, 2);
+
+  for (const fn of listeners.get("pagehide") ?? []) fn({});
+  assert.deepEqual(revokedUrls, ["blob:null/mock-1", "blob:null/mock-2"]);
+});

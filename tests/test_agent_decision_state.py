@@ -297,6 +297,50 @@ def test_switched_conversation_rejects_mutations_and_filters_public_state(projec
     assert fresh['plan'] is None
 
 
+@pytest.mark.parametrize('lazy', [False, True], ids=['begun-task', 'lazy-task'])
+@pytest.mark.parametrize(('mode', 'runtime', 'plan_only', 'save_plan_only', 'expected_stage'), [
+    ('auto', 'default', False, None, 'running'),
+    ('auto', 'antigravity', False, None, 'running'),
+    ('auto', 'jiuwenswarm', False, None, 'running'),
+    ('ask', 'default', False, None, 'waiting_confirmation'),
+    ('auto', 'default', True, None, 'waiting_confirmation'),
+    ('auto', 'default', False, True, 'waiting_confirmation'),
+    ('auto', 'antigravity', False, True, 'waiting_confirmation'),
+])
+def test_save_plan_requires_confirmation_only_for_explicit_planning(
+    project, lazy, mode, runtime, plan_only, save_plan_only, expected_stage,
+):
+    projects, pid, _ = project
+    store, tid = DecisionStore(projects), uuid4()
+    if lazy:
+        with store._open_store(pid) as (_, directory, _, _):
+            (directory / 'agent-runs').mkdir(exist_ok=True)
+            durable_json(directory / 'agent-runs' / 'conversation.json', {
+                'conversationId': str(uuid5(pid, 'assistant')), 'runtime': runtime,
+                'messages': [{'role': 'user', 'id': str(tid), 'mode': mode, 'planOnly': plan_only}],
+            })
+        assert store.get_task(pid, tid) is None
+    else:
+        store.begin_task(
+            pid, uuid5(pid, 'assistant'), tid, mode=mode, runtime=runtime,
+            referenced_asset_ids=[], plan_only=plan_only,
+        )
+
+    for revision, summary in enumerate(('Initial plan', 'Revised plan'), start=1):
+        saved = store.save_plan(pid, tid, UpdatePlanInput(
+            summary=summary, steps=['Write storyboard'], planOnly=save_plan_only,
+        ))
+        persisted = DecisionStore(projects).get_task(pid, tid)
+        assert persisted == saved['task']
+        assert persisted['mode'] == mode and persisted['runtime'] == runtime
+        assert persisted['stage'] == expected_stage
+        assert persisted['taskId'] == str(tid)
+        assert persisted['planRevision'] == persisted['plan']['revision'] == revision
+        assert persisted['plan']['summary'] == summary
+        assert persisted['plan']['steps'][0]['content'] == 'Write storyboard'
+        assert persisted['confirmedPlanRevision'] is None
+
+
 def test_plan_saving_revisions_adjustment_and_stale_adjustment(project, task):
     _, pid, session = project
     store, tid = task
