@@ -9,6 +9,7 @@ import {
 } from "../backend/chat";
 import { assistantModelSelection } from "./agentPreferences";
 import { assistantFailureText } from "./assistantFailure";
+import { shouldShowPlanConfirmation } from "./assistantActivity.ts";
 import { creationClient } from "../backend/creationClient.ts";
 import { fingerprint } from "../backend/generation.ts";
 import type { BackendModels } from "../backend/models";
@@ -677,13 +678,10 @@ export function AssistantPanel({
                   : undefined) ??
                 null)
               : null;
-          const showPlanConfirmation = Boolean(
-            messageTask?.plan &&
-              messageTurnId &&
-              messageTask.plan.updatedAtTurnId === messageTurnId &&
-              (!messageDecision ||
-                messageDecision.status === "completed" ||
-                messageDecision.status === "invalidated"),
+          const showPlanConfirmation = shouldShowPlanConfirmation(
+            messageTask,
+            messageTurnId,
+            messageDecision?.status,
           );
           return (
           <article

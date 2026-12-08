@@ -2,6 +2,23 @@ import type { ChatMessage, ChatTool } from "../backend/chat.ts";
 import type { Translate } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/types.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
+import type { DecisionRecord, DecisionTask } from "./decisionTypes.ts";
+
+export function shouldShowPlanConfirmation(
+  task: DecisionTask | null | undefined,
+  turnId: string | undefined,
+  decisionStatus?: DecisionRecord["status"],
+): boolean {
+  return Boolean(
+    task?.plan &&
+      (task.mode === "ask" || Boolean(task.planOnly)) &&
+      turnId &&
+      task.plan.updatedAtTurnId === turnId &&
+      (!decisionStatus ||
+        decisionStatus === "completed" ||
+        decisionStatus === "invalidated"),
+  );
+}
 
 const TOOL_NAMES: Readonly<Partial<Record<string, MessageKey>>> = {
   voice_list: "voiceLibrary.tool.list",

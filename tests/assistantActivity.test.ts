@@ -1,7 +1,50 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatMessage, ChatTool } from "../src/backend/chat.ts";
-import { activityProgress, replyParts, replySections, toolCounts, toolDisplayStatus } from "../src/canvas/assistantActivity.ts";
+import { activityProgress, replyParts, replySections, shouldShowPlanConfirmation, toolCounts, toolDisplayStatus } from "../src/canvas/assistantActivity.ts";
+import type { DecisionRecord, DecisionTask } from "../src/canvas/decisionTypes.ts";
+
+const plannedTask: DecisionTask = {
+  taskId: "task-1",
+  conversationId: "conversation-1",
+  mode: "ask",
+  runtime: "default",
+  stage: "waiting_confirmation",
+  planRevision: 1,
+  plan: {
+    revision: 1,
+    summary: "Create a video",
+    steps: [{ id: "step-1", content: "Generate footage", status: "pending" }],
+    updatedAtTurnId: "turn-1",
+  },
+  segmentTurnIds: ["turn-1"],
+};
+
+test("plan confirmation is shown for Ask and plan-only tasks, never plain Auto progress plans", () => {
+  assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1"), true);
+  assert.equal(shouldShowPlanConfirmation({ ...plannedTask, mode: "auto", planOnly: true }, "turn-1"), true);
+  assert.equal(shouldShowPlanConfirmation({ ...plannedTask, mode: "auto" }, "turn-1"), false);
+  assert.equal(shouldShowPlanConfirmation({ ...plannedTask, mode: "auto", planOnly: false }, "turn-1"), false);
+});
+
+test("plan confirmation belongs only to the segment that last updated the plan", () => {
+  assert.equal(shouldShowPlanConfirmation(plannedTask, "earlier-turn"), false);
+  assert.equal(shouldShowPlanConfirmation(plannedTask, undefined), false);
+  assert.equal(shouldShowPlanConfirmation({ ...plannedTask, plan: null }, "turn-1"), false);
+  assert.equal(shouldShowPlanConfirmation(null, "turn-1"), false);
+});
+
+test("plan confirmation waits until the message decision is completed or invalidated", () => {
+  for (const status of ["completed", "invalidated"] as const) {
+    assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1", status), true, status);
+  }
+  const pendingStatuses: DecisionRecord["status"][] = [
+    "waiting_input", "answer_saved", "resuming", "resume_failed", "status_unknown",
+  ];
+  for (const status of pendingStatuses) {
+    assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1", status), false, status);
+  }
+});
 
 const tool = (id: string, offset: number, status: ChatTool["status"] = "complete"): ChatTool => ({
   id, textOffset: offset, name: "web_fetch", status,
