@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { DEFAULT_BASE_URL, discoverDesktopUrl } from './config.js'
 import {
   buildCreateGeneration,
   buildJobCancelCommand,
@@ -78,14 +79,37 @@ function withMediaBodyTimeout(response, controller, timeoutMs) {
 }
 
 export class OpenDirectorClient {
-  constructor(config, { fetchImpl = globalThis.fetch, heartbeatIntervalMs = 15000 } = {}) {
+  #configuredBaseUrl
+  #configuredCanvasBaseUrl
+  #autoDiscoverBaseUrl
+  #explicitCanvasBaseUrl
+  #discoverUrl
+
+  constructor(config, { fetchImpl = globalThis.fetch, heartbeatIntervalMs = 15000, discoverUrl = discoverDesktopUrl } = {}) {
     if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required')
-    this.baseUrl = config.baseUrl
-    this.canvasBaseUrl = config.canvasBaseUrl
+    this.#configuredBaseUrl = config.baseUrl ?? DEFAULT_BASE_URL
+    this.#configuredCanvasBaseUrl = config.canvasBaseUrl ?? this.#configuredBaseUrl
+    this.#autoDiscoverBaseUrl = Boolean(config.autoDiscoverBaseUrl)
+    this.#explicitCanvasBaseUrl = config.explicitCanvasBaseUrl ?? (
+      typeof config.canvasBaseUrl === 'string' &&
+      config.canvasBaseUrl !== '' &&
+      config.canvasBaseUrl !== this.#configuredBaseUrl
+    )
+    this.#discoverUrl = discoverUrl
     this.locale = config.locale
     this.requestTimeoutMs = config.requestTimeoutMs
     this.fetchImpl = fetchImpl
     this.heartbeatIntervalMs = heartbeatIntervalMs
+  }
+
+  get baseUrl() {
+    if (!this.#autoDiscoverBaseUrl) return this.#configuredBaseUrl
+    return this.#discoverUrl() ?? DEFAULT_BASE_URL
+  }
+
+  get canvasBaseUrl() {
+    if (this.#explicitCanvasBaseUrl) return this.#configuredCanvasBaseUrl
+    return this.baseUrl
   }
 
   canvasUrl(projectId) {

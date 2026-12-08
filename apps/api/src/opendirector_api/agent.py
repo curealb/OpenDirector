@@ -31,7 +31,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import MAX_REFERENCES, PROMPT_MAX_LENGTH
 from opendirector.infrastructure.creation_projects import durable_json
 from opendirector.infrastructure.local_projects import child, read_json
-from opendirector.integrations.chat_completions import CHAT_MAX_TOKENS
+from opendirector.integrations.chat_completions import gateway_output_limit
 from opendirector_api.localization import localized_error_for_language
 
 logger = logging.getLogger(__name__)
@@ -40,10 +40,10 @@ logger = logging.getLogger(__name__)
 Runtime = RuntimeId
 TRACE_CHUNK_BYTES = 512 * 1024
 
-def _assistant_request(config):
+def _assistant_request(config, thinking: str = 'auto'):
     """Admission uses the same output ceiling as the configured model gateway."""
     return replace(requests_for(config, inputs={'text'})[0],
-                   parameters=(('max_tokens', CHAT_MAX_TOKENS),))
+                   parameters=(gateway_output_limit(config, thinking),))
 
 
 class Draft(BaseModel):
@@ -775,7 +775,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
             return None
         def check() -> None:
             current = configs.resolve(str(plan.get('config_id')), 'agent')
-            generation.availability.require(current, _assistant_request(current), prepared)
+            generation.availability.require(current, _assistant_request(current, plan.get('thinking') or 'auto'), prepared)
         return check
 
     async def prepare(project_id: UUID, value: Turn, session: str, accept_language: str | None) -> dict:
@@ -798,7 +798,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         if config is not None:
             prepared = await asyncio.to_thread(generation.availability.prepare, config)
             current = await asyncio.to_thread(configs.resolve, str(value.modelId), 'agent')
-            generation.availability.require(current, _assistant_request(current), prepared)
+            generation.availability.require(current, _assistant_request(current, value.thinking), prepared)
             config = current
         available = await skills(projects.local.repository, directory) if spec.supportsSkills else []
         if set(value.skills) - {item['name'] for item in available}:
@@ -870,16 +870,34 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         timing: dict = {}
         turn_started = time.monotonic()
         renewal: asyncio.Task | None = None
+        stop_renewal = threading.Event()
+        in_flight_renewal: asyncio.Task[bool] | None = None
 
         async def renew_session() -> None:
             """Keep the project writable while a turn outlives the lease it started under."""
-            while True:
+            nonlocal in_flight_renewal
+            while not stop_renewal.is_set():
                 await asyncio.sleep(projects.local.LEASE_SECONDS / 3)
+                if stop_renewal.is_set():
+                    return
                 try:
-                    if not await asyncio.to_thread(projects.local.renew_agent_session, run_session):
+                    in_flight_renewal = asyncio.create_task(
+                        asyncio.to_thread(
+                            projects.renew_agent_turn_lease,
+                            project_id,
+                            run_session,
+                            plan['directory'],
+                            still_active=lambda: not stop_renewal.is_set(),
+                        )
+                    )
+                    if not await asyncio.shield(in_flight_renewal):
                         return
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     logger.exception(f'agent.session.renew.failed project_id={project_id}')
+                finally:
+                    in_flight_renewal = None
 
         try:
             saved = plan['start']
@@ -987,10 +1005,15 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                 logger.exception(f'agent.turn.unfinished project_id={project_id} turn_id={turn_id}')
                 saved = None
             finally:
+                stop_renewal.set()
+                pending_renewal = in_flight_renewal
                 if renewal is not None:
                     renewal.cancel()
                     with suppress(asyncio.CancelledError):
                         await renewal
+                if pending_renewal is not None:
+                    with suppress(Exception, asyncio.CancelledError):
+                        await pending_renewal
                 try:
                     await asyncio.to_thread(agent_timing.write, plan['directory'], turn_id, timing,
                                             round(time.monotonic() - turn_started, 3))
@@ -1016,6 +1039,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         project_id = chain.project_id
         turn_id, saved, error, status = chain.turn, None, None, 'complete'
         run_session = plan['run_session']
+        stop_dispatch_renewal = threading.Event()
+        in_flight_dispatch_renewal: asyncio.Task[bool] | None = None
         try:
             while True:
                 saved, error, status = await produce_one(chain, plan)
@@ -1024,8 +1049,21 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
                     break
                 next_session = str(uuid4())
                 async with admission.setdefault(project_id, asyncio.Lock()):
-                    # The queue was admitted by the browser. Authorize its
-                    # successor under the still-live project lease of this turn.
+                    if not chain.stopped and not stop_dispatch_renewal.is_set():
+                        in_flight_dispatch_renewal = asyncio.create_task(
+                            asyncio.to_thread(
+                                projects.renew_agent_turn_lease,
+                                project_id,
+                                run_session,
+                                plan['directory'],
+                                still_active=lambda: not chain.stopped and not stop_dispatch_renewal.is_set(),
+                            )
+                        )
+                        try:
+                            await asyncio.shield(in_flight_dispatch_renewal)
+                        finally:
+                            if in_flight_dispatch_renewal.done():
+                                in_flight_dispatch_renewal = None
                     dispatched = None if chain.stopped else await asyncio.to_thread(
                         conversations.dispatch, project_id, run_session, next_session)
                     if dispatched is None:
@@ -1047,6 +1085,11 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
             status, error = 'stopped', None
             raise
         finally:
+            stop_dispatch_renewal.set()
+            pending_dispatch_renewal = in_flight_dispatch_renewal
+            if pending_dispatch_renewal is not None:
+                with suppress(Exception, asyncio.CancelledError):
+                    await pending_dispatch_renewal
             if run_session is not None:
                 await release_session(run_session)
             chain.events.put({'type': 'end', 'turnId': str(turn_id), 'nextTurnId': None,

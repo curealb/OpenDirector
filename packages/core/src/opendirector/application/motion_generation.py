@@ -6,47 +6,34 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from opendirector.domain.projects import ProjectError
-from opendirector.integrations.chat_completions import CHAT_MAX_TOKENS, ChatCompletions, token_limit_field
-
-MOTION_EXTENDED_HOSTS = frozenset({
-    "api.deepseek.com",
-    "api.openai.com",
-    "api.anthropic.com",
-    "open.bigmodel.cn",
-    "dashscope.aliyuncs.com",
-    "api.moonshot.cn",
-    "api.kimi.com",
-    "ark.cn-beijing.volces.com",
-    "api.atlascloud.ai",
-})
+from opendirector.integrations.chat_completions import ChatCompletions, structured_output_max_tokens as _motion_max_tokens
 
 MAX_INLINE_IMAGE_DATA_URL_LEN = 3_000_000
 _RASTER_IMAGE_DATA_URL_RE = re.compile(
     r"^data:image/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$",
     re.I,
 )
-_RGB_COLOR_RE = re.compile(
-    r"^rgba?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*([+-]?\d*(?:\.\d+)?))?\s*\)$",
-    re.I,
-)
+_RGB_NUM_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
 
 
-def _motion_max_tokens(config: dict, thinking: str | None = None) -> int:
-    hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
-    model_id = str(config.get("modelId") or "").lower()
-    thinking_off = (thinking or "auto").strip().lower() in {"off", "none", "disabled"}
-    if token_limit_field(config) == "max_completion_tokens":
-        return 65536 if thinking == "high" else 32768
-    if hostname == "api.deepseek.com" or "deepseek" in model_id:
-        high_cap_model = any(tag in model_id for tag in ("flash", "reasoner", "v4"))
-        if thinking_off:
-            return 32768 if high_cap_model else 16384
-        if high_cap_model and (thinking or "").strip().lower() == "high":
-            return 131072
-        return 65536 if high_cap_model else 32768
-    if hostname in MOTION_EXTENDED_HOSTS:
-        return 16384
-    return CHAT_MAX_TOKENS
+def _parse_rgb_color(text: str) -> tuple[str, str, str, str | None] | None:
+    lower = text.lower()
+    if lower.startswith("rgba(") and text.endswith(")"):
+        inner = text[5:-1]
+    elif lower.startswith("rgb(") and text.endswith(")"):
+        inner = text[4:-1]
+    else:
+        return None
+    parts = [part.strip() for part in inner.split(",")]
+    if len(parts) not in (3, 4):
+        return None
+    if not all(_RGB_NUM_RE.fullmatch(part) for part in parts[:3]):
+        return None
+    if len(parts) == 4:
+        if parts[3] and not _RGB_NUM_RE.fullmatch(parts[3]):
+            return None
+        return parts[0], parts[1], parts[2], parts[3]
+    return parts[0], parts[1], parts[2], None
 
 
 def _motion_thinking(config: dict, requested: str | None = None) -> str:
@@ -97,12 +84,12 @@ def _normalize_hex_color(value: Any, fallback: str) -> str:
             if int(s[4], 16) == 0:
                 return fallback
             return ("#" + s[1] * 2 + s[2] * 2 + s[3] * 2).upper()
-        rgb = _RGB_COLOR_RE.match(s)
+        rgb = _parse_rgb_color(s)
         if rgb:
-            r = _finite_float(rgb.group(1))
-            g = _finite_float(rgb.group(2))
-            b = _finite_float(rgb.group(3))
-            alpha_raw = rgb.group(4)
+            r = _finite_float(rgb[0])
+            g = _finite_float(rgb[1])
+            b = _finite_float(rgb[2])
+            alpha_raw = rgb[3]
             if r is not None and g is not None and b is not None:
                 if alpha_raw is not None:
                     a = _finite_float(alpha_raw)

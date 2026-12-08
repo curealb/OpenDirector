@@ -814,4 +814,22 @@ test("motion canvas boundary, archive/clipboard URL rewriting, uncommitted edits
     localizeToolSummary("no changes", (k, p) => translate("zh-CN", k, p)),
     "无变更",
   );
+  assert.equal(
+    localizeToolSummary("5789 chars · github", (k, p) => translate("zh-CN", k, p)),
+    "5789 字符 · github",
+  );
+  assert.equal(
+    localizeToolSummary("5789 chars · github", (k, p) => translate("en-US", k, p)),
+    "5789 chars · github",
+  );
+  assert.equal(
+    localizeToolSummary("fetch failed", (k, p) => translate("zh-CN", k, p)),
+    "读取网页失败",
+  );
+  assert.equal(
+    localizeToolSummary("fetch failed", (k, p) => translate("en-US", k, p)),
+    "fetch failed",
+  );
+  assert.equal(translate("zh-CN", "motion.chat.tool.web_fetch"), "读取网页内容");
+  assert.equal(translate("en-US", "motion.chat.tool.web_fetch"), "Fetch web page");
 });

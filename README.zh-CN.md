@@ -3,8 +3,12 @@
     <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="src/assets/opendirector-header-dark.png" />
     <source media="(prefers-reduced-motion: reduce)" srcset="src/assets/opendirector-header-light.png" />
     <source media="(prefers-color-scheme: dark)" srcset="src/assets/opendirector-header-dark.gif" />
-    <img src="src/assets/opendirector-header-light.gif" alt="OpenDirector 动画 Logo" width="660" />
+    <img src="src/assets/opendirector-header-light.gif" alt="OpenDirector 动画 Logo" width="330" />
   </picture>
+</p>
+
+<p align="center">
+  <img src="docs/guides/assets/opendirector-creative-agent-poster.jpg" alt="OpenDirector 创作智能体海报，展示 AI 助手、相连的画布节点和时间线" width="900" />
 </p>
 
 <p align="center">
@@ -30,7 +34,7 @@ OpenDirector 是一个在本地运行、通过浏览器使用的 AI 视频创作
   <a href="https://space.bilibili.com/3747582748658251">
     <img src="https://img.shields.io/badge/Bilibili-OpenDirector-00A1D6?logo=bilibili&amp;logoColor=white" alt="OpenDirector 官方 B 站账号" />
   </a>
-</p> 
+</p>
 
 ## 最新动态
 

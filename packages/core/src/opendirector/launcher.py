@@ -68,6 +68,13 @@ def video_gateway_listen(config: Path, taken: set[int]) -> tuple[str, int]:
     return host, port
 
 
+def print_status(message: str, fallback: str) -> None:
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        print(fallback, flush=True)
+
+
 def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level: str = "info",
           video_gateway: Path | None = None) -> int:
     if not 1 <= port <= 65535 or not 1 <= web_port <= 65535:
@@ -124,7 +131,9 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
             else:
                 raise RuntimeError("Timed out waiting for the video gateway. / 等待视频转发层启动超时。")
             address = f"[{gateway_host}]" if ":" in gateway_host else gateway_host
-            print(f"Video gateway / 视频转发层: http://{address}:{gateway_port}/v1  ({gateway_config})", flush=True)
+            gateway_url = f"http://{address}:{gateway_port}/v1"
+            print_status(f"Video gateway / 视频转发层: {gateway_url}  ({gateway_config})",
+                         f"Video gateway: {gateway_url}")
         if mode == "dev":
             node = shutil.which("node")
             vite = ROOT / "node_modules/vite/bin/vite.js"
@@ -134,7 +143,8 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
             # an npm child serving an obsolete API address in the background.
             command = [node, str(vite), "--host", "127.0.0.1", "--port", str(web_port)]
             processes.append(subprocess.Popen(command, cwd=ROOT, env=environment))
-        print(f"OpenDirector: http://127.0.0.1:{web_port if mode == 'dev' else port}  (Ctrl+C 退出)", flush=True)
+        url = f"http://127.0.0.1:{web_port if mode == 'dev' else port}"
+        print_status(f"OpenDirector: {url}  (Ctrl+C 退出)", f"OpenDirector: {url}  (Ctrl+C to stop)")
         while all(process.poll() is None for process in processes):
             time.sleep(0.3)
         return next((process.returncode for process in processes if process.returncode), 0)

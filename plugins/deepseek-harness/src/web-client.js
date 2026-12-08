@@ -1,6 +1,6 @@
 /* DSH loads client exports through its browser module loader. React comes from the host. */
 window.__ModuleLoader__.load({
-  id: '@opendirector/dsh-plugin',
+  id: 'dsh-opendirector',
   factory(require) {
     const { createElement: h, useState, useSyncExternalStore } = require('react')
     const namespace = 'opendirector'
@@ -188,10 +188,10 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, { en, zh }))
         ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
-          name: 'conversation.chat.turnTail', id: '@opendirector/dsh-plugin', locale: namespace,
+          name: 'conversation.chat.turnTail', id: 'dsh-opendirector', locale: namespace,
         }, MediaResultsTail))
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
-          name: 'conversation.input.left', id: '@opendirector/dsh-plugin:create', locale: namespace,
+          name: 'conversation.input.left', id: 'dsh-opendirector:create', locale: namespace,
         }, CreateMedia))
       },
     }

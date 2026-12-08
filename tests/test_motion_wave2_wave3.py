@@ -15,12 +15,14 @@ from pydantic import ValidationError
 
 from opendirector.application.motion_director_agent import (
     _build_director_system_prompt,
-    _execute_director_tool,
+    _parse_tool_args_lenient,
+    stream_motion_director_chat,
+)
+from opendirector.application.motion_web_edit import (
     _extract_clip_html,
     _lint_motion_composition,
-    _parse_tool_args_lenient,
     _parse_web_clips_summary,
-    stream_motion_director_chat,
+    execute_motion_edit as _execute_director_tool,
 )
 from opendirector.application.motion_generation import MotionGeneration
 from opendirector.application.motion_skills import discover_motion_skills, read_motion_skill
@@ -160,6 +162,7 @@ def test_wave3_prompt_budget_recipes_lint_and_lenient_json():
         "references/visual-craft-and-choreography.md",
         "references/visual-recipes.md",
         "references/web-motion-cookbook.md",
+        "references/cli-workflow.md",
     }
     recipe_doc = read_motion_skill("motion-director", "references/visual-recipes.md")
     assert recipe_doc["ok"] is True
@@ -182,7 +185,7 @@ def test_wave3_prompt_budget_recipes_lint_and_lenient_json():
         assert "IS configured" in prompt
         assert "ANTI-PPT" not in prompt
 
-    from opendirector.application.motion_director_agent import _validate_frame_script
+    from opendirector.application.motion_web_edit import _validate_frame_script
     assert _validate_frame_script("(ctx) => { const t = ctx.t; }") is not None
     assert _validate_frame_script("ctx => { ctx.clip('a'); }") is not None
     assert _validate_frame_script("function(ctx) { ctx.clip('a'); }") is not None

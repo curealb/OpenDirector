@@ -229,12 +229,16 @@ export function MotionWebStage({
   const bh = web.baseHeight || 1080;
   const stageScale = stageWidthPx / bw;
 
+  const { resolvedWeb, resolvedBindings, iframeBlobs } = useResolvedMotionApiAssets(web, mediaBindings);
+  const renderWeb = resolvedWeb ?? web;
+
   const latestRef = useRef({
     web,
     duration,
     fps,
     time,
     playing,
+    iframeBlobs,
     onComputedStylesChange,
     onScriptErrorChange,
   });
@@ -244,12 +248,10 @@ export function MotionWebStage({
     fps,
     time,
     playing,
+    iframeBlobs,
     onComputedStylesChange,
     onScriptErrorChange,
   };
-
-  const { resolvedWeb, resolvedBindings } = useResolvedMotionApiAssets(web, mediaBindings);
-  const renderWeb = resolvedWeb ?? web;
 
   const mediaSignature = useMemo(
     () => JSON.stringify(resolvedBindings.map((m) => [m.id, m.kind, m.src])),
@@ -303,6 +305,12 @@ export function MotionWebStage({
   };
 
   const themeSig = useMemo(() => JSON.stringify(web.theme), [web.theme]);
+  useEffect(() => {
+    if (Object.keys(iframeBlobs).length > 0) {
+      postToIframe({ type: "od:blobs", blobs: iframeBlobs });
+    }
+  }, [iframeBlobs]);
+
   useEffect(() => {
     postToIframe({ type: "od:theme", theme: web.theme });
   }, [themeSig]);
@@ -1340,6 +1348,9 @@ export function MotionWebStage({
           srcDoc={srcdoc}
           onLoad={() => {
             const cur = latestRef.current;
+            if (Object.keys(cur.iframeBlobs).length > 0) {
+              postToIframe({ type: "od:blobs", blobs: cur.iframeBlobs });
+            }
             postToIframe({ type: "od:theme", theme: cur.web.theme });
             postToIframe({ type: "od:overrides", overrides: cur.web.overrides ?? {} });
             postToIframe({

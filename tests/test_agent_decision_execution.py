@@ -271,8 +271,64 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize('runtime', ['codex', 'antigravity'])
+@pytest.mark.parametrize('use_step_id', [False, True], ids=['unmapped-write', 'step-write'])
+async def test_auto_plan_tracks_progress_without_confirmation(project, tmp_path, runtime, use_step_id):
+    projects, pid, session = project
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    turn = uuid4()
+    business.decisions.begin_task(pid, uuid5(pid, 'assistant'), turn,
+        mode='auto', runtime=runtime, referenced_asset_ids=[])
+    with projects.local.transaction() as db:
+        directory, _, _ = projects._load(db, pid)
+    gateway = ToolGateway(business, RunContext(runtime=runtime, project_id=pid, turn_id=turn,
+        session=session, directory=directory, config=None, messages=[], selected_skills=[],
+        mode='auto', task_id=turn, task_stage='running'))
+    try:
+        saved = await gateway.call('save-plan', 'update_plan', {'summary': 'Write and inspect', 'steps': [
+            {'content': 'Write storyboard', 'kind': 'write'},
+            {'content': 'Read project', 'kind': 'read'},
+            {'content': 'Inspect result', 'kind': 'inspection'},
+        ]})
+        assert saved.error is None and saved.value['status'] == 'running'
+        task = saved.value['task']
+        assert task['stage'] == 'running' and task['confirmedPlanRevision'] is None
+        assert await gateway._current_stage() == 'running'
+        steps = task['plan']['steps']
+        call_id = f'cli:{step_operation_id(task, steps[0])}' if use_step_id else f'cli:{uuid4()}'
+        written = await gateway.call(call_id, 'execute_command', {
+            'type': 'asset.writeText', 'payload': {'name': 'storyboard.md', 'text': 'A short scene'},
+        })
+        assert written.error is None and written.value['status'] == 'applied'
+        extra = await gateway.call(f'cli:{uuid4()}', 'execute_command', {
+            'type': 'asset.writeText', 'payload': {'name': 'notes.md', 'text': 'Additional notes'},
+        })
+        assert extra.error is None and extra.value['status'] == 'applied'
+        observed = await gateway.call(f'cli:{step_operation_id(task, steps[1])}', 'read_project', {})
+        assert observed.error is None
+        # Auto inspection can name the step without supplying an operation ID.
+        checked = await gateway.call(f'cli:{uuid4()}', 'complete_step', {
+            'stepId': steps[2]['id'], 'summary': 'Inspected the storyboard',
+        })
+        assert checked.error is None
+        persisted = business.decisions.get_task(pid, turn)
+        assert persisted['stage'] == 'running'
+        assert [step['status'] for step in persisted['plan']['steps']] == [
+            'completed' if use_step_id else 'pending', 'completed', 'completed',
+        ]
+        assert len(persisted['acceptedReceipts']) == (3 if use_step_id else 2)
+        assert {asset.name for asset in projects.snapshot(pid).assets} == {'storyboard.md', 'notes.md'}
+        finished = business.decisions.finalize_segment(pid, turn, reply_text='Done', segment_status='completed')
+        assert finished['stage'] == 'completed'
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(('name', 'action', 'allowed'), [
     ('motion_skills', None, True),
+    ('motion_skill_read', None, True),
+    ('motion_scene', None, True),
     ('motion_inspect', None, True),
     *[(name, action, action == 'get')
       for name in ('compression_task', 'structure_reference_task', 'blockout_task')
@@ -281,6 +337,7 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     ('video_structure_reference', None, False),
     ('video_blockout', None, False),
     ('motion_render', None, False),
+    ('motion_edit', None, False),
 ])
 async def test_planning_admits_motion_and_task_inspection_only(tmp_path, name, action, allowed):
     from types import SimpleNamespace
@@ -291,7 +348,8 @@ async def test_planning_admits_motion_and_task_inspection_only(tmp_path, name, a
     run = RunContext(runtime='codex', project_id=uuid4(), turn_id=uuid4(), session='test', directory=tmp_path,
         config=None, messages=[], selected_skills=[], mode='ask', task_stage='planning')
     arguments = ({'taskId': str(uuid4()), 'action': action} if action is not None
-                 else {'editorId': str(uuid4())} if name == 'motion_inspect' else {})
+                 else {'editorId': str(uuid4())} if name in {'motion_inspect', 'motion_scene'}
+                 else {'name': 'motion-director'} if name == 'motion_skill_read' else {})
     gateway = ToolGateway(business, run)
     try:
         result = await gateway.call('inspect-or-write', name, arguments)

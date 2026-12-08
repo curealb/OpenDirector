@@ -23,6 +23,7 @@ export interface MotionDirectorMessage {
 
 const KNOWN_DIRECTOR_TOOLS = new Set([
   "web_search",
+  "web_fetch",
   "generate_image",
   "prepare_reference_asset",
   "read_motion_skill",

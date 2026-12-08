@@ -237,7 +237,7 @@ def test_motion_chat_history_persists_and_omits_when_empty():
 
 
 def test_motion_web_clip_override_lane_persists_and_validates():
-    from opendirector.application.motion_director_agent import _sanitize_override
+    from opendirector.application.motion_web_edit import _sanitize_override
 
     data = MotionData(
         width=1920,
