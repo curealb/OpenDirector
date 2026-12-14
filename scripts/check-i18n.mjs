@@ -14,9 +14,9 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 
 const root = process.cwd();
-const catalogRoot = join(root, "src", "i18n", "messages");
+const catalogRoot = join(root, "apps", "web", "src", "i18n", "messages");
 const baselineFile = join(root, "scripts", "i18n-baseline.json");
-const sourceRoots = [join(root, "src")];
+const sourceRoots = [join(root, "apps", "web", "src")];
 // toolText.ts, toolTaskText.ts, toolReasonText.ts, providerPresets.ts,
 // modelDescriptions.ts, creationPreviewText.ts, assistantToolText.ts and
 // generationFailureText.ts are translation tables for data, not UI copy.

@@ -116,6 +116,17 @@ Hiding a source display or its group does not change active references, structur
 
 工程文件是权威数据。对象、文件、回执和变更记录通过明确的提交顺序与恢复机制协调；SQLite 可用于租约等运行协调。凭证不进入普通工程、公开回执或模型快照。
 
+#### 模型账号的对象存储
+
+部分生成服务不接收本机文件，只能从它自己能拉取的地址读取素材。这类媒体必须先放入用户自己的对象存储，再把带签名的临时地址交给服务。凭证属于模型账号，不属于任何工程：
+
+- 存放在模型配置的账号层，与 API Key 同层，由该账号下的模型共享；不进入工程文件、公开回执、任务快照或执行记录。
+- 读取时只返回 Bucket、Region 和“是否已配置”，Access Key 与 Secret Key 不回传；更新时留空的字段沿用已存值。
+- 四个字段必须同时可用或同时不存在；缺失时在提交任何请求之前拒绝，并返回可本地化的错误码。
+- 交给服务的地址带有限期，每个素材在一个任务内只发布一次。
+
+这样翻配、视频参考和按字幕配音共用一条“先发布再生成”的路径，而不是每个适配器各自处理上传。
+
 UI、Agent 和后台完成写入共享可恢复变更通道。通知提示对象发生变化，查询返回权威状态；处理断线、重复和乱序，不能通过整页重载掩盖同步问题。
 
 浏览器保存草稿、交互状态和可重建缓存。拖动中不逐指针写盘；按受影响对象更新，避免反复读取大媒体或全历史。冲突保留输入，视图保存失败与业务提交结果分别反馈。
@@ -150,4 +161,18 @@ UI、Agent 和后台完成写入共享可恢复变更通道。通知提示对象
 
 生成结果保留服务端返回的原始文件，不自动裁剪、丢帧、重编码或替换音轨。请求时长与帧数属于执行输入，输出媒体事实依据实际文件记录；模型对齐产生的差异如实保留。片段范围通过时间线显式编辑，转码和音轨调整产生独立派生素材，保留原始结果及来源关系。首次下载、失败恢复及各操作入口遵循同一规则。
 
+一次生成可以交付多个文件，例如配音后的视频、分离音轨和字幕。采用只有一个指针：`Job.asset` 与 `result.select` 只接受 `role="primary"` 的结果；其余文件属于同一任务的交付物，身份由 `(role, variant, track)` 确定，不使用供应商返回顺序编号。主结果与附加文件在同一个提交中登记，失败不会留下“主结果已在、兄弟文件丢失”的状态；中断后按恢复缓存重放同一提交，不重复登记。任务查询（`job.status` 与画布任务卡）同时返回交付文件清单，用户与 Agent 据此继续导入时间线或审片。
+
+One generation can deliver several files, such as a dubbed video, separated audio tracks, and subtitles. Adoption stays a single pointer: `Job.asset` and `result.select` only accept the `role="primary"` result, which a provider always returns first. The other files are deliverables of the same job, identified by `(role, variant, track)` rather than by vendor response order. The adopted output and its siblings are registered in one commit, so a failure never leaves "adopted output present, sibling lost", and recovery replays the same commit instead of duplicating it. Job queries (`job.status` and canvas job cards) return the delivered artifact list, so a user or the Agent can continue into the timeline or review. A sibling whose media kind matches the node still appears in that node's version list for review and timeline use, though only the primary result can be adopted; one that does not match, such as a subtitle on an audio node, is not offered as a version.
+
 浏览器与后台的执行职责必须明确。Agent 可以修改时间线，不代表后台已经能够导出视频；只有存在可调用渲染服务并验证真实输出，才可声称支持关闭浏览器后的自主导出。浏览器合成也可以作为明确需要客户端参与的能力保留。
+
+### 动效编辑文档与后台渲染 / Motion documents and background rendering
+
+`MotionDocument`（`kind: "motion"`）与 `MotionCanvasItem` 将声明式 Web 动效合成（HTML、CSS、确定性时间驱动脚本、剪辑级覆盖参数、关联的文本／图片／视频／音频素材及对话记录）作为统一工程的一等编辑文档持久保存。画布连线接入的媒体素材在浏览器预览时通过受鉴权的本地资产路径解析，导出与帧审看统一经由 `/api/creation/motion/*`（技能目录、AI 导演对话、帧审看 `/inspect-frames`、无头浏览器加 FFmpeg 渲染 `/render-jobs` 与零内存拷贝暂存 `/stage-upload`）以及只读本机字体枚举 `/api/creation/fonts/local` 提供。
+
+服务端无头浏览器渲染通过 CDP `Fetch` 拦截将网络访问限制在同源本机服务（或离线测试的受控静态目录），仅向同源本机请求附加桌面鉴权头，拒绝任意 `file://` 及非同源外网媒体绑定。正式发布导出视频沿用共享的 `asset.import` 与 `canvas.publishMedia` 原子提交，并计入桌面活动保护。CLI 与 Agent 可通过 `editor create`／`editor save` 与 `opendirector motion skills|inspect|render` 访问同一套业务能力。
+
+`MotionDocument` (`kind: "motion"`) and `MotionCanvasItem` persist declarative Web Motion compositions (HTML, CSS, deterministic time-driven scripts, per-clip overrides, connected text/image/video/audio inputs, and director chat history) as first-class project editor documents. Canvas preview hydrates connected project assets through authenticated local reads; frame inspection, AI direction, and headless Chrome + FFmpeg MP4 rendering run through `/api/creation/motion/*` and read-only local font discovery `/api/creation/fonts/local`.
+
+Server-side headless Chrome enforces origin isolation via CDP `Fetch`, scoping desktop authentication headers exclusively to same-origin loopback requests and rejecting arbitrary `file://` or cross-origin media bindings. Publishing rendered MP4s uses the shared `stage-upload`, `asset.import`, and `canvas.publishMedia` commit path and reports active renders to desktop activity guards. CLI and Agent callers share these capabilities through `editor` commands and `opendirector motion skills|inspect|render`.

@@ -1,12 +1,22 @@
 """Stable file identities and frozen content references, without browser URLs."""
-from typing import Literal
+from typing import ClassVar, Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
 from .base import Contract, Fingerprint, MediaKind, NonNegative, Positive, PositiveInt, ProjectEntity, Revision
 from .models import ModelSnapshot
+
+
+ASSET_REVISION_HEADER = 'X-OpenDirector-Asset-Revision'
+ASSET_DOWNLOAD_ENGLISH = {
+    'asset_revision_unavailable': 'The requested asset revision is unavailable. Check the saved asset ID and revision.',
+    'asset_download_destination_exists': 'The output file already exists. Choose a new path.',
+    'asset_download_integrity': 'The download differs from the recorded fingerprint or size. Check the source and retry with a new filename.',
+    'asset_download_version_unconfirmed': 'The server did not confirm the requested asset revision. Update the OpenDirector server and try again.',
+    'asset_download_workdir_required': 'Asset download requires the current turn’s execution directory.',
+}
 
 
 class AssetRef(Contract):
@@ -16,7 +26,21 @@ class AssetRef(Contract):
     kind: MediaKind = Field(description='Business object or media type.')
 
 
+class AssetDownloadFile(Contract):
+    assetId: UUID = Field(description='Registered asset ID in the active project.')
+    revision: Revision = Field(description='Exact saved asset revision to read.')
+    path: str = Field(min_length=1, max_length=4096, description='New output file under the active execution directory.')
+
+
+class AssetDownloadReceipt(AssetDownloadFile):
+    fingerprint: Fingerprint = Field(description='Verified SHA-256 of the downloaded original.')
+    mimeType: str = Field(min_length=1, max_length=255, description='MIME type of the original asset.')
+    size: int = Field(ge=0, strict=True, description='Verified size in bytes.')
+
+
 class MediaMetadata(Contract):
+    _codec_fields: ClassVar[frozenset[str]] = frozenset({'videoCodec', 'audioCodecs'})
+
     mimeType: str = Field(min_length=1, max_length=255, description='Verified media MIME type.')
     size: int = Field(ge=0, strict=True, description='Content size in bytes.')
     width: PositiveInt | None = Field(default=None, description='Width in pixels.')
@@ -28,6 +52,22 @@ class MediaMetadata(Contract):
     channels: PositiveInt | None = Field(default=None, description='Audio channel count.')
     videoCodec: str | None = Field(default=None, min_length=1, max_length=64, description='Primary video stream codec name.')
     audioCodecs: tuple[str, ...] | None = Field(default=None, description='Audio stream codec names in stream order.')
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        schema = super().__get_pydantic_json_schema__(core_schema, handler)
+        if handler.mode == 'serialization':
+            schema['required'] = [name for name in schema.get('required', ()) if name not in cls._codec_fields]
+        return schema
+
+    @model_serializer(mode='wrap')
+    def preserve_codec_field_presence(self, serialize):
+        # Frozen job and command fingerprints include this metadata. Older
+        # records omit these keys, while newer records may store explicit nulls.
+        data = serialize(self)
+        for name in self._codec_fields - self.model_fields_set:
+            data.pop(name, None)
+        return data
 
     @model_validator(mode='after')
     def dimensions(self):
@@ -65,7 +105,7 @@ class AssetProvenance(Contract):
     sources: tuple[AssetRef, ...] = Field(default=(), description='Ordered source asset versions.')
     inputFingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$', description='Fingerprint of the fixed execution input.')
     agentRunId: UUID | None = Field(default=None, description='Agent turn ID.')
-    agentRuntime: Literal['opencode', 'codex', 'claude', 'jiuwenswarm', 'deepseek', 'pi'] | None = Field(default=None, description='Native Agent runtime that produced this asset.')
+    agentRuntime: Literal['opencode', 'codex', 'claude', 'jiuwenswarm', 'deepseek', 'pi', 'antigravity'] | None = Field(default=None, description='Native Agent runtime that produced this asset.')
     modelSnapshot: ModelSnapshot | None = Field(default=None, description='Fixed model connection recorded for provenance.')
     prompt: str | None = Field(default=None, max_length=PROMPT_MAX_LENGTH, description='Generation prompt text.')
     importedFrom: Literal['generated', 'edited'] | None = Field(default=None, description='Original source recorded by a canvas archive this asset was imported from.')

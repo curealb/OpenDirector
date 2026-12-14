@@ -11,13 +11,16 @@ from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 
 logger = logging.getLogger(__name__)
 
+# HTTP statuses under which a polled vLLM video job may still carry its own failed status.
+_VIDEO_FAILURE_STATUSES = {400, 500}
+
 _REASONS = {
     'input': ('生成服务拒绝了输入内容或参数。', '请检查生成要求、参数和模型支持范围。'),
     'reference': ('生成服务拒绝了参考素材。', '请更换符合服务要求的参考素材，再决定是否重新生成。'),
     'authentication': ('生成服务鉴权失败。', '请在设置中检查 API Key。'),
     'permission': ('生成服务拒绝了访问请求。', '请检查 API Key 是否正确及有效、模型调用权限和服务安全策略。'),
     'quota': ('模型账户余额或套餐额度不足。', '请核对账户余额和套餐额度。'),
-    'rate_limit': ('模型服务繁忙或请求受限。', '请稍后再试；若持续发生，请检查服务状态、调用频率和账户额度。'),
+    'rate_limit': ('模型服务繁忙或请求受限。', '请稍后再试；批量提交时降低并发或调用频率，并逐步拉长重试间隔。'),
     'temporary': ('生成服务暂时不可用。', '请先核对已有任务，再处理当前步骤。'),
     'provider': ('生成服务未能完成当前操作。', '请核对原任务；错误码和请求标识可用于向供应商排查。'),
 }
@@ -132,9 +135,9 @@ def provider_failure(value, *, stage, headers=None, http_status=None, secrets=()
         suggestion = '请核对原任务和结果链接，恢复下载前不要直接重新生成。'
     terminal_status = None
     if stage == 'poll' and value.get('status') in {'failed', 'cancelled', 'expired'}:
-        # vLLM can return a failed Video object with HTTP 500. A gateway error
+        # vLLM can return a failed Video object with HTTP 400 or 500. A gateway error
         # is not terminal evidence: require the queried job's exact identity.
-        if http_status == 200 or (http_status == 500 and expected_task_id
+        if http_status == 200 or (http_status in _VIDEO_FAILURE_STATUSES and expected_task_id
                 and value.get('object') == 'video' and value.get('id') == expected_task_id):
             terminal_status = value['status']
     if terminal_status == 'failed' and (category == 'temporary' or provider == 'kling' and category == 'provider'):
@@ -162,7 +165,7 @@ async def checked(response, *, stage, secrets=()):
     except (ValueError, UnicodeError):
         value = None
     expected_task_id = None
-    if stage == 'poll' and response.status_code == 500:
+    if stage == 'poll' and response.status_code in _VIDEO_FAILURE_STATUSES:
         try:
             match = re.search(r'/videos/([^/]+)$', response.request.url.path)
         except RuntimeError:  # Detached responses cannot prove task identity.

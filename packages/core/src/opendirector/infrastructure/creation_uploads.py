@@ -41,6 +41,7 @@ class UploadOwner(Contract):
     name: str = Field(description='User-visible name.')
     expectedKind: MediaKind | None = Field(default=None, description='Required media kind, when specified.')
     cancelled: bool = Field(default=False, description='Whether the staged upload was cancelled.')
+    sourceUrl: str | None = Field(default=None, description='Web page the staged video was downloaded from.')
 
 
 class UploadRecord(Contract):
@@ -58,7 +59,7 @@ def inspect_file(path: Path, name: str, *, expected_kind=None):
     if suffix in {'.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'} or prefix[:4] in FONT_SIGNATURES:
         font = inspect_font(path)
         return 'file', MediaMetadata(size=size, mimeType=font.mimeType)
-    if suffix in {'.txt', '.md'} or expected_kind == 'text':
+    if suffix in {'.txt', '.md', '.srt'} or expected_kind == 'text':
         if size > MAX_CREATION_TEXT_BYTES:
             raise ProjectError('文本素材应不超过 1 MiB。', 413)
         try:
@@ -67,7 +68,8 @@ def inspect_file(path: Path, name: str, *, expected_kind=None):
             raise ProjectError('文本素材需使用 UTF-8 编码。') from None
         if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
             raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
-        return 'text', MediaMetadata(size=size, mimeType='text/markdown' if suffix == '.md' else 'text/plain')
+        mime = {'md': 'text/markdown', 'srt': 'application/x-subrip'}.get(suffix.lstrip('.'), 'text/plain')
+        return 'text', MediaMetadata(size=size, mimeType=mime)
     with path.open('rb') as stream:
         prefix = stream.read(16)
     image_bytes = (prefix.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))
@@ -123,15 +125,12 @@ class CreationUploads:
         path = child(directory(self.projects.state_dir), f'creation-upload-{project_id}-{handle}.lock')
         return FileLock(path, timeout=0, thread_local=False)
 
-    def _scope(self, db, project_id, session, trusted=False):
-        self.projects._recover()
-        # Staging writes to a separately locked upload handle. The catalog
-        # transaction protects project moves and the lease, while a live
-        # publication can leave us on the last complete manifest.
-        path, manifest = self.projects._find(None, project_id)
-        if not trusted:
-            self.projects._lease(db, project_id, path, session)
-        return self.projects._current(db, project_id, path, manifest).snapshot
+    def _scope(self, project_id, session, trusted=False):
+        if trusted:
+            path, manifest = self.projects._published_manifest(project_id)
+        else:
+            path, manifest = self.projects.verify_session(project_id, session)
+        return self.projects._current(None, project_id, path, manifest).snapshot
 
     def _owner(self, folder, project_id, handle, session):
         try:
@@ -142,28 +141,28 @@ class CreationUploads:
             raise ProjectError('上传句柄不属于当前工程或会话。', 409)
         return owner
 
-    def begin(self, project_id, handle, session, name, *, expected_kind=None, trusted=False):
+    def begin(self, project_id, handle, session, name, *, expected_kind=None, trusted=False, source_url=None):
         project_id, handle = UUID(str(project_id)), UUID(str(handle))
-        owner = UploadOwner(projectId=project_id, id=handle, sessionId=session, name=asset_name(name), expectedKind=expected_kind)
+        owner = UploadOwner(projectId=project_id, id=handle, sessionId=session, name=asset_name(name), expectedKind=expected_kind,
+                            sourceUrl=source_url)
         lock = self.lock(project_id, handle)
         lock.acquire()
         try:
-            with self.projects.local.transaction() as db:
-                self._scope(db, project_id, session, trusted)
-                folder = upload_directory(self.projects.state_dir, project_id, handle)
-                for parent in [folder.parent.parent, folder.parent, folder]:
-                    directory(parent).mkdir(mode=0o700, exist_ok=True)
-                    sync_directory(parent.parent)
-                owner_path = child(folder, 'owner.json')
-                if owner_path.exists():
-                    current = self._owner(folder, project_id, handle, session)
-                    if current.cancelled or current != owner:
-                        raise ProjectError('上传句柄已取消或已用于不同输入，请使用新的句柄。', 409)
-                else:
-                    durable_json(owner_path, owner.model_dump(mode='json'))
-                # Only this locked handle's interrupted request files are ours.
-                for abandoned in folder.glob('.partial-*'):
-                    child(folder, abandoned.name).unlink()
+            self._scope(project_id, session, trusted)
+            folder = upload_directory(self.projects.state_dir, project_id, handle)
+            for parent in [folder.parent.parent, folder.parent, folder]:
+                directory(parent).mkdir(mode=0o700, exist_ok=True)
+                sync_directory(parent.parent)
+            owner_path = child(folder, 'owner.json')
+            if owner_path.exists():
+                current = self._owner(folder, project_id, handle, session)
+                if current.cancelled or current != owner:
+                    raise ProjectError('上传句柄已取消或已用于不同输入，请使用新的句柄。', 409)
+            else:
+                durable_json(owner_path, owner.model_dump(mode='json'))
+            # Only this locked handle's interrupted request files are ours.
+            for abandoned in folder.glob('.partial-*'):
+                child(folder, abandoned.name).unlink()
             return UploadWriter(self, folder, owner, lock, trusted)
         except BaseException:
             lock.release()
@@ -177,9 +176,17 @@ class CreationUploads:
             kind=record.kind if record else None, fingerprint=record.fingerprint if record else None,
             metadata=record.metadata if record else None, assetId=asset_id if registered and not owner.cancelled else None)
 
+    def owner(self, project_id, handle, session):
+        with self.lock(project_id, handle):
+            self._scope(project_id, session)
+            folder = upload_directory(self.projects.state_dir, UUID(str(project_id)), UUID(str(handle)))
+            if not child(folder, 'owner.json').exists():
+                return None
+            return self._owner(folder, project_id, handle, session)
+
     def info(self, project_id, handle, session):
-        with self.lock(project_id, handle), self.projects.local.transaction() as db:
-            snapshot = self._scope(db, project_id, session)
+        with self.lock(project_id, handle):
+            snapshot = self._scope(project_id, session)
             folder = upload_directory(self.projects.state_dir, UUID(str(project_id)), UUID(str(handle)))
             owner = self._owner(folder, project_id, handle, session)
             file = child(folder, 'ready.json')
@@ -201,8 +208,8 @@ class CreationUploads:
         return folder, owner, record
 
     def cancel(self, project_id, handle, session):
-        with self.lock(project_id, handle), self.projects.local.transaction() as db:
-            snapshot = self._scope(db, project_id, session)
+        with self.lock(project_id, handle):
+            snapshot = self._scope(project_id, session)
             folder = upload_directory(self.projects.state_dir, UUID(str(project_id)), UUID(str(handle)))
             owner = self._owner(folder, project_id, handle, session)
             owner = owner.model_copy(update={'cancelled': True})
@@ -234,22 +241,21 @@ class UploadWriter:
             if self.owner.expectedKind is not None and kind != self.owner.expectedKind:
                 raise ProjectError('文件实际类型与声明类型不一致。')
             record = UploadRecord(kind=kind, metadata=metadata, fingerprint='sha256:' + self.digest.hexdigest())
-            with self.uploads.projects.local.transaction() as db:
-                snapshot = self.uploads._scope(db, self.owner.projectId, str(self.owner.sessionId) if self.owner.sessionId else None, self.trusted)
-                ready = child(self.folder, 'ready.json')
-                if ready.exists():
-                    if UploadRecord.model_validate(read_json(ready)) != record:
-                        raise ProjectError('上传句柄已用于不同文件内容。', 409)
-                    return self.uploads._info(self.owner, snapshot, record)
-                content = child(self.folder, 'content')
-                if content.exists():
-                    if file_identity(content) != (record.fingerprint, record.metadata.size):
-                        raise ProjectError('上传文件内容冲突，原文件已保留。', 409)
-                else:
-                    rename_path(self.path, content)
-                    sync_directory(self.folder)
-                durable_json(ready, record.model_dump(mode='json'))
+            snapshot = self.uploads._scope(self.owner.projectId, str(self.owner.sessionId) if self.owner.sessionId else None, self.trusted)
+            ready = child(self.folder, 'ready.json')
+            if ready.exists():
+                if UploadRecord.model_validate(read_json(ready)) != record:
+                    raise ProjectError('上传句柄已用于不同文件内容。', 409)
                 return self.uploads._info(self.owner, snapshot, record)
+            content = child(self.folder, 'content')
+            if content.exists():
+                if file_identity(content) != (record.fingerprint, record.metadata.size):
+                    raise ProjectError('上传文件内容冲突，原文件已保留。', 409)
+            else:
+                rename_path(self.path, content)
+                sync_directory(self.folder)
+            durable_json(ready, record.model_dump(mode='json'))
+            return self.uploads._info(self.owner, snapshot, record)
         finally:
             self.abort()
 

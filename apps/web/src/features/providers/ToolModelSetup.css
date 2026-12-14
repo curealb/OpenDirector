@@ -1,0 +1,131 @@
+.cw-tool-model-setup fieldset,
+.cw-tool-model-setup .cw-model-recommendation {
+  border: 1px solid var(--cw-control-border, #ffffff20);
+  border-radius: 9px;
+  padding: 6px 10px 10px;
+  margin: 0;
+  min-width: 0;
+}
+.cw-tool-model-setup .cw-model-recommendation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+}
+.cw-tool-model-setup legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.cw-model-setup-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 6px 10px;
+  align-items: end;
+}
+.cw-tool-model-setup .cw-model-setup-fields label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--cw-control-muted, #c4c4cd);
+}
+.cw-tool-model-setup .cw-model-setup-fields label :is(input, select) {
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid #44444e;
+  border-radius: 6px;
+  background: #19191d;
+  color: #ededf4;
+}
+.cw-model-setup-fields button {
+  justify-self: start;
+}
+.cw-tool-model-setup [role="alert"] {
+  color: #ffa7a7;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+}
+.cw-tool-model-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 10px 12px 0;
+  gap: 9px;
+  font-size: 12px;
+}
+.cw-tool-model-setup > label,
+.cw-tool-model-setup > footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cw-tool-model-setup > footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 8px 0;
+  background: var(--cw-panel-bg, #23232a);
+}
+.cw-tool-model-setup > footer button:first-child {
+  margin-right: auto;
+}
+.cw-tool-model-setup button {
+  padding: 5px 8px;
+  font: inherit;
+  color: inherit;
+  background: #ffffff0c;
+  border: 1px solid var(--cw-control-border, #ffffff25);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cw-tool-model-setup button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cw-tool-model-setup button.cw-setup-submit {
+  color: var(--cw-control-on-accent);
+  background: var(--cw-control-accent);
+}
+.cw-tool-model-setup .cw-setup-hint {
+  margin: 0;
+  line-height: 1.5;
+}
+.cw-tool-model-setup :is(.cw-model-setup-fields + .cw-model-setup-fields, [role="status"]) {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.cw-tool-model-setup summary {
+  margin-top: 5px;
+  cursor: pointer;
+}
+.cw-tool-model-setup details {
+  max-height: 90px;
+  overflow: auto;
+}
+
+.cw-generation-composer > .cw-tool-model-setup {
+  overflow: auto;
+  min-height: 0;
+  padding: 0;
+}
+.cw-generation-composer > .cw-tool-model-setup ~ * {
+  display: none;
+}
+:root[data-theme="light"] .cw-tool-model-setup > footer {
+  background: #fff;
+}
+:root[data-theme="light"] .cw-tool-model-setup :is(input, select, button:not(.cw-setup-submit)) {
+  background: #fff;
+  color: #27272f;
+  border-color: #cdced7;
+}
+:root[data-theme="light"] .cw-tool-model-setup .cw-model-setup-fields label {
+  color: #494957;
+}
+:root[data-theme="light"] .cw-tool-model-setup [role="alert"] {
+  color: #ac2323;
+}

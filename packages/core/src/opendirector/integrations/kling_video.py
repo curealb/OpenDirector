@@ -11,7 +11,7 @@ from PIL import Image, UnidentifiedImageError
 
 from opendirector.domain.generation import GenerationError
 from opendirector.domain.input_rules import input_rules
-from opendirector.domain.kling_models import kling_capabilities, kling_operation, kling_parameters, validate_kling_prompt
+from opendirector.domain.providers.kling_models import kling_capabilities, kling_operation, kling_parameters, validate_kling_prompt
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.generation_errors import protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment

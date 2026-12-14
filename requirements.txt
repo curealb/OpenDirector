@@ -54,8 +54,12 @@ markdown-it-py==4.2.0
     # via rich
 mdurl==0.1.2
     # via markdown-it-py
+numpy==2.5.5
+    # via opendirector (pyproject.toml)
 opentelemetry-api==1.45.1
-    # via fastapi
+    # via
+    #   opendirector (pyproject.toml)
+    #   fastapi
 packaging==26.3
     # via pytest
 pillow==13.0.0
@@ -109,5 +113,8 @@ typing-inspection==0.4.4
     # via
     #   fastapi
     #   pydantic
+uv==0.11.16
 uvicorn==0.54.0
+    # via opendirector (pyproject.toml)
+yt-dlp==2026.11.23
     # via opendirector (pyproject.toml)

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 app = Path(defines["app"])
-format = "UDZO"
+format = "ULMO"
 filesystem = "APFS"
 files = [str(app)]
 symlinks = {"Applications": "/Applications"}

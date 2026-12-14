@@ -30,23 +30,36 @@ const gateWorkflowPath = ".github/workflows/release-checks.yml";
 // directly next to it.
 const gateSuitePath = "scripts/run-browser-suite.mjs";
 
+function listBrowserScripts(dir, prefix = "") {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === "support") continue;
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      results.push(...listBrowserScripts(path.join(dir, entry.name), nextPrefix));
+    } else if (entry.name.endsWith(".mjs")) {
+      results.push(prefix ? `${prefix}/${entry.name}` : entry.name);
+    }
+  }
+  return results;
+}
+
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 const entries = manifest.scripts;
-const onDisk = fs
-  .readdirSync(browserDir)
-  .filter((file) => file.endsWith(".mjs"))
-  .sort();
+const onDisk = listBrowserScripts(browserDir).sort();
 
 const problems = [];
 const fail = (message) => problems.push(message);
 
-const byFile = new Map(entries.map((entry) => [entry.file, entry]));
-for (const file of onDisk) {
-  if (!byFile.has(file)) fail(`${file} exists on disk but is not in the manifest`);
+const registeredFiles = new Set();
+const diskFiles = new Set(onDisk);
+for (const { file } of entries) {
+  if (registeredFiles.has(file)) fail(`${file} is registered more than once`);
+  registeredFiles.add(file);
+  if (!diskFiles.has(file)) fail(`${file} is in the manifest but not on disk`);
 }
-for (const entry of entries) {
-  if (!byFile.get(entry)) continue;
-  if (!onDisk.includes(entry.file)) fail(`${entry.file} is in the manifest but not on disk`);
+for (const file of onDisk) {
+  if (!registeredFiles.has(file)) fail(`${file} exists on disk but is not in the manifest`);
 }
 
 const FIXTURE_LANES = ["extendedFixture", "extendedHttpFixture"];
@@ -55,12 +68,15 @@ const KNOWN_LANES = new Set(["gate", "extended", ...FIXTURE_LANES, "production",
 // These scenarios exercise the welcome dialog itself.
 const welcomeExempt = new Set([
   "assistant_activity.mjs",
+  "assistant_wait_outcome.mjs",
   "bilingual_defaults.mjs",
+  "canvas_clipboard_order.mjs",
   "first_run.mjs",
   "model_editor_hosts.mjs",
 ]);
 for (const entry of entries) {
-  const text = entry.file === undefined ? "" : fs.readFileSync(path.join(browserDir, entry.file), "utf8");
+  if (!diskFiles.has(entry.file)) continue;
+  const text = fs.readFileSync(path.join(browserDir, entry.file), "utf8");
   const importsSrc = text.includes('"/src/');
   // vite preview serves dist only. In-page imports of source or test modules 404 there.
   const needsDevServer = /["'`]\/(?:src|tests)\//.test(text);
@@ -80,7 +96,7 @@ for (const entry of entries) {
     fail(`${entry.file}: production lane requires previewSafe and cannot import "/src" or "/tests" modules`);
   if (
     !entry.helper &&
-    !welcomeExempt.has(entry.file) &&
+    !welcomeExempt.has(path.basename(entry.file)) &&
     text.includes("newPage(") &&
     !text.includes("opendirector.modelSetup.v1")
   )
@@ -105,8 +121,8 @@ const gateFromManifest = new Set(
 const gateWorkflow = fs.readFileSync(gateWorkflowPath, "utf8");
 const gateSuite = fs.readFileSync(gateSuitePath, "utf8");
 const gateFromWorkflow = new Set(
-  [...gateSuite.matchAll(/tests\/browser\/([a-z0-9_]+\.mjs)/g)]
-    .concat([...gateWorkflow.matchAll(/tests\/browser\/([a-z0-9_]+\.mjs)/g)])
+  [...gateSuite.matchAll(/tests\/browser\/([a-z0-9_/-]+\.mjs)/g)]
+    .concat([...gateWorkflow.matchAll(/tests\/browser\/([a-z0-9_/-]+\.mjs)/g)])
     .map((match) => match[1]),
 );
 for (const file of gateFromManifest)
@@ -115,17 +131,6 @@ for (const file of gateFromManifest)
 for (const file of gateFromWorkflow)
   if (!gateFromManifest.has(file))
     fail(`${gateSuitePath}/${gateWorkflowPath} invokes ${file} but the manifest "gate" lane does not include it`);
-
-const nightly = fs.readFileSync(".github/workflows/nightly.yml", "utf8");
-if (
-  !nightly.includes("CREATION_WEB_URL=http://127.0.0.1:5180") ||
-  !nightly.includes("CREATION_API_URL=http://127.0.0.1:8020")
-)
-  fail("nightly extendedFixture scripts must run against the fixture web (:5180) and API (:8020)");
-for (const lane of FIXTURE_LANES) {
-  if (!nightly.includes(`node scripts/check-browser-manifest.mjs --lane ${lane}`))
-    fail(`nightly ${lane} must validate the running services before running browser scripts`);
-}
 
 assert.equal(problems.length, 0, `browser manifest check failed:\n- ${problems.join("\n- ")}`);
 const { values: { lane } } = parseArgs({ options: { lane: { type: "string" } } });

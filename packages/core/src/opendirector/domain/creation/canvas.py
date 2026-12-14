@@ -13,6 +13,20 @@ from .models import ModelConfigPublic
 from .segment_run import SegmentRunPlan
 
 
+def canvas_origin(parent_id, lookup, *, item_id=None):
+    """Add every ancestor position in the same world coordinate space."""
+    x = y = 0
+    seen = set() if item_id is None else {item_id}
+    while parent_id is not None:
+        if parent_id in seen:
+            raise ValueError('Canvas group hierarchy contains a cycle')
+        seen.add(parent_id)
+        position, parent_id = lookup(parent_id)
+        x += position.x
+        y += position.y
+    return Point(x=x, y=y)
+
+
 class FollowingReferenceSource(Contract):
     binding: Literal['follow_current'] = Field(default='follow_current', description='Follow the canvas source current asset.')
     source: FollowingSource = Field(description='Source canvas_item identity.')
@@ -29,7 +43,7 @@ class CanvasReferenceSources(Contract):
     pinned: PinnedReferenceSource = Field(description='Source fields for a pinned reference retaining its canvas connection.')
 
 
-CanvasKind = Literal['text', 'image', 'video', 'audio', 'file', 'group', 'timeline', 'subject', 'stack', 'tool', 'external']
+CanvasKind = Literal['text', 'image', 'video', 'audio', 'file', 'group', 'timeline', 'subject', 'stack', 'tool', 'external', 'motion']
 MediaRole = Literal['empty', 'material', 'generation']
 
 AUDIO_CARD_SIZE = (300, 112)
@@ -61,7 +75,7 @@ class GenerationSpecRef(Contract):
 class EditorRef(Contract):
     objectType: Literal['editor_document'] = Field(default='editor_document', description='Referenced business object type.')
     id: UUID = Field(description='Referenced editable document ID.')
-    kind: Literal['timeline', 'subject', 'stack', 'tool', 'director', 'layers', 'image_crop', 'media_edit'] = Field(description='Business object or media type.')
+    kind: Literal['timeline', 'subject', 'stack', 'tool', 'director', 'layers', 'image_crop', 'media_edit', 'motion'] = Field(description='Business object or media type.')
 
 
 class EmptyBinding(Contract):
@@ -225,6 +239,10 @@ class GroupAssembly(Contract):
         return self
 
 
+class MotionCanvasItem(EditorCanvasItem):
+    kind: Literal['motion'] = Field(description='Business object or media type.')
+
+
 class GroupCanvasItem(CanvasItemBase):
     kind: Literal['group'] = Field(description='Business object or media type.')
     autoLayout: Literal['run', 'pipeline'] | None = Field(default=None, exclude_if=lambda value: value is None,
@@ -257,7 +275,7 @@ class GroupCanvasItem(CanvasItemBase):
 
 
 CanvasItem = Annotated[TextCanvasItem | ImageCanvasItem | VideoCanvasItem | AudioCanvasItem | FileCanvasItem |
-    SubjectCanvasItem | TimelineCanvasItem | StackCanvasItem | ToolCanvasItem | DirectorCanvasItem | GroupCanvasItem,
+    SubjectCanvasItem | TimelineCanvasItem | StackCanvasItem | ToolCanvasItem | DirectorCanvasItem | MotionCanvasItem | GroupCanvasItem,
     Field(discriminator='kind')]
 
 RoleAction = Literal['configure_generation', 'save_manual_text', 'upload_material', 'add_reference', 'accept_generation', 'select_result']

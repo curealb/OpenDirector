@@ -14,11 +14,10 @@ from uuid import UUID
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from opendirector.application.creation_assets import CreationAssets
-from opendirector.application.creation_canvas import resolve_reference
+from opendirector.application.library.creation_assets import CreationAssets
+from opendirector.application.creation.creation_canvas import resolve_reference
 from opendirector.domain.agent_runtime import RuntimeId
 from opendirector.domain.generation import GenerationError
-from opendirector.domain.input_rules import MAX_REFERENCES
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH, TEXT_REFERENCE_BYTES
 from opendirector.installation import builtin_skills
@@ -30,6 +29,7 @@ MARKER = re.compile(r"\[\[OD_REF_[1-9][0-9]*\]\]")
 SKILLS = {
     'fasth3-omni': 'h3-official-prompt-optimization',
     'vllm-omni-h3': 'h3-official-prompt-optimization',
+    'comfyui-h3': 'h3-official-prompt-optimization',
     'minimax-h3-official': 'h3-official-prompt-optimization',
     'seedance-2.0': 'seedance-prompt-optimization',
 }
@@ -148,8 +148,6 @@ class PromptOptimization:
         sources = []
         for ref in refs:
             sources.extend((ref, source) for source in resolve_reference(snapshot, ref))
-            if len(sources) > MAX_REFERENCES:
-                raise ProjectError('参考素材太多，请减少后重试。', 413)
         kinds = {source.asset.kind for _, source in sources}
         catalog = self.configs.list()
         config = None

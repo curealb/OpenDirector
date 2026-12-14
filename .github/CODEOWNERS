@@ -1,1 +1,320 @@
+# OpenDirector code owners.
+#
+# Each module's committers are requested for review automatically when a PR
+# touches its files. GitHub uses the LAST matching rule, so the file goes from
+# broad directory defaults to file-name refinements inside the flat directories
+# (src/canvas/, tests/, packages/core/.../application/). Keep that order when
+# adding rules, and run the ownership check before changing it.
+#
+# Modules and committers:
+#   canvas 画布: @princepride @Probiotics5333 @allendyu
+#   agent 智能体与助手: @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+#   motion 动效导演: @wuli666
+#   core 领域、契约与存储: @wangtiance @FayeSpica @kunkunblueberry
+#   providers 模型接入: @wuzhf9 @kunkunblueberry
+#   media-tools 媒体编辑: @princepride @david6666666 @Probiotics5333 @wuli666
+#   assets 素材库: @allendyu
+#   timeline 时间线与导出: @princepride @congw729
+#   creation 应用服务: @FayeSpica
+#   desktop 桌面、安装与自动拉起 vllm-omni: @tzhouam @allendyu
+#   ci 持续集成: @yenuo26 @wangtiance @kunkunblueberry
+#   docs 文档、官网、i18n 与版本发布: @Redivesue
+#   maintainers 治理文件: @hsliuustc0106 @princepride
+
+# Fallback: anything no module claims.
 * @hsliuustc0106 @princepride
+
+# ======================================================================
+# 1. Directory defaults
+# ======================================================================
+
+# docs 文档、官网、i18n 与版本发布
+/*.md             @Redivesue
+/docs/            @Redivesue
+/website/         @Redivesue
+/feature-assets/  @Redivesue
+/NOTICE           @Redivesue
+/.agents/         @Redivesue
+/apps/web/src/i18n/        @Redivesue
+
+# desktop 桌面、安装与自动拉起 vllm-omni
+/apps/desktop/                         @tzhouam @allendyu
+/package.json                          @tzhouam @allendyu
+/package-lock.json                     @tzhouam @allendyu
+/tsconfig.json                         @tzhouam @allendyu
+/vite.config.ts                        @tzhouam @allendyu
+/apps/web/index.html                            @tzhouam @allendyu
+/pyproject.toml                        @tzhouam @allendyu
+/setup.py                              @tzhouam @allendyu
+/build_backend.py                      @tzhouam @allendyu
+/MANIFEST.in                           @tzhouam @allendyu
+/requirements.txt                      @tzhouam @allendyu
+/requirements-static.txt               @tzhouam @allendyu
+/.nvmrc                                @tzhouam @allendyu
+/.gitattributes                        @tzhouam @allendyu
+/.gitignore                            @tzhouam @allendyu
+/.gitmodules                           @tzhouam @allendyu
+/apps/web/src/desktop.ts                        @tzhouam @allendyu
+/apps/web/src/desktop-chrome.css                @tzhouam @allendyu
+/.agents/skills/install-opendirector/  @tzhouam @allendyu
+
+# canvas 画布
+/apps/web/src/features/canvas/  @princepride @Probiotics5333 @allendyu
+/apps/web/src/App.tsx   @princepride @Probiotics5333 @allendyu
+/apps/web/src/main.tsx  @princepride @Probiotics5333 @allendyu
+/apps/web/src/styles/   @princepride @Probiotics5333 @allendyu
+/apps/web/src/assets/   @princepride @Probiotics5333 @allendyu
+/apps/web/src/domain/   @princepride @Probiotics5333 @allendyu
+/apps/web/public/       @princepride @Probiotics5333 @allendyu
+/tests/        @princepride @Probiotics5333 @allendyu
+
+# core 领域、契约与存储
+/packages/core/src/opendirector/  @wangtiance @FayeSpica @kunkunblueberry
+/apps/api/                        @wangtiance @FayeSpica @kunkunblueberry
+/apps/web/src/backend/                     @wangtiance @FayeSpica @kunkunblueberry
+/apps/web/src/contracts/                   @wangtiance @FayeSpica @kunkunblueberry
+/tests/fixtures/                  @wangtiance @FayeSpica @kunkunblueberry
+
+# ci 持续集成
+/.github/                 @yenuo26 @wangtiance @kunkunblueberry
+/.pre-commit-config.yaml  @yenuo26 @wangtiance @kunkunblueberry
+/scripts/                 @yenuo26 @wangtiance @kunkunblueberry
+/tests/browser/           @yenuo26 @wangtiance @kunkunblueberry
+
+# agent 智能体与助手
+/packages/core/src/opendirector/agent/  @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/packages/agent/                        @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/plugins/                               @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/apps/web/src/assets/harness-logos/              @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/apps/web/src/features/assistant/                @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+
+# motion 动效导演
+/apps/web/src/features/motion/           @wuli666
+/packages/agent/motion-skills/  @wuli666
+
+# providers 模型接入
+/packages/core/src/opendirector/integrations/  @wuzhf9 @kunkunblueberry
+/tools/                                        @wuzhf9 @kunkunblueberry
+/apps/web/src/assets/provider-logos/                    @wuzhf9 @kunkunblueberry
+/apps/web/src/features/providers/                       @wuzhf9 @kunkunblueberry
+
+# media-tools 媒体编辑
+/packages/core/src/opendirector/media/  @princepride @david6666666 @Probiotics5333 @wuli666
+/apps/web/src/features/media-tools/              @princepride @david6666666 @Probiotics5333 @wuli666
+
+# assets 素材库
+/apps/web/src/features/library/  @allendyu
+
+# timeline 时间线与导出
+/apps/web/src/features/timeline/  @princepride @congw729
+
+# ======================================================================
+# 2. File-name refinements
+# ======================================================================
+
+# creation 应用服务
+/packages/core/src/opendirector/application/creation/  @FayeSpica
+/packages/core/src/opendirector/domain/creation/  @FayeSpica
+
+# core 领域、契约与存储
+/packages/core/src/opendirector/application/preferences.py            @wangtiance @FayeSpica @kunkunblueberry
+/packages/core/src/opendirector/domain/creation/schema.py             @wangtiance @FayeSpica @kunkunblueberry
+/packages/core/src/opendirector/domain/creation/validation.py         @wangtiance @FayeSpica @kunkunblueberry
+/packages/core/src/opendirector/domain/creation/contract_messages.py  @wangtiance @FayeSpica @kunkunblueberry
+
+# agent 智能体与助手
+/packages/core/src/opendirector/domain/agent_runtime.py             @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/packages/core/src/opendirector/application/prompt_optimization.py  @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+
+# motion 动效导演
+/packages/core/src/opendirector/application/motion/               @wuli666
+/packages/core/src/opendirector/integrations/motion_image_gen.py  @wuli666
+/apps/api/src/opendirector_api/motion.py                          @wuli666
+
+# providers 模型接入
+/packages/core/src/opendirector/application/providers/           @wuzhf9 @kunkunblueberry
+/packages/core/src/opendirector/domain/providers/                @wuzhf9 @kunkunblueberry
+/packages/core/src/opendirector/domain/creation/models.py        @wuzhf9 @kunkunblueberry
+/packages/core/src/opendirector/infrastructure/model_configs.py  @wuzhf9 @kunkunblueberry
+/packages/core/src/opendirector/video_gateway.py                 @wuzhf9 @kunkunblueberry
+
+# media-tools 媒体编辑
+/packages/core/src/opendirector/application/media_tools/      @princepride @david6666666 @Probiotics5333 @wuli666
+/packages/core/src/opendirector/domain/media/                 @princepride @david6666666 @Probiotics5333 @wuli666
+/packages/core/src/opendirector/domain/creation/editors.py    @princepride @david6666666 @Probiotics5333 @wuli666
+
+# assets 素材库
+/packages/core/src/opendirector/application/library/                @allendyu
+/packages/core/src/opendirector/domain/library/                     @allendyu
+/packages/core/src/opendirector/domain/voices.py                    @allendyu
+/packages/core/src/opendirector/domain/creation/assets.py           @allendyu
+/packages/core/src/opendirector/domain/creation/library.py          @allendyu
+/packages/core/src/opendirector/infrastructure/library_store.py     @allendyu
+/packages/core/src/opendirector/infrastructure/creation_uploads.py  @allendyu
+/packages/core/src/opendirector/infrastructure/recycle.py           @allendyu
+/apps/api/src/opendirector_api/library.py                           @allendyu
+/apps/api/src/opendirector_api/voices.py                            @allendyu
+
+# timeline 时间线与导出
+/packages/core/src/opendirector/application/timeline/                       @princepride @congw729
+/packages/core/src/opendirector/domain/timeline_errors.py                   @princepride @congw729
+/packages/core/src/opendirector/domain/creation/timeline_packages.py        @princepride @congw729
+/packages/core/src/opendirector/infrastructure/timeline_package_imports.py  @princepride @congw729
+/packages/core/src/opendirector/media/fonts.py                              @princepride @congw729
+/packages/core/src/opendirector/media/system_fonts.py                       @princepride @congw729
+/apps/web/public/fonts/                                                              @princepride @congw729
+
+# desktop 桌面、安装与自动拉起 vllm-omni
+/packages/core/src/opendirector/launcher.py                                @tzhouam @allendyu
+/packages/core/src/opendirector/installation.py                            @tzhouam @allendyu
+/packages/core/src/opendirector/infrastructure/windows_execution_files.py  @tzhouam @allendyu
+/apps/api/src/opendirector_api/desktop.py                                  @tzhouam @allendyu
+
+# docs 文档、官网、i18n 与版本发布
+/apps/api/src/opendirector_api/localization.py  @Redivesue
+
+# agent 智能体与助手
+/apps/web/src/backend/chat*  @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+
+# providers 模型接入
+/apps/web/src/backend/models.ts             @wuzhf9 @kunkunblueberry
+/apps/web/src/backend/availability.ts       @wuzhf9 @kunkunblueberry
+/apps/web/src/backend/videoCapabilities.ts  @wuzhf9 @kunkunblueberry
+
+# media-tools 媒体编辑
+/apps/web/src/backend/tools.ts            @princepride @david6666666 @Probiotics5333 @wuli666
+/apps/web/src/backend/toolDeliveries.ts   @princepride @david6666666 @Probiotics5333 @wuli666
+/apps/web/src/backend/imageSelections.ts  @princepride @david6666666 @Probiotics5333 @wuli666
+/apps/web/src/backend/editSession.ts      @princepride @david6666666 @Probiotics5333 @wuli666
+
+# assets 素材库
+/apps/web/src/backend/subjectLibrary.ts    @allendyu
+/apps/web/src/backend/voices.ts            @allendyu
+/apps/web/src/backend/assetSource.ts       @allendyu
+/apps/web/src/backend/referenceUploads.ts  @allendyu
+
+# timeline 时间线与导出
+/apps/web/src/backend/timeline*  @princepride @congw729
+
+# creation 应用服务
+/apps/web/src/backend/creation*      @FayeSpica
+/apps/web/src/backend/generation.ts  @FayeSpica
+
+# docs 文档、官网、i18n 与版本发布
+/scripts/check-i18n.mjs            @Redivesue
+/scripts/check-browser-locale.mjs  @Redivesue
+/scripts/i18n-baseline.json        @Redivesue
+/scripts/build-website.sh          @Redivesue
+/scripts/generate_star_cta.py      @Redivesue
+
+# core 领域、契约与存储
+/scripts/generate_contracts.py  @wangtiance @FayeSpica @kunkunblueberry
+
+# desktop 桌面、安装与自动拉起 vllm-omni
+/scripts/opendirector.py    @tzhouam @allendyu
+/scripts/verify_install.py  @tzhouam @allendyu
+
+# agent 智能体与助手
+/scripts/trace_job_queries.py    @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/scripts/bench_agent_polling.py  @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/scripts/bench_turn_timing.py    @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+
+# motion 动效导演
+/scripts/bench_motion_paths.py  @wuli666
+
+# ======================================================================
+# 2b. Tests by module (tests/python/, tests/web/, tests/browser/)
+# ======================================================================
+
+# canvas 画布
+/tests/python/canvas/           @princepride @Probiotics5333 @allendyu
+/tests/web/canvas/              @princepride @Probiotics5333 @allendyu
+/tests/browser/canvas/          @princepride @Probiotics5333 @allendyu
+/tests/browser/canvas_creation.mjs  @princepride @Probiotics5333 @allendyu
+
+# agent 智能体与助手
+/tests/python/agent/            @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/web/agent/               @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/browser/agent/           @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/browser/kimi_real.mjs    @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/browser/assistant_activity.html         @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/browser/assistant_activity_fixture.tsx  @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/fixtures/dsh-owner-rights.mjs           @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+/tests/fixtures/owner_rights_worker.py         @FayeSpica @Zhangbo-cn @wuli666 @Redivesue
+
+# providers 模型接入
+/tests/python/providers/        @wuzhf9 @kunkunblueberry
+/tests/web/providers/           @wuzhf9 @kunkunblueberry
+/tests/browser/providers/       @wuzhf9 @kunkunblueberry
+/tests/browser/fasth3_capability_flow.mjs  @wuzhf9 @kunkunblueberry
+/tests/browser/zhipu_catalog_fixture.mjs   @wuzhf9 @kunkunblueberry
+/tests/browser/zhipu_real.mjs              @wuzhf9 @kunkunblueberry
+/tests/browser/moss_speech.mjs             @wuzhf9 @kunkunblueberry
+/tests/browser/higgsfield_server.py        @wuzhf9 @kunkunblueberry
+/tests/browser/nextlabs_server.py          @wuzhf9 @kunkunblueberry
+/tests/fixtures/omni-capabilities/         @wuzhf9 @kunkunblueberry
+/tests/fixtures/omni_capabilities/         @wuzhf9 @kunkunblueberry
+
+# media-tools 媒体编辑
+/tests/python/media_tools/      @princepride @david6666666 @Probiotics5333 @wuli666
+/tests/web/media-tools/         @princepride @david6666666 @Probiotics5333 @wuli666
+/tests/browser/media-tools/     @princepride @david6666666 @Probiotics5333 @wuli666
+/tests/browser/layerApply.mjs   @princepride @david6666666 @Probiotics5333 @wuli666
+/tests/fixtures/heif/           @princepride @david6666666 @Probiotics5333 @wuli666
+
+# assets 素材库
+/tests/python/assets/           @allendyu
+/tests/web/assets/              @allendyu
+/tests/browser/assets/          @allendyu
+/tests/browser/voice_library_server.py  @allendyu
+
+# timeline 时间线与导出
+/tests/python/timeline/         @princepride @congw729
+/tests/web/timeline/            @princepride @congw729
+/tests/browser/timeline/        @princepride @congw729
+/tests/browser/play_downloaded_mp4.mjs  @princepride @congw729
+/tests/fixtures/timeline-text/          @princepride @congw729
+
+# motion 动效导演
+/tests/python/motion/           @wuli666
+/tests/web/motion/              @wuli666
+/tests/browser/motion/          @wuli666
+
+# creation 应用服务
+/tests/python/creation/         @FayeSpica
+/tests/web/creation/            @FayeSpica
+/tests/browser/creation/        @FayeSpica
+/tests/browser/creation_server.py     @FayeSpica
+/tests/fixtures/creation-project.json @FayeSpica
+
+# core 领域、契约与存储
+/tests/python/core/             @wangtiance @FayeSpica @kunkunblueberry
+/tests/web/core/                @wangtiance @FayeSpica @kunkunblueberry
+/tests/support/                 @wangtiance @FayeSpica @kunkunblueberry
+/tests/conftest.py              @wangtiance @FayeSpica @kunkunblueberry
+
+# desktop 桌面、安装与自动拉起 vllm-omni
+/tests/python/desktop/          @tzhouam @allendyu
+/tests/web/desktop/             @tzhouam @allendyu
+/tests/browser/windows_host.py  @tzhouam @allendyu
+
+# ci 持续集成
+/tests/python/ci/               @yenuo26 @wangtiance @kunkunblueberry
+/tests/web/ci/                  @yenuo26 @wangtiance @kunkunblueberry
+/tests/browser/ci/              @yenuo26 @wangtiance @kunkunblueberry
+/tests/ci_ready_contract.json   @yenuo26 @wangtiance @kunkunblueberry
+
+# docs 文档、官网、i18n 与版本发布
+/tests/python/docs/             @Redivesue
+/tests/web/docs/                @Redivesue
+/tests/browser/docs/            @Redivesue
+
+# ======================================================================
+# 3. Governance (maintainers)
+# ======================================================================
+
+# maintainers 治理文件
+/.github/CODEOWNERS             @hsliuustc0106 @princepride
+/.github/reviewer-routing.json  @hsliuustc0106 @princepride
+/AGENTS.md                      @hsliuustc0106 @princepride
+/LICENSE                        @hsliuustc0106 @princepride

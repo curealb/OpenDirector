@@ -15,6 +15,7 @@
   "labels": [
     {"name":"area:performance", "color":"94a3b8", "description":"Performance and responsiveness / 性能与响应速度"},
     {"name":"area:docs", "color":"94a3b8", "description":"Documentation / 文档"},
-    {"name":"area:desktop", "color":"94a3b8", "description":"Desktop integration / 桌面集成"}
+    {"name":"area:desktop", "color":"94a3b8", "description":"Desktop integration / 桌面集成"},
+    {"name":"area:ux", "color":"7057ff", "description":"Usability and interaction design / 用户体验与交互设计"}
   ]
 }

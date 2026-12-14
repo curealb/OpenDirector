@@ -67,9 +67,9 @@ class Point(Contract):
     y: Number = Field(default=0, description='Vertical coordinate.')
 
 
-def digest(value: Contract, *, exclude=None) -> str:
+def digest(value: Contract, *, exclude=None, context=None) -> str:
     """Stable normalized JSON identity. Persistence/idempotent replay is C03."""
-    encoded = json.dumps(value.model_dump(mode='json', exclude=exclude), ensure_ascii=False, sort_keys=True,
+    encoded = json.dumps(value.model_dump(mode='json', exclude=exclude, context=context), ensure_ascii=False, sort_keys=True,
                          separators=(',', ':'), allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
 

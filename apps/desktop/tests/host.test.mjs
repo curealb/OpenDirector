@@ -2,26 +2,26 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { eventSchema, proxyRequest } from '../src/host.mjs';
 import { messages } from '../src/locale.mjs';
+import { migrationMessages } from '../src/migration-locale.mjs';
 import { registerCommand } from '../src/command.mjs';
 import { mkdtemp, readlink, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 test('Host readiness rejects foreign origins and malformed control messages', () => {
-  const ready = { type: 'ready', version: 1, runtime: {} };
+  const ready = { type: 'ready', version: 1, runtime: {}, workspace: '/path/to/workspace' };
   for (const url of ['https://evil.test', 'http://localhost:80', 'http://127.0.0.1:42/?token=x', 'http://u:p@127.0.0.1:42']) {
     assert.equal(eventSchema.safeParse({ ...ready, url }).success, false);
   }
   assert.equal(eventSchema.safeParse({ ...ready, url: 'http://127.0.0.1:23456' }).success, true);
 });
 
-test('Proxy authenticates only the owned Host and streams media range responses', async () => {
-  const host = { url: 'http://127.0.0.1:23456', token: 'private-token' };
+test('Proxy forwards only the owned Host and streams media range responses', async () => {
+  const host = { url: 'http://127.0.0.1:18000' };
   let calls = 0;
   const fetcher = async (url, options) => {
     calls += 1;
     assert.equal(url, host.url + '/api/media');
-    assert.equal(options.headers.get('x-opendirector-desktop'), host.token);
     assert.equal(options.headers.get('range'), 'bytes=2-4');
     assert.equal(options.headers.has('cookie'), false);
     assert.equal(options.redirect, 'manual');
@@ -39,6 +39,10 @@ test('Proxy authenticates only the owned Host and streams media range responses'
 
 test('Native dialogs have matching bilingual keys', () => {
   assert.deepEqual(Object.keys(messages['en-US']).sort(), Object.keys(messages['zh-CN']).sort());
+  for (const key of ['reasons', 'statuses']) {
+    assert.deepEqual(Object.keys(migrationMessages['en-US'][key]).sort(), Object.keys(migrationMessages['zh-CN'][key]).sort());
+  }
+  assert.deepEqual(Object.keys(migrationMessages['en-US']).sort(), Object.keys(migrationMessages['zh-CN']).sort());
 });
 
 test('Command registration preserves existing files and supports repeated installation', async () => {
@@ -56,9 +60,9 @@ test('Command registration preserves existing files and supports repeated instal
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('Proxy never follows redirects carrying the desktop credential', async () => {
+test('Proxy never follows redirects from the local Host', async () => {
   const response = await proxyRequest(new Request('opendirector://app/api/test'),
-    { url: 'http://127.0.0.1:23456', token: 'private' },
+    { url: 'http://127.0.0.1:18000' },
     async () => new Response(null, { status: 302, headers: { location: 'https://other.test' } }));
   assert.equal(response.status, 502);
 });
@@ -93,7 +97,7 @@ test('Proxy can forward the first upload chunk before the producer finishes', as
   producer.enqueue(Uint8Array.of(1, 2, 3));
 
   let firstChunk;
-  const forwarded = proxyRequest(request, { url: 'http://127.0.0.1:12345', token: 'private' },
+  const forwarded = proxyRequest(request, { url: 'http://127.0.0.1:18000' },
     async (_url, options) => {
       assert.equal(options.method, 'PUT');
       assert.equal(options.duplex, 'half');

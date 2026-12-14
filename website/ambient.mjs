@@ -41,6 +41,7 @@ const fragmentSource = `
     light += glow(p, vec2(.045, .19), vec2(.27, .19)) * vec3(.105, .057, .129);
     light += glow(p, vec2(.018, .15), vec2(.21, .065)) * vec3(.071, .049, .045);
     light += glow(p, vec2(.96, .49), vec2(.40, .24)) * vec3(.051, .063, .092);
+    light += glow(p, vec2(.70, .33), vec2(.42, .15)) * vec3(.21, .08, .035);
     light += (grain(gl_FragCoord.xy) - .5) / 255.;
     gl_FragColor = vec4(light, 1.);
   }`;

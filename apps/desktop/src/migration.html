@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="./migration.css">
+  <script defer src="./migration-renderer.js"></script>
+</head>
+<body>
+  <main>
+    <h1 id="title"></h1>
+    <p id="description" role="status"></p>
+    <dl id="paths" hidden>
+      <dt id="source-label"></dt><dd id="source"></dd>
+      <dt id="target-label"></dt><dd id="target"></dd>
+    </dl>
+    <section id="progress" hidden>
+      <label id="progress-label" for="completion"></label>
+      <progress id="completion" max="1"></progress>
+      <p id="current" aria-live="polite"></p>
+    </section>
+    <dl id="counts" hidden></dl>
+    <ul id="details" hidden></ul>
+    <p id="error" role="alert" hidden></p>
+  </main>
+  <footer>
+    <button id="secondary" hidden></button>
+    <button id="primary" hidden></button>
+  </footer>
+</body>
+</html>

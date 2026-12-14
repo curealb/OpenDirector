@@ -1,0 +1,798 @@
+[
+  {
+    "commandId": "610ad444-61ad-4817-a576-cb8cd462e051",
+    "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+    "inputFingerprint": "557bb0640fd23272ec221ad4abae7a37e47323bdaed88e1def816c8f487cd6e8",
+    "status": "rejected",
+    "changed": [],
+    "jobIds": [],
+    "issues": [
+      {
+        "code": "canvas_position_space_required",
+        "message": "新建分组子节点时，请显式指定 positionSpace 为 canvas 或 parent。",
+        "objectId": "a14e4aa7-f0a7-4c88-b893-c99c0a06558c",
+        "field": null
+      }
+    ],
+    "eventCursor": 2
+  },
+  {
+    "commandId": "97fa4dce-e64c-4302-a33f-a3f8dd3a5149",
+    "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+    "inputFingerprint": "ebe8bf3911e0758b0fdb0e733554fcf18c66ba84e7c404424b4295108b058044",
+    "status": "applied",
+    "changed": [
+      {
+        "objectType": "canvas_item",
+        "id": "3535f8ce-76e4-4f97-8114-f6a156193371",
+        "revision": 1
+      },
+      {
+        "objectType": "generation_spec",
+        "id": "32da92cd-62ca-4553-bea0-0ae2d59b159d",
+        "revision": 1
+      }
+    ],
+    "jobIds": [],
+    "issues": [],
+    "eventCursor": 3,
+    "canvasPlacements": [
+      {
+        "itemId": "3535f8ce-76e4-4f97-8114-f6a156193371",
+        "parentId": "702228e1-f0f0-458e-b67e-7b014826abd2",
+        "position": {
+          "x": 50,
+          "y": 50
+        },
+        "canvasPosition": {
+          "x": 450,
+          "y": 350
+        }
+      }
+    ]
+  },
+  {
+    "commandId": "205e1ad8-1abe-4ae7-aed7-9fb421bf68a7",
+    "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+    "inputFingerprint": "b0b28a2f59f15a7bfc2e834ee0202859fdeb2521cc5b67f2bd29ca26814c8848",
+    "status": "applied",
+    "changed": [
+      {
+        "objectType": "canvas_item",
+        "id": "868b0bea-2d6a-420d-a8bc-bddeab7dfb2c",
+        "revision": 1
+      },
+      {
+        "objectType": "generation_spec",
+        "id": "5ddb87db-f460-4130-be22-ecb4da750eaa",
+        "revision": 1
+      }
+    ],
+    "jobIds": [],
+    "issues": [],
+    "eventCursor": 4,
+    "canvasPlacements": [
+      {
+        "itemId": "868b0bea-2d6a-420d-a8bc-bddeab7dfb2c",
+        "parentId": "702228e1-f0f0-458e-b67e-7b014826abd2",
+        "position": {
+          "x": 430,
+          "y": 50
+        },
+        "canvasPosition": {
+          "x": 830,
+          "y": 350
+        }
+      }
+    ]
+  },
+  {
+    "locale": "zh-CN",
+    "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+    "uiCommands": [
+      {
+        "commandId": "1432af72-28c5-4d21-a82a-dfd693cac392",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "type": "creation.batch",
+        "payload": {
+          "operations": [
+            {
+              "type": "canvas.show",
+              "payload": {
+                "item": {
+                  "id": "5f1ac491-60cb-4cd2-bd39-92ba823aab3b",
+                  "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+                  "kind": "group",
+                  "title": "Coordinate group 2",
+                  "position": {
+                    "x": 440,
+                    "y": 340
+                  },
+                  "width": 1000,
+                  "height": 550,
+                  "zIndex": 0,
+                  "locked": false,
+                  "parentId": null,
+                  "binding": {
+                    "role": "container"
+                  }
+                }
+              }
+            },
+            {
+              "type": "generationSpec.create",
+              "payload": {
+                "spec": {
+                  "id": "27fc0224-c2e1-4779-931c-597f478a31f7",
+                  "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+                  "revision": 1,
+                  "purpose": "draft",
+                  "modelConfigId": null,
+                  "prompt": "",
+                  "promptContent": null,
+                  "currentResultId": null,
+                  "kind": "image",
+                  "parameters": {
+                    "size": "auto",
+                    "aspectRatio": null,
+                    "preset": "none",
+                    "responseFormat": "url",
+                    "outputFormat": "png"
+                  }
+                }
+              }
+            },
+            {
+              "type": "canvas.show",
+              "payload": {
+                "positionSpace": "parent",
+                "item": {
+                  "id": "a3b8527a-f7dd-40c0-98e9-373a503963ad",
+                  "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+                  "kind": "image",
+                  "title": "Parent coordinates 2",
+                  "position": {
+                    "x": 50,
+                    "y": 50
+                  },
+                  "width": 320,
+                  "height": 200,
+                  "zIndex": 0,
+                  "locked": false,
+                  "parentId": "5f1ac491-60cb-4cd2-bd39-92ba823aab3b",
+                  "binding": {
+                    "role": "empty",
+                    "draftSpec": {
+                      "objectType": "generation_spec",
+                      "id": "27fc0224-c2e1-4779-931c-597f478a31f7"
+                    },
+                    "manualText": null
+                  }
+                }
+              }
+            },
+            {
+              "type": "generationSpec.create",
+              "payload": {
+                "spec": {
+                  "id": "3ed97ef3-c5f5-49b8-bdec-505999a797dd",
+                  "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+                  "revision": 1,
+                  "purpose": "draft",
+                  "modelConfigId": null,
+                  "prompt": "",
+                  "promptContent": null,
+                  "currentResultId": null,
+                  "kind": "video",
+                  "parameters": {
+                    "videoMode": "first_frame",
+                    "durationSeconds": 5,
+                    "aspectRatio": null,
+                    "generateAudio": true,
+                    "resolution": "auto"
+                  }
+                }
+              }
+            },
+            {
+              "type": "canvas.show",
+              "payload": {
+                "positionSpace": "parent",
+                "item": {
+                  "id": "821c8d42-8c85-4c25-abde-13080d9a5900",
+                  "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+                  "kind": "video",
+                  "title": "Canvas coordinates 2",
+                  "position": {
+                    "x": 430,
+                    "y": 50
+                  },
+                  "width": 320,
+                  "height": 200,
+                  "zIndex": 0,
+                  "locked": false,
+                  "parentId": "5f1ac491-60cb-4cd2-bd39-92ba823aab3b",
+                  "binding": {
+                    "role": "empty",
+                    "draftSpec": {
+                      "objectType": "generation_spec",
+                      "id": "3ed97ef3-c5f5-49b8-bdec-505999a797dd"
+                    },
+                    "manualText": null
+                  }
+                }
+              }
+            },
+            {
+              "type": "generationSpec.setPrompt",
+              "payload": {
+                "specId": "27fc0224-c2e1-4779-931c-597f478a31f7",
+                "prompt": "",
+                "promptContent": []
+              }
+            },
+            {
+              "type": "generationSpec.setPrompt",
+              "payload": {
+                "specId": "3ed97ef3-c5f5-49b8-bdec-505999a797dd",
+                "prompt": "",
+                "promptContent": []
+              }
+            }
+          ]
+        },
+        "expectedVersions": []
+      }
+    ],
+    "reopenedItems": [
+      {
+        "id": "702228e1-f0f0-458e-b67e-7b014826abd2",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "revision": 1,
+        "kind": "group",
+        "title": "Coordinate group",
+        "position": {
+          "x": 400,
+          "y": 300
+        },
+        "width": 1000,
+        "height": 550,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": null,
+        "tags": [],
+        "binding": {
+          "role": "container"
+        }
+      },
+      {
+        "id": "3535f8ce-76e4-4f97-8114-f6a156193371",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "revision": 1,
+        "kind": "image",
+        "title": "Parent coordinates",
+        "position": {
+          "x": 50,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "702228e1-f0f0-458e-b67e-7b014826abd2",
+        "tags": [],
+        "binding": {
+          "role": "generation",
+          "objectRef": {
+            "objectType": "generation_spec",
+            "id": "32da92cd-62ca-4553-bea0-0ae2d59b159d"
+          },
+          "materialOverride": null
+        },
+        "editors": []
+      },
+      {
+        "id": "868b0bea-2d6a-420d-a8bc-bddeab7dfb2c",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "revision": 1,
+        "kind": "video",
+        "title": "Canvas coordinates",
+        "position": {
+          "x": 430,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "702228e1-f0f0-458e-b67e-7b014826abd2",
+        "tags": [],
+        "binding": {
+          "role": "generation",
+          "objectRef": {
+            "objectType": "generation_spec",
+            "id": "5ddb87db-f460-4130-be22-ecb4da750eaa"
+          },
+          "materialOverride": null
+        },
+        "editors": []
+      },
+      {
+        "id": "5f1ac491-60cb-4cd2-bd39-92ba823aab3b",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "revision": 1,
+        "kind": "group",
+        "title": "Coordinate group 2",
+        "position": {
+          "x": 440,
+          "y": 340
+        },
+        "width": 1000,
+        "height": 550,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": null,
+        "tags": [],
+        "binding": {
+          "role": "container"
+        }
+      },
+      {
+        "id": "a3b8527a-f7dd-40c0-98e9-373a503963ad",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "revision": 1,
+        "kind": "image",
+        "title": "Parent coordinates 2",
+        "position": {
+          "x": 50,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "5f1ac491-60cb-4cd2-bd39-92ba823aab3b",
+        "tags": [],
+        "binding": {
+          "role": "empty",
+          "draftSpec": {
+            "objectType": "generation_spec",
+            "id": "27fc0224-c2e1-4779-931c-597f478a31f7"
+          },
+          "manualText": null
+        },
+        "editors": []
+      },
+      {
+        "id": "821c8d42-8c85-4c25-abde-13080d9a5900",
+        "projectId": "d34efaa4-d7d2-4fc9-8add-43bc4aae8e4a",
+        "revision": 1,
+        "kind": "video",
+        "title": "Canvas coordinates 2",
+        "position": {
+          "x": 430,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "5f1ac491-60cb-4cd2-bd39-92ba823aab3b",
+        "tags": [],
+        "binding": {
+          "role": "empty",
+          "draftSpec": {
+            "objectType": "generation_spec",
+            "id": "3ed97ef3-c5f5-49b8-bdec-505999a797dd"
+          },
+          "manualText": null
+        },
+        "editors": []
+      }
+    ]
+  },
+  {
+    "commandId": "33c71343-8fd2-4461-8ccf-07eee54f64d9",
+    "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+    "inputFingerprint": "b24a89bf9371c0a5595e4334c8e68ab563e4ca4f1dfc225563367e3f005c342c",
+    "status": "rejected",
+    "changed": [],
+    "jobIds": [],
+    "issues": [
+      {
+        "code": "canvas_position_space_required",
+        "message": "Specify canvas or parent positionSpace when creating an item inside a group.",
+        "objectId": "7a24470e-2838-45ca-8676-61b997e79782",
+        "field": null
+      }
+    ],
+    "eventCursor": 2
+  },
+  {
+    "commandId": "7e57b8ec-bd1f-4217-ada5-a7d08fbe6704",
+    "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+    "inputFingerprint": "b395d792d596edc0caf69cb34ad1933b52494dff10753098431a8c4e3abd13d1",
+    "status": "applied",
+    "changed": [
+      {
+        "objectType": "canvas_item",
+        "id": "9fc031d3-6929-4e79-9825-ad7086efae10",
+        "revision": 1
+      },
+      {
+        "objectType": "generation_spec",
+        "id": "67fec197-a7a2-4a32-b341-964f05b20329",
+        "revision": 1
+      }
+    ],
+    "jobIds": [],
+    "issues": [],
+    "eventCursor": 3,
+    "canvasPlacements": [
+      {
+        "itemId": "9fc031d3-6929-4e79-9825-ad7086efae10",
+        "parentId": "de67323d-361d-4c2d-afc4-fb6f9d944adc",
+        "position": {
+          "x": 50,
+          "y": 50
+        },
+        "canvasPosition": {
+          "x": 450,
+          "y": 350
+        }
+      }
+    ]
+  },
+  {
+    "commandId": "5c6bb866-2d6e-4794-b5c8-80b3366ff1ef",
+    "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+    "inputFingerprint": "330cc7a53f6fcf134e8c191b39743994ecaee65cfaba3788906af6ee47066b10",
+    "status": "applied",
+    "changed": [
+      {
+        "objectType": "canvas_item",
+        "id": "c90dcb43-5ee1-43e4-95c3-ace3d3fe7459",
+        "revision": 1
+      },
+      {
+        "objectType": "generation_spec",
+        "id": "51a51e5f-d34c-4ef5-976a-f5ffd8ec89c3",
+        "revision": 1
+      }
+    ],
+    "jobIds": [],
+    "issues": [],
+    "eventCursor": 4,
+    "canvasPlacements": [
+      {
+        "itemId": "c90dcb43-5ee1-43e4-95c3-ace3d3fe7459",
+        "parentId": "de67323d-361d-4c2d-afc4-fb6f9d944adc",
+        "position": {
+          "x": 430,
+          "y": 50
+        },
+        "canvasPosition": {
+          "x": 830,
+          "y": 350
+        }
+      }
+    ]
+  },
+  {
+    "locale": "en-US",
+    "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+    "uiCommands": [
+      {
+        "commandId": "c1f8ba0b-d36c-4481-a0cb-9f70ec6cd0ee",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "type": "creation.batch",
+        "payload": {
+          "operations": [
+            {
+              "type": "canvas.show",
+              "payload": {
+                "item": {
+                  "id": "7e774518-58c9-4894-bc8f-fdd1be0b25e2",
+                  "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+                  "kind": "group",
+                  "title": "Coordinate group 2",
+                  "position": {
+                    "x": 440,
+                    "y": 340
+                  },
+                  "width": 1000,
+                  "height": 550,
+                  "zIndex": 0,
+                  "locked": false,
+                  "parentId": null,
+                  "binding": {
+                    "role": "container"
+                  }
+                }
+              }
+            },
+            {
+              "type": "generationSpec.create",
+              "payload": {
+                "spec": {
+                  "id": "6f65a075-077d-4b36-a123-19e250e30d2b",
+                  "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+                  "revision": 1,
+                  "purpose": "draft",
+                  "modelConfigId": null,
+                  "prompt": "",
+                  "promptContent": null,
+                  "currentResultId": null,
+                  "kind": "image",
+                  "parameters": {
+                    "size": "auto",
+                    "aspectRatio": null,
+                    "preset": "none",
+                    "responseFormat": "url",
+                    "outputFormat": "png"
+                  }
+                }
+              }
+            },
+            {
+              "type": "canvas.show",
+              "payload": {
+                "positionSpace": "parent",
+                "item": {
+                  "id": "43ebc526-8086-4c9c-a5e8-7a8ba400aae4",
+                  "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+                  "kind": "image",
+                  "title": "Parent coordinates 2",
+                  "position": {
+                    "x": 50,
+                    "y": 50
+                  },
+                  "width": 320,
+                  "height": 200,
+                  "zIndex": 0,
+                  "locked": false,
+                  "parentId": "7e774518-58c9-4894-bc8f-fdd1be0b25e2",
+                  "binding": {
+                    "role": "empty",
+                    "draftSpec": {
+                      "objectType": "generation_spec",
+                      "id": "6f65a075-077d-4b36-a123-19e250e30d2b"
+                    },
+                    "manualText": null
+                  }
+                }
+              }
+            },
+            {
+              "type": "generationSpec.create",
+              "payload": {
+                "spec": {
+                  "id": "fd255c99-e529-43d3-8e8e-1d22e9ece982",
+                  "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+                  "revision": 1,
+                  "purpose": "draft",
+                  "modelConfigId": null,
+                  "prompt": "",
+                  "promptContent": null,
+                  "currentResultId": null,
+                  "kind": "video",
+                  "parameters": {
+                    "videoMode": "first_frame",
+                    "durationSeconds": 5,
+                    "aspectRatio": null,
+                    "generateAudio": true,
+                    "resolution": "auto"
+                  }
+                }
+              }
+            },
+            {
+              "type": "canvas.show",
+              "payload": {
+                "positionSpace": "parent",
+                "item": {
+                  "id": "85623753-ed38-4c0f-830a-064c9d1f8b34",
+                  "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+                  "kind": "video",
+                  "title": "Canvas coordinates 2",
+                  "position": {
+                    "x": 430,
+                    "y": 50
+                  },
+                  "width": 320,
+                  "height": 200,
+                  "zIndex": 0,
+                  "locked": false,
+                  "parentId": "7e774518-58c9-4894-bc8f-fdd1be0b25e2",
+                  "binding": {
+                    "role": "empty",
+                    "draftSpec": {
+                      "objectType": "generation_spec",
+                      "id": "fd255c99-e529-43d3-8e8e-1d22e9ece982"
+                    },
+                    "manualText": null
+                  }
+                }
+              }
+            },
+            {
+              "type": "generationSpec.setPrompt",
+              "payload": {
+                "specId": "6f65a075-077d-4b36-a123-19e250e30d2b",
+                "prompt": "",
+                "promptContent": []
+              }
+            },
+            {
+              "type": "generationSpec.setPrompt",
+              "payload": {
+                "specId": "fd255c99-e529-43d3-8e8e-1d22e9ece982",
+                "prompt": "",
+                "promptContent": []
+              }
+            }
+          ]
+        },
+        "expectedVersions": []
+      }
+    ],
+    "reopenedItems": [
+      {
+        "id": "de67323d-361d-4c2d-afc4-fb6f9d944adc",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "revision": 1,
+        "kind": "group",
+        "title": "Coordinate group",
+        "position": {
+          "x": 400,
+          "y": 300
+        },
+        "width": 1000,
+        "height": 550,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": null,
+        "tags": [],
+        "binding": {
+          "role": "container"
+        }
+      },
+      {
+        "id": "9fc031d3-6929-4e79-9825-ad7086efae10",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "revision": 1,
+        "kind": "image",
+        "title": "Parent coordinates",
+        "position": {
+          "x": 50,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "de67323d-361d-4c2d-afc4-fb6f9d944adc",
+        "tags": [],
+        "binding": {
+          "role": "generation",
+          "objectRef": {
+            "objectType": "generation_spec",
+            "id": "67fec197-a7a2-4a32-b341-964f05b20329"
+          },
+          "materialOverride": null
+        },
+        "editors": []
+      },
+      {
+        "id": "c90dcb43-5ee1-43e4-95c3-ace3d3fe7459",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "revision": 1,
+        "kind": "video",
+        "title": "Canvas coordinates",
+        "position": {
+          "x": 430,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "de67323d-361d-4c2d-afc4-fb6f9d944adc",
+        "tags": [],
+        "binding": {
+          "role": "generation",
+          "objectRef": {
+            "objectType": "generation_spec",
+            "id": "51a51e5f-d34c-4ef5-976a-f5ffd8ec89c3"
+          },
+          "materialOverride": null
+        },
+        "editors": []
+      },
+      {
+        "id": "7e774518-58c9-4894-bc8f-fdd1be0b25e2",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "revision": 1,
+        "kind": "group",
+        "title": "Coordinate group 2",
+        "position": {
+          "x": 440,
+          "y": 340
+        },
+        "width": 1000,
+        "height": 550,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": null,
+        "tags": [],
+        "binding": {
+          "role": "container"
+        }
+      },
+      {
+        "id": "43ebc526-8086-4c9c-a5e8-7a8ba400aae4",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "revision": 1,
+        "kind": "image",
+        "title": "Parent coordinates 2",
+        "position": {
+          "x": 50,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "7e774518-58c9-4894-bc8f-fdd1be0b25e2",
+        "tags": [],
+        "binding": {
+          "role": "empty",
+          "draftSpec": {
+            "objectType": "generation_spec",
+            "id": "6f65a075-077d-4b36-a123-19e250e30d2b"
+          },
+          "manualText": null
+        },
+        "editors": []
+      },
+      {
+        "id": "85623753-ed38-4c0f-830a-064c9d1f8b34",
+        "projectId": "d51611d8-014d-4c55-98db-4b9c802395da",
+        "revision": 1,
+        "kind": "video",
+        "title": "Canvas coordinates 2",
+        "position": {
+          "x": 430,
+          "y": 50
+        },
+        "width": 320,
+        "height": 200,
+        "zIndex": 0,
+        "locked": false,
+        "visible": true,
+        "parentId": "7e774518-58c9-4894-bc8f-fdd1be0b25e2",
+        "tags": [],
+        "binding": {
+          "role": "empty",
+          "draftSpec": {
+            "objectType": "generation_spec",
+            "id": "fd255c99-e529-43d3-8e8e-1d22e9ece982"
+          },
+          "manualText": null
+        },
+        "editors": []
+      }
+    ]
+  }
+]

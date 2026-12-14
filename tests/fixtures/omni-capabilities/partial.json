@@ -482,7 +482,10 @@
           "image.segment": "unknown",
           "video.matting": "unknown",
           "video.motion_capture": "unknown",
+          "video.camera": "unknown",
+          "video.body_capture": "unknown",
           "audio.score": "unknown",
+          "audio.transcribe": "unknown",
           "image.cutout": "unknown",
           "audio.separate": "unknown"
         },
@@ -1028,7 +1031,10 @@
           "image.segment": "unknown",
           "video.matting": "unknown",
           "video.motion_capture": "unknown",
+          "video.camera": "unknown",
+          "video.body_capture": "unknown",
           "audio.score": "unknown",
+          "audio.transcribe": "unknown",
           "image.cutout": "unknown",
           "audio.separate": "unknown"
         },
@@ -1415,7 +1421,10 @@
           "image.segment": "unknown",
           "video.matting": "unknown",
           "video.motion_capture": "unknown",
+          "video.camera": "unknown",
+          "video.body_capture": "unknown",
           "audio.score": "unknown",
+          "audio.transcribe": "unknown",
           "image.cutout": "unknown",
           "audio.separate": "unknown"
         },
@@ -1789,7 +1798,10 @@
           "image.segment": "unknown",
           "video.matting": "unknown",
           "video.motion_capture": "unknown",
+          "video.camera": "unknown",
+          "video.body_capture": "unknown",
           "audio.score": "unknown",
+          "audio.transcribe": "unknown",
           "image.cutout": "unknown",
           "audio.separate": "unknown"
         },

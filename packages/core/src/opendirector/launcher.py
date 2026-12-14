@@ -3,10 +3,12 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import time
+import threading
 import urllib.error
 import urllib.request
 
@@ -68,6 +70,13 @@ def video_gateway_listen(config: Path, taken: set[int]) -> tuple[str, int]:
     return host, port
 
 
+def print_status(message: str, fallback: str) -> None:
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        print(fallback, flush=True)
+
+
 def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level: str = "info",
           video_gateway: Path | None = None) -> int:
     if not 1 <= port <= 65535 or not 1 <= web_port <= 65535:
@@ -82,10 +91,17 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
     workspace.mkdir(parents=True, exist_ok=True)
     environment = {**os.environ, "OPENDIRECTOR_ROOT": str(workspace), "OPENDIRECTOR_API_URL": f"http://127.0.0.1:{port}"}
     source_paths = [str(ROOT / "packages/core/src"), str(ROOT / "apps/api/src")] if ROOT else []
+    environment["OPENDIRECTOR_DEVELOPMENT"] = "1" if mode == "dev" else "0"
     if environment.get("PYTHONPATH"):
         source_paths.append(environment["PYTHONPATH"])
     environment["PYTHONPATH"] = os.pathsep.join(source_paths)
     processes = []
+    previous_signals = {}
+    if threading.current_thread() is threading.main_thread():
+        def request_stop(*_):
+            raise KeyboardInterrupt()
+        for sig in (signal.SIGINT, signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, 'SIGHUP') else [])):
+            previous_signals[sig] = signal.signal(sig, request_stop)
     try:
         # Fail before spawning anything: a bound port must name the real remedy.
         require_free_port(port, "--port")
@@ -96,9 +112,11 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
         if gateway_config:
             gateway_host, gateway_port = video_gateway_listen(gateway_config, {port, web_port} if mode == "dev" else {port})
             gateway = subprocess.Popen([sys.executable, "-m", "opendirector.video_gateway", str(gateway_config), "--log-level", log_level],
-                                       cwd=workspace, env=environment)
+                                       cwd=workspace, env=environment, start_new_session=os.name != 'nt')
             processes.append(gateway)
-        api = subprocess.Popen([sys.executable, "-m", "opendirector_api.server", "--port", str(port), "--log-level", log_level], cwd=workspace, env=environment)
+        api = subprocess.Popen([sys.executable, "-m", "opendirector_api.server", "--port", str(port), "--log-level", log_level,
+                                "--parent-control"], cwd=workspace, env=environment, stdin=subprocess.PIPE,
+                               start_new_session=os.name != 'nt')
         processes.append(api)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         for _ in range(600):
@@ -124,7 +142,9 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
             else:
                 raise RuntimeError("Timed out waiting for the video gateway. / 等待视频转发层启动超时。")
             address = f"[{gateway_host}]" if ":" in gateway_host else gateway_host
-            print(f"Video gateway / 视频转发层: http://{address}:{gateway_port}/v1  ({gateway_config})", flush=True)
+            gateway_url = f"http://{address}:{gateway_port}/v1"
+            print_status(f"Video gateway / 视频转发层: {gateway_url}  ({gateway_config})",
+                         f"Video gateway: {gateway_url}")
         if mode == "dev":
             node = shutil.which("node")
             vite = ROOT / "node_modules/vite/bin/vite.js"
@@ -133,8 +153,9 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
             # Own the Vite process directly so stopping the launcher cannot leave
             # an npm child serving an obsolete API address in the background.
             command = [node, str(vite), "--host", "127.0.0.1", "--port", str(web_port)]
-            processes.append(subprocess.Popen(command, cwd=ROOT, env=environment))
-        print(f"OpenDirector: http://127.0.0.1:{web_port if mode == 'dev' else port}  (Ctrl+C 退出)", flush=True)
+            processes.append(subprocess.Popen(command, cwd=ROOT, env=environment, start_new_session=os.name != 'nt'))
+        url = f"http://127.0.0.1:{web_port if mode == 'dev' else port}"
+        print_status(f"OpenDirector: {url}  (Ctrl+C 退出)", f"OpenDirector: {url}  (Ctrl+C to stop)")
         while all(process.poll() is None for process in processes):
             time.sleep(0.3)
         return next((process.returncode for process in processes if process.returncode), 0)
@@ -144,12 +165,27 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
         print(str(error), file=sys.stderr)
         return 1
     finally:
-        for process in reversed(processes):
-            if process.poll() is None:
-                process.terminate()
-        for process in processes:
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        for sig in previous_signals:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            for process in reversed(processes):
+                if process.stdin:
+                    process.stdin.close()
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+            deadline = time.monotonic() + 25
+            for process in processes:
+                try:
+                    process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+        finally:
+            for sig, handler in previous_signals.items():
+                signal.signal(sig, handler)

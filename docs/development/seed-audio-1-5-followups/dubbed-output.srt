@@ -1,0 +1,7 @@
+1
+00:00:00,400 --> 00:00:02,100
+Hi, I'm Whale Girl!
+
+2
+00:00:02,500 --> 00:00:06,015
+Today, I'll break down the million-dollar Riemann Hypothesis for you!

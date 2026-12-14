@@ -4,19 +4,31 @@ on:
   pull_request:
     paths:
       - 'website/**'
+      - 'apps/desktop/src/releases.mjs'
       - 'scripts/build-website.sh'
       - 'tests/browser/engine.mjs'
       - 'docs/guides/assets/dota2-short-film-canvas.jpg'
       - 'docs/guides/assets/dota2-short-film.mp4'
+      - 'docs/guides/assets/opendirector-creative-agent-poster.jpg'
+      - 'docs/guides/assets/dsh-plugin-install.jpg'
+      - 'docs/guides/assets/opendirector-wechat-group-3.png'
+      - 'docs/guides/assets/star-opendirector.gif'
+      - 'docs/guides/assets/star-opendirector.png'
       - '.github/workflows/website.yml'
   push:
     branches: [main]
     paths:
       - 'website/**'
+      - 'apps/desktop/src/releases.mjs'
       - 'scripts/build-website.sh'
       - 'tests/browser/engine.mjs'
       - 'docs/guides/assets/dota2-short-film-canvas.jpg'
       - 'docs/guides/assets/dota2-short-film.mp4'
+      - 'docs/guides/assets/opendirector-creative-agent-poster.jpg'
+      - 'docs/guides/assets/dsh-plugin-install.jpg'
+      - 'docs/guides/assets/opendirector-wechat-group-3.png'
+      - 'docs/guides/assets/star-opendirector.gif'
+      - 'docs/guides/assets/star-opendirector.png'
       - '.github/workflows/website.yml'
   release:
     types: [published]

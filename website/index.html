@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{title}}</title>
   <meta name="description" content="{{description}}">
+  <meta name="theme-color" content="#070a12">
   <link rel="canonical" href="{{canonical}}">
   {{alternates}}
   <meta property="og:type" content="website">
@@ -22,37 +23,64 @@
   <script type="module" src="{{siteRoot}}ambient.mjs"></script>
 </head>
 <body id="page-top">
+  <a class="skip" href="#main">{{skip}}</a>
   <header class="top">
     <a class="brand" href="#page-top"><img src="{{siteRoot}}logo.png" width="26" height="26" alt="">OpenDirector</a>
     <nav class="nav" aria-label="{{navigation}}">
-      <div class="languages" role="group" aria-label="{{language}}">
-        <a href="{{chineseHref}}" lang="zh-CN" data-lang="zh-CN"{{chineseCurrent}}>中文</a>
-        <a href="{{englishHref}}" lang="en-US" data-lang="en-US"{{englishCurrent}}>EN</a>
+      <div class="sections">
+        <a href="#features">{{navFeatures}}</a>
+        <a href="#motion-studio">{{navMotion}}</a>
+        <a href="#film">{{navFilm}}</a>
+        <a href="#install">{{navInstall}}</a>
+        <a href="#community">{{navCommunity}}</a>
+        <a class="nav-guides" href="{{guidesHref}}">{{navGuides}}</a>
       </div>
-      <div class="scroll-actions" inert>
-        <a class="nav-github" href="https://github.com/ThinkFlowLab/OpenDirector">
-          <svg aria-hidden="true" fill="currentColor" width="16" height="16" viewBox="0 0 16 16"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/></svg>
-          <span>GitHub</span>
-        </a>
+      <div class="slot">
+        <div class="languages" role="group" aria-label="{{language}}">
+          <a href="{{chineseHref}}" lang="zh-CN" data-lang="zh-CN"{{chineseCurrent}}>中文</a>
+          <a href="{{englishHref}}" lang="en-US" data-lang="en-US"{{englishCurrent}}>EN</a>
+        </div>
+        <div class="scroll-actions" inert>
+          <a class="nav-github" href="{{repositoryHref}}">{{githubIcon}}<span>GitHub</span></a>
+        </div>
       </div>
     </nav>
   </header>
-  <main>
+  <main id="main">
     <div class="opening">
       <div class="hero-light" aria-hidden="true"><canvas></canvas></div>
+      <div class="hero-backdrop" aria-hidden="true"><img src="{{siteRoot}}poster.jpg" alt="" width="2720" height="1530" fetchpriority="high"></div>
       <section class="shell hero" aria-labelledby="headline">
+        <a class="eyebrow" href="{{releaseHref}}"{{releaseBadgeHidden}}><svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 1.2 9.5 6.5 14.8 8 9.5 9.5 8 14.8 6.5 9.5 1.2 8 6.5 6.5Z"/></svg>{{releaseBadge}}</a>
         <h1 id="headline">OpenDirector</h1>
-        <p class="tagline">{{headline}}</p>
+        <p class="tagline">{{headlineHtml}}</p>
         <p class="intro">{{intro}}</p>
-        <div class="actions" id="download">
-          <a class="primary" href="#install-heading"{{primaryHidden}}>{{source}}</a>
-          <details{{menuHidden}}>
-            <summary class="primary"><span>{{downloads}}</span></summary>
-            <div class="download-panel">
-              <ul>{{desktopOptions}}</ul>
-            </div>
-          </details>
+        <div class="hero-cta">
+          <div class="actions" id="download">
+            <a class="primary" href="#install-heading"{{primaryHidden}}>{{source}}</a>
+            <details{{menuHidden}}>
+              <summary class="primary"><span>{{downloads}}</span></summary>
+              <div class="download-panel">
+                <ul>{{desktopOptions}}</ul>
+              </div>
+            </details>
+          </div>
+          <a class="ghost" href="#film">{{watchFilm}}</a>
+          <a class="ghost" href="{{repositoryHref}}">{{githubIcon}}{{github}}</a>
         </div>
+        <ul class="hero-meta">
+          <li>{{localFirst}}</li>
+          <li>{{openSource}}</li>
+          <li class="hero-models">
+            <div class="hero-model-options">
+              <span>{{selfHostedModels}}</span>
+              <div>
+                <span>{{cloudModels}}</span>
+                <ul class="hero-cloud-models" role="list">{{cloudVideoModels}}</ul>
+              </div>
+            </div>
+          </li>
+        </ul>
       </section>
       <figure class="shell preview">
         <div class="canvas-stage">
@@ -69,14 +97,56 @@
         </figcaption>
       </figure>
     </div>
-    <section class="shell workflow" id="film" aria-labelledby="workflow-heading">
-      <div class="film-heading">
-        <h2 id="workflow-heading">{{workflow}}</h2>
+    <div class="reel" aria-hidden="true">{{reel}}</div>
+
+    <section class="shell section promo" id="promo" aria-labelledby="promo-heading">
+      <div class="section-head" data-reveal>
+        <p class="label">{{promoEyebrow}}</p>
+        <h2 id="promo-heading">{{promoTitle}}</h2>
+        <p>{{promoIntro}}</p>
+      </div>
+      <figure class="promo-video" data-reveal>
+        <video controls playsinline preload="none" width="1920" height="1080" poster="{{siteRoot}}promo/poster.jpg" src="{{siteRoot}}promo/promo.mp4" aria-labelledby="promo-heading"></video>
+        <figcaption>{{promoSpec}}</figcaption>
+      </figure>
+    </section>
+
+    <p class="shell workflow-intro" id="workflow">{{workflowIntro}}</p>
+
+    <section class="shell section" id="features" aria-labelledby="features-heading">
+      <div class="section-head" data-reveal>
+        <p class="label">{{featuresEyebrow}}</p>
+        <h2 id="features-heading">{{featuresTitle}}</h2>
+        <p>{{featuresIntro}}</p>
+      </div>
+      <div class="bento" data-reveal>{{features}}</div>
+      <div class="guide-actions">{{guideLinks}}</div>
+    </section>
+
+    <section class="studio-band" id="motion-studio" aria-labelledby="motion-heading">
+      <div class="shell studio">
+        <div class="studio-copy" data-reveal>
+          <p class="label">{{motionEyebrow}}</p>
+          <h2 id="motion-heading">{{motionTitle}}</h2>
+          <p class="lead">{{motionIntro}}</p>
+          <ul class="studio-points">{{motionPoints}}</ul>
+        </div>
+        <figure class="studio-video" data-reveal>
+          <video controls playsinline preload="none" width="1920" height="1080" poster="{{siteRoot}}motion/poster.jpg" src="{{siteRoot}}motion/motion-studio-demo.mp4" aria-labelledby="motion-heading"></video>
+          <figcaption>{{motionSpec}}</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="shell section film" id="film" aria-labelledby="film-heading">
+      <div class="section-head" data-reveal>
+        <p class="label">{{filmEyebrow}}</p>
+        <h2 id="film-heading">{{filmTitle}}</h2>
         <p>{{filmIntro}}</p>
       </div>
-      <div class="screening">
+      <div class="screening" data-reveal>
         <div class="film-player">
-          <video controls playsinline preload="none" width="1280" height="720" src="{{siteRoot}}film/we-can-still-win.mp4" poster="{{siteRoot}}film/poster.jpg" aria-labelledby="workflow-heading"></video>
+          <video controls playsinline preload="none" width="1280" height="720" src="{{siteRoot}}film/we-can-still-win.mp4" poster="{{siteRoot}}film/poster.jpg" aria-labelledby="film-heading"></video>
           <div class="film-spec"><span>{{finalCut}}</span><span>01:00 · 720p · 24 fps</span></div>
         </div>
         <div class="shot-board">
@@ -109,11 +179,44 @@
           </div>
         </div>
       </div>
+      <p class="film-note" data-reveal>{{filmNote}}</p>
     </section>
-    <section class="shell install" aria-labelledby="install-heading">
-      <h2 id="install-heading">{{otherInstall}}</h2>
-      <div class="install-methods">
-        <article>
+
+    <section class="shell section" id="news" aria-labelledby="news-heading">
+      <div class="section-head" data-reveal>
+        <p class="label">{{newsEyebrow}}</p>
+        <h2 id="news-heading">{{newsTitle}}</h2>
+      </div>
+      <div class="news" data-reveal>{{newsItems}}</div>
+    </section>
+
+    <section class="shell section install" id="install" aria-labelledby="install-heading">
+      <div class="section-head" data-reveal>
+        <p class="label">{{installEyebrow}}</p>
+        <h2 id="install-heading">{{installTitle}}</h2>
+        <p>{{installIntro}}</p>
+      </div>
+      <div class="install-methods" data-reveal>
+        <article class="method method-desktop">
+          <h3>{{desktopTitle}}</h3>
+          <p>{{desktopBody}}</p>
+          <div class="desktop-list">{{desktopButtons}}</div>
+        </article>
+        <article class="method">
+          <h3>{{pipTitle}}</h3>
+          <p>{{pipBody}}</p>
+          <div class="install-snippet">
+            <code>{{pipCommand}}</code>
+            <button type="button" data-copy aria-live="polite">{{copy}}</button>
+          </div>
+          <p>{{pipStart}} <code>opendirector serve</code></p>
+        </article>
+        <article class="method">
+          <h3>{{dshTitle}}</h3>
+          <p>{{dshBody}}</p>
+          <a class="guide-link" href="{{dshHref}}">{{dshLink}}<span class="guide-preview"><img src="{{siteRoot}}dsh-install.jpg" alt="" width="1600" height="988" loading="lazy"></span></a>
+        </article>
+        <article class="method">
           <h3>{{aiInstall}}</h3>
           <p>{{aiBody}}</p>
           <div class="install-snippet">
@@ -121,23 +224,88 @@
             <button type="button" data-copy aria-live="polite">{{copy}}</button>
           </div>
         </article>
-        <article>
+        <article class="method">
           <h3>{{source}}</h3>
           <p>{{sourceBody}}</p>
           <div class="install-snippet">
-            <code>git clone https://github.com/ThinkFlowLab/OpenDirector.git</code>
+            <code>{{sourceCommands}}</code>
             <button type="button" data-copy aria-live="polite">{{copy}}</button>
           </div>
           <a href="{{installHref}}">{{guide}}</a>
         </article>
       </div>
+      <p class="install-note" data-reveal>{{renderNote}}</p>
+    </section>
+
+    <section class="shell section community" id="community" aria-labelledby="community-heading">
+      <div class="section-head" data-reveal>
+        <p class="label">{{communityEyebrow}}</p>
+        <h2 id="community-heading">{{communityTitle}}</h2>
+      </div>
+      <div class="community-grid" data-reveal>
+        <div class="docs">
+          <h3>{{docsTitle}}</h3>
+          <ul class="doc-list">{{docs}}</ul>
+        </div>
+        <div class="join">
+          <h3>{{joinTitle}}</h3>
+          <div class="join-cards">
+            <a class="join-card" href="https://space.bilibili.com/3747582748658251">
+              {{tvIcon}}
+              <span><strong>{{bilibili}}</strong><span>{{bilibiliBody}}</span></span>
+            </a>
+            <a class="join-card star-card" href="{{repositoryHref}}">
+              <picture>
+                <source media="(prefers-reduced-motion: reduce)" srcset="{{siteRoot}}star.png">
+                <img src="{{siteRoot}}star.gif" alt="{{starAlt}}" width="960" height="560" loading="lazy">
+              </picture>
+              <span class="star-text"><strong>{{starTitle}}</strong><span>{{starBody}}</span></span>
+            </a>
+            <figure class="wechat">
+              <img src="{{siteRoot}}community-wechat.png" alt="" width="720" height="1140" loading="lazy">
+              <figcaption><strong>{{wechatTitle}}</strong>{{wechatBody}}</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
   <footer class="shell footer">
-    <span>OpenDirector</span>
-    {{desktopNotes}}
-    <a href="{{aiInstallHref}}">{{aiInstall}}</a>
-    <a href="{{installHref}}">{{guide}}</a>
+    <div class="footer-brand">
+      <a class="brand" href="#page-top"><img src="{{siteRoot}}logo.png" width="26" height="26" alt="">OpenDirector</a>
+      <p>{{headlineStart}}{{headlineAccent}}{{headlineEnd}}</p>
+    </div>
+    <nav class="footer-links" aria-label="{{footerNav}}">
+      <div>
+        <h3>{{footerProduct}}</h3>
+        <ul>
+          <li><a href="#features">{{navFeatures}}</a></li>
+          <li><a href="#motion-studio">{{navMotion}}</a></li>
+          <li><a href="#film">{{navFilm}}</a></li>
+          <li><a href="#news">{{newsTitle}}</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>{{footerGet}}</h3>
+        <ul>
+          <li><a href="#download">{{shortDownload}}</a></li>
+          <li><a href="{{aiInstallHref}}">{{aiInstall}}</a></li>
+          <li><a href="{{installHref}}">{{guide}}</a></li>
+        </ul>
+      </div>
+      <div>
+        <h3>{{joinTitle}}</h3>
+        <ul>
+          <li><a href="{{repositoryHref}}">GitHub</a></li>
+          <li><a href="https://space.bilibili.com/3747582748658251">{{bilibili}}</a></li>
+          <li><a href="#community">{{wechatTitle}}</a></li>
+        </ul>
+      </div>
+    </nav>
+    <div class="footer-bottom">
+      <a href="{{licenseHref}}">{{license}}</a>
+      {{desktopNotes}}
+    </div>
   </footer>
 </body>
 </html>

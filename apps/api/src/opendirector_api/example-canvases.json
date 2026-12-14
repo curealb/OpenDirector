@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-17T06:40:00Z",
+  "updatedAt": "2026-12-11T02:50:00Z",
   "items": [
     {
       "id": "image-canvas",
@@ -12,12 +12,13 @@
         "zh-CN": "图片生成、主体替换与参考素材的入门示例",
         "en-US": "Image generation, subject replacement and references"
       },
-      "url": "https://lz.qaiu.top/parser?url=https://wwbks.lanzouv.com/i1BWT4ga8c6h&pwd=4b6t",
+      "url": "https://lz.qaiu.top/parser?url=https://pan.quark.cn/s/3e10a6c3591b",
       "filename": "图像创作示例画布.zip",
       "bytes": 27582888,
       "contentKind": "zip-wrapper",
       "inner": {
         "entry": "图像创作示例画布.canvas",
+        "sha256": "60f40d2aaa54b65724081efab1b58b0e41f0dd78d6793dcf95ea9ee3dd97f911",
         "bytes": 27689522,
         "archiveVersion": 2,
         "assets": 5,
@@ -34,12 +35,13 @@
         "zh-CN": "时间线、文生视频与图生视频的组合示例",
         "en-US": "Timeline with text-to-video and image-to-video"
       },
-      "url": "https://lz.qaiu.top/parser?url=https://wwbks.lanzouv.com/iUPML4ga8bch&pwd=905a",
+      "url": "https://lz.qaiu.top/parser?url=https://pan.quark.cn/s/cd71337cbb1f",
       "filename": "视频创作示例画布.zip",
       "bytes": 26086524,
       "contentKind": "zip-wrapper",
       "inner": {
         "entry": "视频创作示例画布.canvas",
+        "sha256": "76b10a86f0900816095c2b03c7533514db7fbe4ee968fe8338da55905e1cd8e5",
         "bytes": 26128975,
         "archiveVersion": 2,
         "assets": 9,

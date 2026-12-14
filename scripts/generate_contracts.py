@@ -119,9 +119,9 @@ def artifacts():
     catalogs = {'input': schema_catalog('validation', definitions), 'output': schema_catalog('serialization', definitions)}
     document = {'contractVersion': 1, 'projectFormat': 'opendirector-project', 'projectFormatVersion': 2, **catalogs}
     return {
-        ROOT / 'src/contracts/creation.schema.json': json.dumps(document, ensure_ascii=False, indent=2) + '\n',
-        ROOT / 'src/contracts/generated.ts': typescript(catalogs, definitions),
-        ROOT / 'src/contracts/ruleFacts.generated.ts': typescript_module(),
+        ROOT / 'apps/web/src/contracts/creation.schema.json': json.dumps(document, ensure_ascii=False, indent=2) + '\n',
+        ROOT / 'apps/web/src/contracts/generated.ts': typescript(catalogs, definitions),
+        ROOT / 'apps/web/src/contracts/ruleFacts.generated.ts': typescript_module(),
     }
 
 

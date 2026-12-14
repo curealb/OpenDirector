@@ -12,8 +12,8 @@ import httpx
 from PIL import Image
 import uvicorn
 
-from opendirector.application import creation_generation
-from opendirector.domain.higgsfield import BASE
+from opendirector.application.creation import creation_generation
+from opendirector.domain.providers.higgsfield import BASE
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.integrations.providers import GenerationProviders

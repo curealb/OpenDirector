@@ -1,9 +1,9 @@
 """Portable inline references. Plain inputs are projections, never a second draft."""
 
 from typing import Annotated, Literal
-from opendirector.domain.input_rules import MAX_REFERENCES
-from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
 from uuid import UUID
+
+from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH, REFERENCE_CONTENT_PARTS
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -27,14 +27,14 @@ class ReferencePart(BaseModel):
     fingerprint: str | None = Field(default=None, max_length=1000)
 
 
-ReferenceContent = Annotated[list[Annotated[TextPart | ReferencePart, Field(discriminator='type')]], Field(max_length=2000)]
+ReferenceContent = Annotated[list[Annotated[TextPart | ReferencePart, Field(discriminator='type')]], Field(max_length=REFERENCE_CONTENT_PARTS)]
 content_adapter = TypeAdapter(ReferenceContent)
 
 
 def project_content(content, *, speech=False):
     """Accept JSON or validated parts; retain first-mention ordering for providers."""
     parts = content_adapter.validate_python(content)
-    references, text = [], []
+    references, text = {}, []
     for part in parts:
         if part.type == 'text':
             text.append(part.text)
@@ -42,10 +42,9 @@ def project_content(content, *, speech=False):
             if part.transmission == 'context_only':
                 continue
             asset_id = str(part.assetId)
-            if asset_id not in references:
-                references.append(asset_id)
+            number = references.setdefault(asset_id, len(references) + 1)
             if not speech:
-                text.append(f'［参考{references.index(asset_id) + 1}：{part.name}］')
+                text.append(f'［参考{number}：{part.name}］')
     prompt = ''.join(text)
     if speech:
         prefix, has_reference = '', False
@@ -59,6 +58,6 @@ def project_content(content, *, speech=False):
                 if has_reference and not prefix.strip():
                     prompt = prompt[len(prefix) + 1:]
                 break
-    if len(references) > MAX_REFERENCES or len(prompt) > 20000:
-        raise ValueError(f'正文最多 20000 字、{MAX_REFERENCES} 份不同参考')
-    return prompt, references
+    if len(prompt) > PROMPT_MAX_LENGTH:
+        raise ValueError(f'正文最多 {PROMPT_MAX_LENGTH} 字')
+    return prompt, list(references)

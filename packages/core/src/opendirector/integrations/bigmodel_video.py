@@ -8,7 +8,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 from PIL import Image, UnidentifiedImageError
 
-from opendirector.domain.bigmodel_video import COGVIDEO_SIZES, cogvideo_capabilities
+from opendirector.domain.providers.bigmodel_video import COGVIDEO_SIZES, cogvideo_capabilities
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment

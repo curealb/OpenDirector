@@ -12,7 +12,12 @@ router = APIRouter()
 _catalog = json.loads(files(__package__).joinpath("example-canvases.json").read_text(encoding="utf-8"))
 _urls = {item["id"]: item["url"] for item in _catalog["items"]}
 _hosts = {"lz.qaiu.top", "zip3.webgetstore.com"}
+_host_suffixes = ("drive.quark.cn",)
 _max_bytes = 256 * 1024 * 1024
+
+
+def _host_allowed(host):
+    return host in _hosts or any(host == suffix or host.endswith('.' + suffix) for suffix in _host_suffixes)
 
 
 @router.get("/api/example-canvases/{example_id}/download")
@@ -34,7 +39,7 @@ async def download_example(example_id: str):
     try:
         url = httpx.URL(source)
         for _ in range(5):
-            if (url.scheme != "https" or url.host not in _hosts or url.userinfo
+            if (url.scheme != "https" or not _host_allowed(url.host) or url.userinfo
                     or url.port not in (None, 443)):
                 raise ValueError("Invalid example download destination")
             request = client.build_request("GET", url, headers={"Accept-Encoding": "identity"})

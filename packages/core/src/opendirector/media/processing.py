@@ -2,9 +2,17 @@
 
 import io
 import json
+import logging
+import math
+import os
+import platform
+import re
+import shutil
 import subprocess
+import sys
 import tempfile
-from functools import lru_cache
+import time
+from fractions import Fraction
 from pathlib import Path
 
 from PIL import Image, ImageFilter, ImageOps
@@ -13,6 +21,8 @@ from opendirector.domain.projects import ProjectError
 
 MAX_PIXELS = 8192 * 8192
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+
+logger = logging.getLogger(__name__)
 
 
 # Images ---------------------------------------------------------------------
@@ -103,17 +113,131 @@ def cover_box(image: Image.Image, box) -> Image.Image:
 
 # Video ----------------------------------------------------------------------
 
-def _run(arguments, *, timeout=900):
+def _process(arguments, *, timeout):
     try:
-        completed = subprocess.run(arguments, capture_output=True, timeout=timeout)
+        return subprocess.run(arguments, capture_output=True, timeout=timeout)
     except FileNotFoundError:
         raise ProjectError('未找到 ffmpeg/ffprobe，请安装后重试。', 503) from None
     except subprocess.TimeoutExpired:
         raise ProjectError('本地媒体处理超时。', 504) from None
+
+
+def _failed(detail: str) -> ProjectError:
+    return ProjectError(f'本地媒体处理失败：{detail[:200]}', 422)
+
+
+def _run(arguments, *, timeout=900):
+    completed = _process(arguments, timeout=timeout)
     if completed.returncode != 0:
         detail = completed.stderr.decode(errors='replace').strip().splitlines()[-1:] or ['']
-        raise ProjectError(f'本地媒体处理失败：{detail[0][:200]}', 422)
+        raise _failed(detail[0])
     return completed.stdout
+
+
+HWACCEL_SETTING = 'OPENDIRECTOR_HWACCEL'
+VIDEOTOOLBOX_INPUTS = frozenset({('h264', 'yuv420p')})
+_HARDWARE_FAILURE = re.compile(r'videotoolbox|hwaccel|hardware accelerat|device creation|hw_?frames?|transfer(?:ring)? data', re.I)
+_DECODE_STATS = re.compile(r'^(?:\[[^\]\n]*\] )+\s*Input stream #\d+:\d+ \(video\): \d+ packets read \(\d+ bytes\); \d+ frames decoded; (\d+) decode errors;', re.M)
+_LEVEL = re.compile(r'\[(error|fatal)\] ')
+_GRAPH_INPUT = re.compile(r'^\[graph [^\]\n]* input from stream [^\]\n]*\] (?:\[verbose\] )?w:\d+ h:\d+ pixfmt:(\w+)', re.M)
+_DOWNLOADED_FORMATS = frozenset({'nv12', 'yuv420p'})
+
+
+def _hardware_decoding_requested() -> bool:
+    return os.environ.get(HWACCEL_SETTING, '').strip().lower() == 'auto'
+
+
+_FFMPEG_BUILDS: dict[str, tuple[str, frozenset[str]]] = {}
+
+
+def _remaining(deadline: float, limit: float | None = None) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ProjectError('本地媒体处理超时。', 504)
+    return left if limit is None else min(limit, left)
+
+
+def _ffmpeg_build(executable: str, deadline: float) -> tuple[str, frozenset[str]]:
+    if executable not in _FFMPEG_BUILDS:
+        version = _run([executable, '-hide_banner', '-version'], timeout=_remaining(deadline, 10)).decode(errors='replace')
+        listed = _run([executable, '-hide_banner', '-hwaccels'], timeout=_remaining(deadline, 10)).decode(errors='replace')
+        _FFMPEG_BUILDS[executable] = (version.splitlines() or ['unknown'])[0], frozenset(listed.split(':', 1)[-1].split())
+    return _FFMPEG_BUILDS[executable]
+
+
+def _apple_silicon() -> bool:
+    return sys.platform == 'darwin' and platform.machine() == 'arm64'
+
+
+def _hardware_decoder(source: Path, executable: str | None, deadline: float) -> tuple[str | None, str, str]:
+    if not _apple_silicon():
+        return None, 'platform', 'unknown'
+    if executable is None:
+        return None, 'ffmpeg-probe', 'unknown'
+    try:
+        version, methods = _ffmpeg_build(executable, deadline)
+    except ProjectError:
+        return None, 'ffmpeg-probe', 'unknown'
+    if 'videotoolbox' not in methods:
+        return None, 'ffmpeg-build', version
+    try:
+        value = json.loads(_run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries',
+                                 'stream=codec_name,pix_fmt:stream_disposition=attached_pic:stream_side_data=side_data_type', '-of', 'json', str(source)],
+                                timeout=_remaining(deadline, 60)))
+    except (ProjectError, ValueError):
+        return None, 'probe', version
+    pictures = [stream for stream in value.get('streams') or [] if not (stream.get('disposition') or {}).get('attached_pic')]
+    if len(pictures) != 1 or (pictures[0].get('codec_name'), pictures[0].get('pix_fmt')) not in VIDEOTOOLBOX_INPUTS \
+            or pictures[0].get('side_data_list'):
+        return None, 'input-format', version
+    return 'videotoolbox', '', version
+
+
+def _hardware_outcome(decoder: str, log: str) -> str:
+    fell_back = f'Failed setup for format {decoder}' in log
+    reached = f'pix_fmt: {decoder}' in log
+    if reached and not fell_back:
+        return decoder
+    return 'software' if fell_back and not reached else 'unknown'
+
+
+def _decoded(source: Path, folder: Path, arguments, *, timeout=900) -> None:
+    if not _hardware_decoding_requested():
+        _run(arguments(None, folder), timeout=timeout)
+        return
+    deadline = time.monotonic() + timeout
+    executable = shutil.which('ffmpeg')
+    decoder, reason, version = _hardware_decoder(source, executable, deadline)
+    _frame_sync_option(deadline)
+    if decoder is None:
+        logger.info('video decode: ffmpeg=%s (%s) requested=auto confirmed=software reason=%s', executable, version, reason)
+        _run(arguments(None, folder), timeout=_remaining(deadline))
+        return
+    attempt = Path(tempfile.mkdtemp(prefix='.decode-attempt-', dir=folder))
+    try:
+        completed = _process(arguments(decoder, attempt), timeout=_remaining(deadline))
+        log = completed.stderr.decode(errors='replace')
+        errors = [_LEVEL.split(line)[-1] for line in log.splitlines() if _LEVEL.search(line)]
+        stats = _DECODE_STATS.findall(log)
+        formats = set(_GRAPH_INPUT.findall(log))
+        uniform = bool(formats) and formats <= _DOWNLOADED_FORMATS
+        if completed.returncode == 0 and uniform and (int(stats[-1]) == 0 if stats else not errors):
+            for path in sorted(attempt.iterdir()):
+                path.replace(folder / path.name)
+            confirmed = _hardware_outcome(decoder, log)
+            logger.info('video decode: ffmpeg=%s (%s) requested=%s confirmed=%s%s', executable, version, decoder, confirmed,
+                        ' reason=ffmpeg-fallback' if confirmed == 'software' else '')
+            return
+        errors = [line.replace(str(attempt), str(folder)) for line in errors]
+        named = [line.replace(str(folder), '').replace(str(source), '') for line in errors]
+        if completed.returncode != 0 and not any(_HARDWARE_FAILURE.search(line) for line in named):
+            raise _failed(errors[-1] if errors else '')
+        reason = 'hardware-failure' if completed.returncode else 'decode-errors' if uniform else 'input-format'
+    finally:
+        shutil.rmtree(attempt, ignore_errors=True)
+    remaining = _remaining(deadline)
+    logger.warning('video decode: ffmpeg=%s (%s) requested=%s confirmed=software reason=%s', executable, version, decoder, reason)
+    _run(arguments(None, folder), timeout=remaining)
 
 
 class Workspace:
@@ -147,9 +271,33 @@ def video_info(path: Path) -> dict:
             'hasAudio': any(item.get('codec_type') == 'audio' for item in streams)}
 
 
+def extract_video_frames(data: bytes, frames: tuple[int, int]) -> tuple[bytes, ...]:
+    """Decode exact frame ordinals without timestamp seeking or rate conversion."""
+    with Workspace() as workspace:
+        source = workspace.write('source.mp4', data)
+        selection = '+'.join(f'eq(n\\,{index})' for index in sorted(set(frames)))
+        _run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(source), '-map', '0:v:0',
+              '-vf', f'select={selection}', '-vsync', '0', '-frames:v', str(len(set(frames))),
+              str(workspace.path / 'guide-%d.png')], timeout=90)
+        decoded = sorted(workspace.path.glob('guide-*.png'))
+        if len(decoded) != len(set(frames)):
+            raise ProjectError('导帧超出源视频帧范围，请检查上游的原始输出。', 422)
+        indexed = dict(zip(sorted(set(frames)), decoded, strict=True))
+        return tuple(indexed[index].read_bytes() for index in frames)
+
+
 def frame_at(path: Path, seconds: float, out: Path) -> bytes:
     _run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{max(seconds, 0):.3f}', '-i', str(path), '-frames:v', '1', str(out)], timeout=120)
     return out.read_bytes()
+
+
+def last_frame_time(path: Path) -> float:
+    value = json.loads(_run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_packets',
+                             '-show_entries', 'stream=nb_read_packets,r_frame_rate', '-of', 'json', str(path)], timeout=60))
+    picture = (value.get('streams') or [{}])[0]
+    numerator, _, denominator = (picture.get('r_frame_rate') or '24/1').partition('/')
+    fps = float(numerator) / float(denominator or 1) if float(denominator or 1) else 24.0
+    return max(int(picture.get('nb_read_packets') or 1) - 1, 0) / (fps or 24.0)
 
 
 def _normalized(source: Path, out: Path, info: dict, *, start=None, end=None):
@@ -191,9 +339,11 @@ def splice(workspace: Workspace, source: Path, start: float, end: float, insert:
     return out.read_bytes()
 
 
-def trim(source: Path, seconds: float, out: Path) -> Path:
-    _run(['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-t', f'{seconds:.3f}', '-c:v', 'libx264', '-preset', 'veryfast',
-          '-crf', '18', '-c:a', 'aac', str(out)])
+def trim(source: Path, seconds: float, out: Path, *, start: float = 0) -> Path:
+    _run(['ffmpeg', '-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file,pipe',
+          '-ss', f'{start:.9f}', '-i', str(source), '-t', f'{seconds:.9f}', '-map', '0:v:0', '-map', '0:a:0?',
+          '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast',
+          '-crf', '18', '-c:a', 'aac', '-movflags', '+faststart', str(out)])
     return out
 
 
@@ -223,16 +373,21 @@ def conform(source: Path, out: Path, *, width: int, height: int, fps: float, sta
     return out
 
 
-@lru_cache(maxsize=1)
-def _frame_sync_option() -> str:
+_FRAME_SYNC: list[str] = []
+
+
+def _frame_sync_option(deadline: float | None = None) -> str:
     """Probe once per server process: FFmpeg 9 removed vsync; 4 lacks fps_mode."""
-    help_text = _run(['ffmpeg', '-hide_banner', '-h', 'full'], timeout=10).decode(errors='replace')
-    options = {line.split()[0].split('[', 1)[0].split(':', 1)[0]
-               for line in help_text.splitlines() if line.startswith('-')}
-    for option in ('-fps_mode', '-vsync'):
-        if option in options:
-            return option
-    raise ProjectError('当前 ffmpeg 不支持保留视频帧时序，请安装完整版本并重启应用。', 503)
+    if not _FRAME_SYNC:
+        timeout = 10 if deadline is None else _remaining(deadline, 10)
+        help_text = _run(['ffmpeg', '-hide_banner', '-h', 'full'], timeout=timeout).decode(errors='replace')
+        options = {line.split()[0].split('[', 1)[0].split(':', 1)[0]
+                   for line in help_text.splitlines() if line.startswith('-')}
+        option = next((option for option in ('-fps_mode', '-vsync') if option in options), None)
+        if option is None:
+            raise ProjectError('当前 ffmpeg 不支持保留视频帧时序，请安装完整版本并重启应用。', 503)
+        _FRAME_SYNC.append(option)
+    return _FRAME_SYNC[0]
 
 
 def picture(source: Path, out: Path, *, width: int, height: int) -> Path:
@@ -242,18 +397,90 @@ def picture(source: Path, out: Path, *, width: int, height: int) -> Path:
     return out
 
 
+def _rational(fps: float) -> str:
+    return str(Fraction(fps).limit_denominator(1001))
+
+
+def source_frame_map(source: Path, *, fps: float) -> list[int]:
+    raw = _run(['ffmpeg', '-v', 'error', '-i', str(source), '-vf', f'scale=4:4,format=gray16le,geq=lum=N,fps={_rational(fps)}', '-an',
+                _frame_sync_option(), 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'gray16le', '-'], timeout=600)
+    return [int.from_bytes(raw[offset:offset + 2], 'little') for offset in range(0, len(raw), 32)]
+
+
+def constant_rate_picture(source: Path, out: Path, *, width: int, height: int, fps: float, regular: bool = False) -> Path:
+    timing = f'settb=1/({_rational(fps)}),setpts=N,fps={_rational(fps)}' if regular else f'fps={_rational(fps)}'
+    _run(['ffmpeg', '-v', 'error', '-y', '-i', str(source),
+          '-vf', f'scale={width}:{height},setsar=1,{timing},format=yuv420p', '-an',
+          _frame_sync_option(), 'passthrough', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', str(out)])
+    return out
+
+
+COMMON_RATES = (24000 / 1001, 24.0, 25.0, 30000 / 1001, 30.0, 48.0, 50.0, 60000 / 1001, 60.0, 120.0)
+
+
+def frame_times(path: Path) -> list[float]:
+    output = _run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=best_effort_timestamp_time',
+                   '-of', 'csv=p=0', str(path)], timeout=300).decode()
+    return sorted(float(line.split(',')[0]) for line in output.split() if line.split(',')[0] not in ('', 'N/A'))
+
+
+def _on_grid(times: list[float], rate: float) -> bool:
+    offset = sorted(time - index / rate for index, time in enumerate(times))[len(times) // 2]
+    return all(round((time - offset) * rate) == index for index, time in enumerate(times))
+
+
+def nominal_rate(times: list[float], probed: float) -> tuple[float, bool]:
+    gaps = sorted(b - a for a, b in zip(times, times[1:]) if b > a)
+    if not gaps:
+        return probed, True
+    gap = gaps[len(gaps) // 4]
+    steady = [g for g in gaps if abs(g - gap) <= 0.15 * gap]
+    measured = len(steady) / sum(steady)
+    regular = [rate for rate in (probed, *COMMON_RATES) if _on_grid(times, rate)]
+    if regular:
+        middle, mean = (len(times) - 1) / 2, sum(times) / len(times)
+        spread = sum((index - middle) ** 2 for index in range(len(times)))
+        step = sum((index - middle) * (time - mean) for index, time in enumerate(times)) / spread
+        residual = sum((time - mean - step * (index - middle)) ** 2 for index, time in enumerate(times))
+        uncertainty = math.sqrt(residual / max(len(times) - 2, 1) / spread) / step ** 2
+        if probed in regular and abs(probed - 1 / step) <= 3 * uncertainty:
+            return probed, True
+        return min(regular, key=lambda rate: abs(rate - 1 / step)), True
+    matches = [rate for rate in (probed, *COMMON_RATES) if abs(rate - measured) <= 0.01 * measured]
+    if matches:
+        return (probed if probed in matches else min(matches, key=lambda rate: abs(rate - measured))), False
+    return round(measured, 3), False
+
+
+def frame_count(path: Path) -> int:
+    output = _run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=nb_read_frames',
+                   '-of', 'csv=p=0', str(path)], timeout=300)
+    return int(output.decode().strip().split(',')[0])
+
+
 def frames_of(source: Path, folder: Path, *, gray=False) -> list[Path]:
     """Every decoded frame of source as a PNG, in order (grayscale when gray)."""
     folder.mkdir()
-    _run(['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-vf', 'format=gray' if gray else 'format=rgb24',
-          _frame_sync_option(), 'passthrough', '-compression_level', '1', str(folder / '%05d.png')])
+    picture = 'format=gray' if gray else 'format=rgb24'
+
+    def arguments(decoder, out):
+        if decoder is None:
+            return ['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-vf', picture,
+                    _frame_sync_option(), 'passthrough', '-compression_level', '1', str(out / '%05d.png')]
+        return ['ffmpeg', '-v', 'level+verbose', '-y', '-hwaccel', decoder, '-i', str(source), '-vf', f'format=yuv420p,{picture}',
+                _frame_sync_option(), 'passthrough', '-compression_level', '1', str(out / '%05d.png')]
+
+    _decoded(source, folder, arguments)
     return sorted(folder.glob('*.png'))
 
 
-def encode_frames(pattern: str, fps: float, out: Path) -> bytes:
+def encode_frames(pattern: str, fps: float, out: Path, *, crf: int = 12, max_megabits: int | None = None,
+                  size: tuple[int, int] | None = None) -> bytes:
     """A silent H.264 clip from an image-sequence pattern."""
-    _run(['ffmpeg', '-v', 'error', '-y', '-framerate', f'{fps:.6f}', '-i', pattern, '-vf', 'format=yuv420p',
-          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-movflags', '+faststart', str(out)])
+    ceiling = ['-maxrate', f'{max_megabits}M', '-bufsize', f'{2 * max_megabits}M'] if max_megabits else []
+    scale = f'scale={size[0]}:{size[1]}:flags=lanczos,setsar=1,' if size else ''
+    _run(['ffmpeg', '-v', 'error', '-y', '-framerate', _rational(fps), '-i', pattern, '-vf', f'{scale}format=yuv420p',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', str(crf), *ceiling, '-movflags', '+faststart', str(out)])
     return out.read_bytes()
 
 
@@ -306,6 +533,37 @@ def without_audio(source: Path, out: Path) -> bytes:
     return out.read_bytes()
 
 
+def replace_audio(video: bytes, audio: bytes, *, audio_suffix='mp3') -> bytes:
+    """Mux generated speech onto an existing picture without re-encoding it."""
+    with Workspace() as workspace:
+        picture = workspace.write('source.mp4', video)
+        track = workspace.write('track.' + audio_suffix, audio)
+        out = workspace.path / 'revoiced.mp4'
+        _run(['ffmpeg', '-v', 'error', '-y', '-i', str(picture), '-i', str(track),
+              '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+              '-af', 'apad', '-shortest', '-movflags', '+faststart', str(out)])
+        return out.read_bytes()
+
+
+def mix_audio(clips: list) -> bytes:
+    """Sum separated stems into one audition track; inputs are (bytes, suffix) pairs."""
+    if not clips:
+        raise ProjectError('没有可混合的音轨。', 422)
+    if len(clips) == 1:
+        return clips[0][0]
+    with Workspace() as workspace:
+        paths = [workspace.write(f'stem-{index}.{suffix}', data)
+                 for index, (data, suffix) in enumerate(clips)]
+        out = workspace.path / 'composite.mp3'
+        arguments = ['ffmpeg', '-v', 'error', '-y']
+        for path in paths:
+            arguments += ['-i', str(path)]
+        arguments += ['-filter_complex', f'amix=inputs={len(paths)}:duration=longest:normalize=1',
+                      '-c:a', 'libmp3lame', '-q:a', '2', str(out)]
+        _run(arguments)
+        return out.read_bytes()
+
+
 def is_stereo_with_side(source: Path) -> bool:
     """Whether L-R carries sound, i.e. a centre-cancelling background estimate means anything."""
     value = json.loads(_run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels', '-of', 'json', str(source)], timeout=60))
@@ -350,5 +608,7 @@ def matte(source: Path, masks: str, fps: float, out_stem: Path, *, background: s
                                          '[bg][fg]overlay=shortest=1,format=yuv420p[out]',
                       '-map', '[out]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
                       '-c:a', 'aac', '-b:a', '192k']
-    _run([*arguments, '-shortest', str(out)], timeout=3600)
+    if info['hasAudio']:
+        arguments += ['-af', 'apad', '-shortest']
+    _run([*arguments, str(out)], timeout=3600)
     return out.read_bytes(), out.suffix[1:]

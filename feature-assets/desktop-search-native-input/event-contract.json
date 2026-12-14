@@ -1,0 +1,48 @@
+{
+  "electronVersion": "45.3.3",
+  "platform": "darwin",
+  "dom": {
+    "events": [
+      {
+        "type": "click",
+        "trusted": false,
+        "target": "toggle"
+      }
+    ],
+    "inputFocused": true
+  },
+  "native": {
+    "events": [
+      {
+        "type": "pointerdown",
+        "trusted": true,
+        "target": "toggle"
+      },
+      {
+        "type": "mousedown",
+        "trusted": true,
+        "target": "toggle"
+      },
+      {
+        "type": "pointerup",
+        "trusted": true,
+        "target": "toggle"
+      },
+      {
+        "type": "mouseup",
+        "trusted": true,
+        "target": "toggle"
+      },
+      {
+        "type": "click",
+        "trusted": true,
+        "target": "toggle"
+      }
+    ],
+    "inputFocused": true
+  },
+  "domSatisfiesUserInput": false,
+  "nativeSatisfiesUserInput": true,
+  "nativeWindowFocused": false,
+  "webFocused": false
+}

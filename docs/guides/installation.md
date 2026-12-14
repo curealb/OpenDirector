@@ -18,6 +18,51 @@ If Finder can't open the DMG, download it again and compare its SHA-256 with the
 
 If macOS says the **app** is damaged, reports malware, or says the app will damage your computer, stop and report the alert.
 
+## Upgrade from an earlier Desktop release
+
+Desktop, the terminal command installed from Desktop, and pip installations share `~/.opendirector/` by default. Projects are in `~/.opendirector/projects/`.
+
+If Desktop finds projects in its previous data folder, choose **Migrate now** to copy and verify them. **Later** leaves the projects in the legacy folder. Reopen the wizard from **Migrate legacy projects** in the app menu on macOS and Linux, or from the workbench's **More** menu on macOS and Windows. A paused or interrupted run can continue from the remaining projects. If only settings remain, choose **Migrate settings** after reopening the wizard. Completed projects keep their existing copies and edits. If two different versions of the same project ID are found, the destination version stays available and the original remains in the legacy folder.
+
+The wizard shows the source, destination, total file size, and free space. Migration retains the original folders. An existing unified model or preference takes precedence if both workspaces have it. The first confirmed run brings across missing model settings and credentials. Files used by Electron itself, including its logs and language preference, stay in the Electron user data folder.
+
+To run the same checks from a user terminal, use `opendirector migration detect`. Run `opendirector migration run --yes` when ready to copy. Quit the earlier application before copying. You can still open the legacy workspace with an earlier app or choose it explicitly with `OPENDIRECTOR_ROOT`.
+
+## Check for desktop updates
+
+In **Settings → About**, select **Check for updates**. You can also use the **OpenDirector** menu on macOS or **More** on Windows. About shows the installed version, platform, and last successful check.
+
+The packaged app checks public GitHub releases daily by default. It waits one minute after launch, then checks hourly whether a day has passed since the last success. Turn off **Check for updates automatically** in About to check manually only. Development builds support manual checks only. Preferences and cached release details stay outside your projects. Requests carry no project data or account credentials.
+
+A badge appears when a newer installer is available for macOS arm64 or Windows x64. Open the badge to read the release notes formatted in Markdown. The app hides remote images and displays link labels as text. Open the official release page to follow links. If the latest release lacks your installer, you may see an earlier compatible upgrade. If no compatible upgrade exists, About links to the release without offering a download.
+
+- **Download** opens the official installer link in your system browser. You choose when to install and restart. The Mac build uses an ad hoc signature. The Windows installer is unsigned.
+- **Remind me later** closes the details and keeps the badge.
+- **Skip this version** hides that reminder across restarts. You can still check manually. A higher compatible version restores the badge.
+
+If a check fails, check your connection and try again. If GitHub limits requests, wait until the time shown or visit [official releases](https://github.com/ThinkFlowLab/OpenDirector/releases).
+
+## Check for updates in a browser or terminal
+
+Open **Settings → About** in your browser. The version, platform, and installation method belong to the connected server. Browsers connected to Desktop share its checks, preferences, and skipped version. A standalone `opendirector serve` process uses the same daily schedule by default and shares results across tabs. Use manual checks with `opendirector dev`.
+
+For source, pip, and uv installations, a badge means a new official release exists. Ask the server maintainer to follow the upgrade instructions in About. Confirm wheel availability at the original package source. Save local edits before updating and rebuilding a source checkout.
+
+Run these commands to check the local installation without starting a server or opening a project.
+
+```sh
+opendirector version
+opendirector update
+opendirector update --check
+opendirector update --dry-run
+opendirector update --check --json
+opendirector --url http://127.0.0.1:18005 update
+```
+
+`version` shows the installed version. `update` checks for a new release and shows its notes and upgrade instructions. Use `--check` for a summary or `--dry-run` to preview the steps. Add `--json` for structured output. A failed check exits with code 1. To query a running server, put `--url` before the command and replace the example address.
+
+These commands leave software, source files, and running services unchanged. The command bundled with Desktop points you to the app installer. Avoid using pip to change its embedded runtime.
+
 <a name="source-installation"></a>
 
 ## Install from source or a wheel
@@ -115,6 +160,8 @@ Open <http://127.0.0.1:8000>. Press `Ctrl+C` to stop; run `opendirector serve` a
 
 In a new terminal, enter the checkout and reactivate the virtual environment: run `source .venv/bin/activate` on macOS/Linux or `.\.venv\Scripts\Activate.ps1` in Windows PowerShell, then run `opendirector serve`. You do not need to recreate the environment each time.
 
-Editable installs store `projects/` and `.opendirector/` in the checkout by default. Wheel installs default to `.opendirector/` in your home directory. Set `OPENDIRECTOR_ROOT` to choose a data directory; application resources are read from the installation.
+Source and wheel installs use `~/.opendirector/` by default. Set `OPENDIRECTOR_ROOT` to choose a different data directory, such as a checkout that already contains source-install projects. Application resources are read from the installation.
+
+Frame extraction decodes video in software by default. For source and wheel installs on Apple Silicon Macs, you can try hardware decoding by starting `opendirector serve` with `OPENDIRECTOR_HWACCEL=auto`; unset it or set `off` to return to software. This currently applies to sources with a single H.264 video stream in limited-range 8-bit 4:2:0 (`yuv420p`) without rotation or other stream side data, when the FFmpeg on `PATH` lists `videotoolbox` in `ffmpeg -hwaccels`; other platforms, formats and builds keep software decoding. In the verified samples (B-frames, variable frame rate) with FFmpeg 6.1 and 9.1, extracted frames matched the software result pixel for pixel; rotated sources stay on software decoding. If VideoToolbox is unavailable, FFmpeg's own fallback keeps the operation working; if the hardware run reports errors or its decoded format changes mid-stream, a single software retry within the same time limit replaces its output. The server log records the FFmpeg path and version, the requested decoder and the backend actually confirmed (`videotoolbox`, `software` or `unknown`) with any fallback reason.
 
 After updating source, run `python -m pip install -e .` again before starting. Python source edits take effect directly. For web edits, use `opendirector dev` or reinstall to rebuild the application served by `serve`. See the [validation guide](../development/validation.md) for development checks.

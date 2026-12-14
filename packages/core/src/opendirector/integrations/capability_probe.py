@@ -14,7 +14,7 @@ import time
 
 import httpx
 
-from opendirector.domain.omni_capabilities import OmniCapabilities, timestamp
+from opendirector.domain.providers.omni_capabilities import OmniCapabilities, timestamp
 from opendirector.integrations.http_settings import auth_headers, trust_environment
 from opendirector.integrations.volcengine import endpoint
 

@@ -6,10 +6,12 @@ may be checked against a service's request contract.
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import MUSIC_SECONDS_INITIAL
 from opendirector.domain.voices import effective_speech_voice
+from opendirector.integrations.ark_parameters import normalize_ark_parameters
 
 
 def generation_capability_parameters(config, kind, parameters, *, has_images=False,
-                                     video_mode='first_frame', has_audio=False, continue_size=None, frame_indices=None):
+                                     video_mode='first_frame', has_audio=False, continue_size=None, frame_indices=None,
+                                     guide_frames=()):
     profile = input_rules(config)['profile']
     if kind == 'image':
         size = parameters.get('size', '')
@@ -47,14 +49,18 @@ def generation_capability_parameters(config, kind, parameters, *, has_images=Fal
         else:
             result['voice'] = effective_speech_voice(config, parameters.get('voice'))
     elif kind == 'video':
-        if profile == 'vllm-omni-h3':
-            from opendirector.integrations.vllm_omni import capability_parameters, generation_fields
+        if config.get('protocol') == 'volcengine':
+            result = normalize_ark_parameters(parameters)
+        elif profile == 'vllm-omni-h3':
+            from opendirector.integrations.vllm_omni import capability_parameters, generation_fields, timeline_guide_fields
             result = capability_parameters(*generation_fields(parameters, video_mode, has_images=has_images,
                 has_audio=has_audio, continue_size=continue_size))
+            result.update(timeline_guide_fields(guide_frames))
         elif profile == 'fasth3-omni':
             from opendirector.integrations.fasth3 import generation_fields
-            fields, extra = generation_fields(parameters, frame_indices=frame_indices)
-            result = {**fields, **extra}
+            from opendirector.integrations.vllm_omni import timeline_guide_fields
+            fields, extra = generation_fields(parameters, frame_indices=frame_indices, continue_size=continue_size)
+            result = {**fields, **extra, **timeline_guide_fields(guide_frames)}
         else:
             result = {key: parameters[key] for key in ('size',) if key in parameters}
             if 'duration' in parameters:

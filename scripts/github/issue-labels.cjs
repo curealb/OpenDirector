@@ -7,6 +7,7 @@ function inputFor(issue) {
 function fallback(issue, catalog, existing) {
   const text = Object.values(inputFor(issue)).join('\n');
   const rules = [
+    ['area:ux', /\b(UX|user experience|interaction design)\b|用户体验|交互设计/i],
     ['area:ci', /\b(CI|GitHub Actions|workflow run)\b|持续集成/i],
     ['area:harness', /\b(Codex|Claude Code|OpenCode|JiuwenSwarm|DeepSeek Harness)\b/i],
     ['area:timeline', /\btimeline\b|时间线/i],

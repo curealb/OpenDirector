@@ -9,7 +9,7 @@ The model API itself is reached through the capability adapter.
 import asyncio
 import base64
 
-from opendirector.domain.capabilities import ImageRequest
+from opendirector.domain.providers.capabilities import ImageRequest
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.generation_errors import protocol_failure
 from opendirector.integrations.model_adapters import adapter_for
@@ -23,7 +23,7 @@ WIDTH, HEIGHT = 1344, 768
 # vLLM-Omni starts an edit at step int(steps * (1 - strength)), so 9 steps would
 # start a strong edit from almost pure noise.
 SAMPLING = {'num_inference_steps': 9, 'guidance_scale': 0.0}
-SAMPLING_FIELDS = ('num_inference_steps', 'guidance_scale')
+SAMPLING_FIELDS = ('num_inference_steps', 'guidance_scale', 'flow_shift')
 
 
 class VllmOmniImageGeneration:

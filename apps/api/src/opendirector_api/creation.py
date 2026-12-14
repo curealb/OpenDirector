@@ -5,6 +5,7 @@ from base64 import b64encode
 from hashlib import sha256
 from io import BytesIO
 import asyncio
+import threading
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 import json
@@ -18,13 +19,13 @@ from filelock import Timeout
 from starlette.background import BackgroundTask, BackgroundTasks
 from starlette.concurrency import run_in_threadpool
 
-from opendirector.application.creation_assets import CreationAssets
-from opendirector.application.creation_canvas import CreationCanvas
-from opendirector.application.creation_history import CreationHistory
-from opendirector.application.creation_timeline_packages import CreationTimelinePackages
-from opendirector.application.creation_video_compatibility import CreationVideoCompatibility, VideoConversionTask
+from opendirector.application.library.creation_assets import CreationAssets
+from opendirector.application.creation.creation_canvas import CreationCanvas
+from opendirector.application.creation.creation_history import CreationHistory
+from opendirector.application.timeline.creation_timeline_packages import CreationTimelinePackages
+from opendirector.application.media_tools.creation_video_compatibility import CreationVideoCompatibility, VideoConversionTask
 from opendirector.domain.creation.timeline_packages import TimelinePackageImportRequest, TimelinePackageImportReceipt
-from opendirector.domain.creation.assets import Asset, UploadInfo
+from opendirector.domain.creation.assets import ASSET_REVISION_HEADER, Asset, UploadInfo
 from opendirector.domain.creation.base import MediaKind
 from opendirector.domain.creation.commands import Command, CommandReceipt, Query as CreationQuery
 from opendirector.domain.creation.project import ProjectSnapshot, ViewState
@@ -33,7 +34,8 @@ from opendirector.application.prompt_optimization import PromptOptimizationInput
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
-from opendirector_api.models import AssetSource, Session
+from opendirector.media.system_fonts import list_local_system_fonts
+from opendirector_api.models import AssetSource, Session, UrlSource
 from opendirector_api.localization import localized_receipt
 
 from opendirector_api.localization import localized_error_for_language
@@ -102,6 +104,11 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                 code=task.errorCode,
             ),
         })
+
+    @router.get('/fonts/local')
+    def local_system_fonts(response: Response):
+        response.headers['Cache-Control'] = 'private, max-age=300'
+        return {'fonts': list(list_local_system_fonts())}
 
     @router.post('/fonts/inspect', response_model=FontCoverageResponse)
     async def inspect_preview_font(request: Request, response: Response,
@@ -209,8 +216,9 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return projects.editing_state(project_id, str(x_opendirector_session))
 
     @router.post('/projects/{project_id}/edit-session')
-    def take_edit_ownership(project_id: UUID, x_opendirector_session: UUID = Header()):
-        return projects.take_edit_ownership(project_id, str(x_opendirector_session))
+    def take_edit_ownership(project_id: UUID, x_opendirector_session: UUID = Header(),
+                            x_opendirector_persistent: bool = Header(default=True)):
+        return projects.take_edit_ownership(project_id, str(x_opendirector_session), persistent=x_opendirector_persistent)
 
     @router.put('/sessions/{session_id}')
     def heartbeat(session_id: UUID, value: Session):
@@ -244,6 +252,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             if generation is None:
                 raise ProjectError('任务服务不可用。', 503)
             receipt = await generation.execute(value, session=session)
+        elif value.type in {'canvas.applyVersion', 'canvas.exportVersion'} and x_canvas_import is None:
+            receipt = await run_in_threadpool(history.execute, value, session=session)
         else:
             receipt = await run_in_threadpool(projects.execute, value, session=session, imported_from=imported_from)
         return localized_receipt(request, receipt)
@@ -281,7 +291,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return canvas.projection(project_id)
 
     @router.post('/projects/{project_id}/queries')
-    async def query(project_id: UUID, value: CreationQuery):
+    async def query(project_id: UUID, value: CreationQuery, request: Request):
         if value.projectId != project_id:
             raise ProjectError('查询不属于当前工程。')
         if value.type in {'pipeline.plan', 'pipeline.execution.get', 'pipeline.executions.list'}:
@@ -295,10 +305,19 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             if value.type == 'pipeline.executions.list':
                 return {'executions': await executor.history(project_id, value.groupId)}
             return await executor.status(project_id, value.objectId)
-        result = await canvas.query(value)
+        result = await canvas.query(value, generation=generation)
+        if value.type == 'receipt.get':
+            return localized_receipt(request, CommandReceipt.model_validate(result))
         if value.type == 'asset.preview' and 'preview' in result:
             result['preview'].pop('path')
             result['preview']['url'] = f'/api/creation/projects/{project_id}/assets/{value.objectId}/preview'
+        if value.type == 'generation.precheck' and isinstance(result, dict):
+            language = request.headers.get('accept-language')
+            for item in result.get('items', ()):
+                for issue in item.get('issues', ()):
+                    issue['message'] = localized_error_for_language(
+                        language, chinese=issue['message'], status=422, code=issue['code'],
+                    )
         return result
 
     @router.get('/projects/{project_id}/assets/{asset_id}/preview')
@@ -314,8 +333,9 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return history.operations(project_id)
 
     @router.get('/projects/{project_id}/reference-catalog')
-    def reference_catalog(project_id: UUID):
-        return history.reference_catalog(project_id)
+    def reference_catalog(project_id: UUID, node_ids: list[UUID] | None = Query(default=None, alias='nodeId', max_length=64)):
+        # nodeId limits the read to the media of the nodes being referenced.
+        return history.reference_catalog(project_id, node_ids)
 
     @router.get('/projects/{project_id}/specs/{spec_id}/versions')
     def versions(project_id: UUID, spec_id: UUID):
@@ -420,6 +440,16 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return assets.stage_copy(project_id, handle_id, str(x_opendirector_session), source.projectId, source.assetId,
                                  source.fingerprint)
 
+    @router.put('/projects/{project_id}/uploads/{handle_id}/url', response_model=UploadInfo)
+    async def url_upload(project_id: UUID, handle_id: UUID, source: UrlSource, request: Request,
+                         x_opendirector_session: UUID = Header()):
+        stop = threading.Event()
+        try:
+            return await preview_until_disconnect(request, run_in_threadpool(
+                assets.stage_url, project_id, handle_id, str(x_opendirector_session), source.url, cancelled=stop.is_set))
+        finally:
+            stop.set()
+
     @router.get('/projects/{project_id}/uploads/{handle_id}', response_model=UploadInfo)
     def upload_info(project_id: UUID, handle_id: UUID, x_opendirector_session: UUID = Header()):
         return assets.uploads.info(project_id, handle_id, str(x_opendirector_session))
@@ -438,7 +468,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
     @router.get('/projects/{project_id}/assets/{asset_id}/thumbnail')
     def thumbnail(project_id: UUID, asset_id: UUID):
-        value, asset = assets.thumbnail(project_id, asset_id)
+        return thumbnail_response(*assets.thumbnail(project_id, asset_id))
+
+    @router.get('/projects/{project_id}/assets/{asset_id}/canvas-thumbnail')
+    def canvas_thumbnail(project_id: UUID, asset_id: UUID):
+        return thumbnail_response(*assets.canvas_thumbnail(project_id, asset_id))
+
+    def thumbnail_response(value, asset):
         return Response(value, media_type='image/webp', headers={
             'Cache-Control': 'private, no-cache', 'ETag': '"thumbnail-' + asset.fingerprint + '"',
             'X-Content-Type-Options': 'nosniff'})
@@ -453,12 +489,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             'X-Content-Type-Options': 'nosniff'})
 
     @router.get('/projects/{project_id}/assets/{asset_id}/content')
-    def content(project_id: UUID, asset_id: UUID, range_header: str | None = Header(default=None, alias='Range'),
+    def content(project_id: UUID, asset_id: UUID, revision: int | None = Query(default=None, ge=1),
+                range_header: str | None = Header(default=None, alias='Range'),
                 if_none_match: str | None = Header(default=None, alias='If-None-Match')):
-        stream, asset = assets.open_media(project_id, asset_id)
+        stream, asset = assets.open_media(project_id, asset_id, revision=revision)
         size, etag = asset.metadata.size, '"' + asset.fingerprint + '"'
         headers = {'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, no-cache',
-                   'X-Content-Type-Options': 'nosniff',
+                   'X-Content-Type-Options': 'nosniff', ASSET_REVISION_HEADER: str(asset.revision),
                    'Content-Disposition': ('attachment' if asset.kind == 'file' else 'inline')
                        + "; filename*=utf-8''" + quote(asset.name, safe='')}
         if range_header is None and if_none_match == etag:

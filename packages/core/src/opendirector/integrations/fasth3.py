@@ -6,7 +6,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.references import project_content
 
 
-def generation_fields(parameters, *, frame_indices=None):
+def generation_fields(parameters, *, frame_indices=None, continue_from=None, continue_size=None):
     """Prepare the same FastH3 fields for capability checks and HTTP submission."""
     from opendirector.integrations.vllm_omni import FPS, video_frame_parameters
     fields = {}
@@ -26,6 +26,11 @@ def generation_fields(parameters, *, frame_indices=None):
         steps = parameters.get('num_inference_steps', 20)
     fields.update(size=parameters.get('size', '832x480'), num_inference_steps=steps,
                   guidance_scale=1, fps=24, seed=parameters.get('seed', 1234))
+    if continue_from is not None:
+        extra['continue_from'] = continue_from
+    width, height = continue_size or (None, None)
+    if width and height:
+        fields['size'] = f'{width}x{height}'
     return fields, extra
 
 
@@ -37,7 +42,7 @@ def control_parameters(node, records, *, resolution=None):
     """FastH3 structure control follows its control video: the longest 17n+5 length it covers and the H3
     bucket nearest its aspect (768P unless 480P is chosen). The service holds the last control frame if short."""
     from opendirector.domain.rule_facts import CONTROL_VIDEO_SECONDS
-    from opendirector.domain.video_output import _ratio, h3_output_size
+    from opendirector.domain.media.video_output import _ratio, h3_output_size
     control = next(records[key] for key in node['referenceIds'] if records[key]['kind'] == 'video')
     seconds = min(control['durationMs'] / 1000, CONTROL_VIDEO_SECONDS[1])
     frames = 17 * max((int(seconds * 24 + 1e-6) - 5) // 17, 6) + 5

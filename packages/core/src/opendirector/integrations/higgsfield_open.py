@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 from PIL import Image, UnidentifiedImageError
 
-from opendirector.domain.higgsfield import (
+from opendirector.domain.providers.higgsfield import (
     BASE, MODEL, IMAGE_TYPES, operation, parameters, validate_model,
 )
 from opendirector.domain.input_rules import input_rules

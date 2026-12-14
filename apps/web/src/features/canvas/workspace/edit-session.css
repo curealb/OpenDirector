@@ -1,0 +1,29 @@
+.cw-edit-request {
+  cursor: pointer;
+  color: var(--cw-control-on-accent);
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--cw-control-accent);
+  border: 1px solid var(--cw-control-accent);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.cw-edit-request:hover:not(:disabled) {
+  background: var(--cw-control-accent-hover);
+  border-color: var(--cw-control-accent-hover);
+}
+
+.cw-workspace .cw-edit-request:focus-visible {
+  outline: 2px solid var(--cw-control-accent);
+  outline-offset: 2px;
+}
+
+.cw-edit-request:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.cw-preview-selection-controls {
+  display: contents;
+}

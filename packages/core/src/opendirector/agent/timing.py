@@ -66,9 +66,15 @@ def write(directory, turn_id, ledger, turn_seconds):
     """Persist the turn's raw numbers, never at the cost of the turn itself."""
     if not ledger:
         return None
-    path = Path(directory) / 'agent-runs' / 'timing' / f'{turn_id}.json'
+    root = Path(directory)
+    if not root.is_dir():
+        return None
+    runs_dir = root / 'agent-runs'
+    timing_dir = runs_dir / 'timing'
+    path = timing_dir / f'{turn_id}.json'
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        runs_dir.mkdir(exist_ok=True)
+        timing_dir.mkdir(exist_ok=True)
         path.write_text(json.dumps({'summary': summary(ledger, turn_seconds),
                                     'calls': list(ledger.values())}, ensure_ascii=False), encoding='utf-8')
         return path

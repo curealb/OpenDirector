@@ -1,7 +1,7 @@
 """Capability adapters: the only place operations reach a model API.
 
 Each adapter declares the capabilities it serves for a configuration and turns
-capability requests (opendirector.domain.capabilities) into that API's calls.
+capability requests (opendirector.domain.providers.capabilities) into that API's calls.
 Adding a model means adding or extending an adapter; operations stay unchanged.
 """
 
@@ -11,33 +11,36 @@ import io
 import json
 import math
 import re
+import zipfile
 from io import BytesIO
 from urllib.parse import quote, urlsplit
 
 import httpx
+import numpy as np
 from PIL import Image, UnidentifiedImageError
 
-from opendirector.domain.assets import MAX_ASSET_BYTES
-from opendirector.domain.capability_messages import constraint_rejection
-from opendirector.domain.capabilities import (ChatRequest, CutoutRequest, DepthRequest, EditMask, ImageRequest, MediaResult, MusicRequest,
-                                          ScoreRequest, Segment, SegmentRequest, SpeechRequest, TrackRequest, Tracks, VideoEditRequest,
-                                          VideoRequest)
+from opendirector.domain.generation import GenerationError, GenerationFailure
+from opendirector.domain.library.assets import MAX_ASSET_BYTES
+from opendirector.domain.providers.capability_messages import constraint_rejection
+from opendirector.domain.providers.capabilities import (BodyCapture, BodyRequest, CameraRequest, CameraTrack, ChatRequest, CutoutRequest,
+                                          DepthRequest, EditMask, ImageRequest, MediaResult, MusicRequest, ScoreRequest, Segment,
+                                          SegmentRequest, SpeechRequest, TrackRequest, Tracks, VideoEditRequest, VideoRequest)
 from opendirector.domain.input_rules import input_rules
-from opendirector.domain.image_inputs import image_input_policy, validate_image_request
-from opendirector.domain.bigmodel_image import validate_bigmodel_image
-from opendirector.domain.minimax_image import validate_minimax_image_reference
-from opendirector.domain.minimax_speech import validate_minimax_speech_input
+from opendirector.domain.media.image_inputs import image_input_policy, validate_image_request
+from opendirector.domain.providers.bigmodel_image import validate_bigmodel_image
+from opendirector.domain.providers.minimax_image import validate_minimax_image_reference
+from opendirector.domain.providers.minimax_speech import validate_minimax_speech_input
 from opendirector.media import heif_type
-from opendirector.domain.moss_image import validate_moss_image_prompt, validate_moss_image_size
-from opendirector.domain.moss_speech import validate_moss_speech_input
-from opendirector.domain.omni_capabilities import RequestConstraints
-from opendirector.domain.zhipu_speech import validate_zhipu_speech_input
+from opendirector.domain.providers.moss_image import validate_moss_image_prompt, validate_moss_image_size
+from opendirector.domain.providers.moss_speech import validate_moss_speech_input
+from opendirector.domain.providers.omni_capabilities import RequestConstraints
+from opendirector.domain.providers.zhipu_speech import validate_zhipu_speech_input
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.request_constraints import constraint_failure
+from opendirector.domain.providers.request_constraints import constraint_failure
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.reference_inputs import data_uri, image_type, request_size
-from opendirector.integrations.volcengine import VolcengineGeneration, bounded, endpoint
+from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, VolcengineGeneration, bounded, endpoint, retry_poll
 from opendirector.media import processing as media
 from opendirector.media.async_work import blocking
 
@@ -113,8 +116,8 @@ class ModelAdapter:
     capabilities: frozenset[str] = frozenset()
     supports_native_mask = False
 
-    def __init__(self, transport=None, poll_interval=3):
-        self.transport, self.poll_interval = transport, poll_interval
+    def __init__(self, transport=None, poll_interval=3, retry_delays=DEFAULT_POLL_RETRY_DELAYS):
+        self.transport, self.poll_interval, self.retry_delays = transport, poll_interval, retry_delays
 
     def image_parameters(self, width, height, **options):
         """Only adapters with an exact image-route projection supply fields."""
@@ -129,7 +132,7 @@ class ModelAdapter:
     async def video(self, config, request: VideoRequest, *, submitted=None) -> MediaResult:
         raise ProjectError('所选模型不支持视频生成。', 409)
 
-    async def edit_video(self, config, request: VideoEditRequest, *, submitted=None) -> MediaResult:
+    async def edit_video(self, config, request: VideoEditRequest, *, remote_job=None) -> MediaResult:
         raise ProjectError('所选模型不支持视频局部重绘。', 409)
 
     async def cancel_video(self, config, external_id):
@@ -159,6 +162,12 @@ class ModelAdapter:
 
     async def depth(self, config, request: DepthRequest) -> MediaResult:
         raise ProjectError('所选模型不支持深度动作捕捉。', 409)
+
+    async def camera(self, config, request: CameraRequest) -> CameraTrack:
+        raise ProjectError('所选模型不支持相机与场景估计。', 409)
+
+    async def bodies(self, config, request: BodyRequest) -> BodyCapture:
+        raise ProjectError('所选模型不支持三维人体重建。', 409)
 
 
 class BigModelImages(ModelAdapter):
@@ -445,9 +454,11 @@ class OpenAIImages(ModelAdapter):
     OPENAI_SIZES = ((1024, 1024), (1536, 1024), (1024, 1536))
 
     def __init__(self, transport=None, poll_interval=3, *, free_size=False, max_edge=1536, grid=16, strength=False, max_images=1,
-                 transparent=False, response_format=True, reference_field='image', image_policy=None, legacy_image_policy=False):
+                 transparent=False, response_format=True, reference_field='image', image_policy=None, legacy_image_policy=False,
+                 request_timeout=240):
         super().__init__(transport, poll_interval)
         self.free_size, self.max_edge, self.grid = free_size, max_edge, grid
+        self.request_timeout = request_timeout
         # img2img services honour strength; instruction editors ignore it.
         self.strength, self.max_images = strength, max_images
         # gpt-image omits `response_format`: it is documented base64 output only.
@@ -516,7 +527,7 @@ class OpenAIImages(ModelAdapter):
         fields = {key: value for key, value in parameters.items() if key not in {'width', 'height'}}
 
         async def work():
-            async with _client(self, config) as client:
+            async with _client(self, config, timeout=self.request_timeout) as client:
                 if not images:
                     payload = {'model': config['modelId'], 'prompt': request.prompt, **fields}
                     async with client.stream('POST', endpoint(config['url'], '/images/generations'),
@@ -649,6 +660,11 @@ class VllmOmniVideo(ModelAdapter):
         start, end = mask.start or 0, mask.end if mask.end is not None else seconds
         return [mask.level if start <= index * seconds / steps < end else 0.0 for index in range(steps)]
 
+    async def _remote_job(self, remote_job, config, fields, files):
+        async def run(submitted=None):
+            return await self._job(config, fields, files, submitted)
+        return await (remote_job(run) if remote_job else run())
+
     async def _job(self, config, fields, files, submitted):
         headers, secrets = auth_headers(config), (config.get('apiKey', ''),)
         base = endpoint(config['url'], '/videos')
@@ -664,9 +680,11 @@ class VllmOmniVideo(ModelAdapter):
                     await submitted(external_id)
                 stage = 'poll'
                 url = base + '/' + quote(external_id, safe='')
-                while True:
+                async def read_status():
                     async with client.stream('GET', url, headers=headers) as response:
-                        value = json.loads(await bounded(response, stage=stage, secrets=secrets))
+                        return json.loads(await bounded(response, stage=stage, secrets=secrets))
+                while True:
+                    value = await retry_poll(read_status, self.retry_delays)
                     status = value.get('status')
                     if status == 'completed':
                         stage = 'download'
@@ -723,7 +741,7 @@ class VllmOmniVideo(ModelAdapter):
         with media.Workspace() as work:
             return media.conform(work.write('in.mp4', data), work.path / 'out.mp4', width=width, height=height, fps=cls.FPS).read_bytes()
 
-    async def edit_video(self, config, request: VideoEditRequest, *, submitted=None) -> MediaResult:
+    async def edit_video(self, config, request: VideoEditRequest, *, remote_job=None) -> MediaResult:
         values, extra = self.edit_parameters(request.seconds, request.width, request.height)
         frames = values['num_frames']
         width, height = map(int, values['size'].split('x'))
@@ -732,7 +750,7 @@ class VllmOmniVideo(ModelAdapter):
         files = [('source_video', ('source.mp4', source, 'video/mp4')),
                  ('video_noise_mask', ('video-mask.json', json.dumps(self.picture_mask(request.picture, frames)).encode(), 'application/json')),
                  ('audio_noise_mask', ('audio-mask.json', json.dumps(self.sound_mask(request.sound, frames)).encode(), 'application/json'))]
-        return await self._job(config, fields, files, submitted)
+        return await self._remote_job(remote_job, config, fields, files)
 
     async def cancel_video(self, config, external_id):
         async def work():
@@ -760,6 +778,56 @@ class VllmOmniVideo(ModelAdapter):
                             'expired': 'failed', 'queued': 'running', 'running': 'running',
                             'in_progress': 'running'}.get(value.get('status'), 'unknown')
         return await _call('poll', work)
+
+
+class FastH3VideoEdit(VllmOmniVideo):
+
+    capabilities = frozenset({'video.edit'})
+
+    @classmethod
+    def edit_parameters(cls, seconds, width, height):
+        values, _ = super().edit_parameters(seconds, width, height)
+        return {**values, 'num_inference_steps': 8, 'guidance_scale': 1}, {'task': 'ref2va', 'audio_flow_shift': 3}
+
+    @classmethod
+    def _last_edited_frame(cls, data, end: float | None):
+        with media.Workspace() as work:
+            path = work.write('in.mp4', data)
+            moment = media.last_frame_time(path)
+            if end is not None:
+                moment = min(end - 1 / cls.FPS, moment)
+            return media.frame_at(path, max(moment - 0.5 / cls.FPS, 0.0), work.path / 'frame.png')
+
+    @classmethod
+    def _source_still(cls, data, mask: EditMask | None):
+        with media.Workspace() as work:
+            path = work.write('in.mp4', data)
+            moment = 0.0
+            if mask is not None and mask.region is None and not mask.start and mask.end is not None:
+                kept = math.ceil(mask.end * cls.FPS - 1e-6)
+                if kept <= round(media.last_frame_time(path) * cls.FPS):
+                    moment = max(kept - 0.5, 0.0) / cls.FPS
+            return media.frame_at(path, moment, work.path / 'frame.png')
+
+    async def edit_video(self, config, request: VideoEditRequest, *, remote_job=None) -> MediaResult:
+        values, extra = self.edit_parameters(request.seconds, request.width, request.height)
+        frames = values['num_frames']
+        width, height = map(int, values['size'].split('x'))
+        source = await blocking(self._conformed, request.source, width, height)
+        fields = self._fields(config, '<Picture 1> ' + request.prompt, values, extra)
+        masks = [('video_noise_mask', ('video-mask.json', json.dumps(self.picture_mask(request.picture, frames)).encode(), 'application/json')),
+                 ('audio_noise_mask', ('audio-mask.json', json.dumps(self.sound_mask(request.sound, frames)).encode(), 'application/json'))]
+
+        async def redraw(still):
+            files = [('input_references', ('reference.png', still, 'image/png')), ('source_video', ('source.mp4', source, 'video/mp4')), *masks]
+            return await self._remote_job(remote_job, config, fields, files)
+
+        still = await blocking(self._source_still, source, request.picture)
+        mask = request.picture
+        if mask is not None and mask.region is not None:
+            draft = await redraw(still)
+            still = await blocking(self._last_edited_frame, draft.data, mask.end)
+        return await redraw(still)
 
 
 class OpenAISpeech(ModelAdapter):
@@ -846,7 +914,9 @@ class OpenAIChat(ModelAdapter):
     THINKING = re.compile(r'<think>.*?</think>', re.S)
 
     async def chat(self, config, request: ChatRequest) -> str:
-        payload = {'model': config['modelId'], 'messages': list(request.messages), 'max_tokens': request.max_tokens, 'stream': False}
+        from opendirector.integrations.chat_completions import token_limit_field
+
+        payload = {'model': config['modelId'], 'messages': list(request.messages), token_limit_field(config): request.max_tokens, 'stream': False}
 
         async def work():
             async with _client(self, config, timeout=120) as client:
@@ -895,7 +965,10 @@ class VllmOmniSegmentation(ModelAdapter):
                                                      limit=512 * 1024 * 1024))
             frames = tuple(tuple(tuple(int(count) for count in item['mask']['counts']) for item in frame['instances'])
                            for frame in value['frames'])
-            return Tracks(int(value['width']), int(value['height']), float(value['fps'] or 24), frames)
+            identities = tuple(tuple(item.get('id') for item in frame['instances']) for frame in value['frames'])
+            if any(isinstance(identity, bool) or not isinstance(identity, int) for frame in identities for identity in frame):
+                identities = ()
+            return Tracks(int(value['width']), int(value['height']), float(value['fps'] or 24), frames, identities)
         return await _call('submit', work)
 
 
@@ -914,13 +987,19 @@ class VllmOmniDepth(ModelAdapter):
 
         async def work():
             # Depth runs in 32-frame windows; a 26-second 720P clip took about 30 s on one H200 (Small).
-            async with _client(self, config, timeout=1800) as client:
-                async with client.stream('POST', endpoint(config['url'], '/videos/depth'), headers=auth_headers(config),
-                                         data=form, files=[('video', ('clip.mp4', request.video, 'video/mp4'))],
-                                         extensions={'model_parameters': {'fields': form, 'file_count': 1}}) as response:
-                    # Base64 inflates the MP4 by a third.
-                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
-                                                     limit=MAX_ASSET_BYTES * 4 // 3 + 64 * 1024))
+            try:
+                async with _client(self, config, timeout=1800) as client:
+                    async with client.stream('POST', endpoint(config['url'], '/videos/depth'), headers=auth_headers(config),
+                                             data=form, files=[('video', ('clip.mp4', request.video, 'video/mp4'))],
+                                             extensions={'model_parameters': {'fields': form, 'file_count': 1}}) as response:
+                        value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
+                                                         limit=MAX_ASSET_BYTES * 4 // 3 + 64 * 1024))
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                failure = GenerationError(GenerationFailure(
+                    stage='prepare', category='local', message='无法连接深度模型服务，深度请求未发送。',
+                    suggestion='请检查模型服务和端口转发，连接恢复后再试。'), status=503)
+                failure.code = 'tool_depth_unreachable'
+                raise failure from None
             meters = (float(value['depth_min']), float(value['depth_max'])) if value['metric'] is True else None
             return base64.b64decode(value['video'], validate=True), meters
         data, meters = await _call('submit', work)
@@ -932,6 +1011,129 @@ class VllmOmniDepth(ModelAdapter):
     def _inverse(data, near, far):
         with media.Workspace() as work:
             return media.disparity(work.write('meters.mp4', data), work.path / 'inverse.mp4', near=near, far=far)
+
+
+def npz_shapes(data: bytes) -> dict[str, tuple[int, ...]]:
+    shapes = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for name in archive.namelist():
+                with archive.open(name) as member:
+                    version = np.lib.format.read_magic(member)
+                    reader = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+                    shapes[name.removesuffix('.npy')] = tuple(reader(member)[0])
+    except zipfile.BadZipFile:
+        raise ValueError('not an NPZ archive') from None
+    return shapes
+
+
+BODY_VECTORS = {'box': 4, 'camera_translation': 3, 'global_rotation': 3}
+BODY_PARAMETERS = ('body_pose', 'hand_pose', 'shape', 'scale')
+
+
+def _numbers(values, length=None) -> bool:
+    return (isinstance(values, list) and (length is None or len(values) == length)
+            and all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) for value in values))
+
+
+def checked_bodies(value, requested: set[tuple[int, int]]) -> tuple[list[dict], bytes]:
+    found = [dict(body, frame_index=int(frame['frame_index'])) for frame in value['frames'] for body in frame['bodies']]
+    keys = [(body['frame_index'], int(body['id'])) for body in found]
+    if len(keys) != len(set(keys)) or set(keys) != requested:
+        raise ValueError('bodies answer covers other people')
+    for body in found:
+        if (any(not _numbers(body.get(name), length) for name, length in BODY_VECTORS.items())
+                or any(not _numbers(body.get(name)) for name in BODY_PARAMETERS)
+                or not isinstance(body.get('keypoints_3d'), list) or not all(_numbers(point, 3) for point in body['keypoints_3d'])):
+            raise ValueError('bodies answer record')
+    archive = base64.b64decode(value['vertices'], validate=True)
+    shapes, rows = npz_shapes(archive), len(found)
+    vertices, faces = shapes.get('vertices', ()), shapes.get('faces', ())
+    if (len(vertices) != 3 or vertices[0] != rows or vertices[2] != 3 or len(faces) != 2 or faces[1] != 3
+            or shapes.get('frame_index') != (rows,) or shapes.get('id') != (rows,)):
+        raise ValueError('bodies answer meshes')
+    with np.load(io.BytesIO(archive), allow_pickle=False) as arrays:
+        meshes = list(zip(arrays['frame_index'].tolist(), arrays['id'].tolist()))
+    if len(set(meshes)) != rows or set(meshes) != requested:
+        raise ValueError('bodies answer meshes cover other people')
+    return found, archive
+
+
+def is_camera_model(config) -> bool:
+    name = config['modelId'].rstrip('/').rsplit('/', 1)[-1].lower()
+    return name.startswith('da3') or 'depth-anything-3' in name
+
+
+class VllmOmniCamera(ModelAdapter):
+
+    capabilities = frozenset({'video.camera'})
+    MAP_EDGE = 504
+    RESPONSE_BYTES = 384 * 1024 * 1024
+
+    async def camera(self, config, request: CameraRequest) -> CameraTrack:
+        form = {'model': config['modelId'], 'max_res': str(self.MAP_EDGE), 'return_depth': 'true', 'colormap': 'grayscale'}
+
+        async def work():
+            async with _client(self, config, timeout=1800) as client:
+                async with client.stream('POST', endpoint(config['url'], '/videos/depth'), headers=auth_headers(config),
+                                         data=form, files=[('video', ('clip.mp4', request.video, 'video/mp4'))],
+                                         extensions={'model_parameters': {'fields': form, 'file_count': 1}}) as response:
+                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
+                                                     limit=self.RESPONSE_BYTES))
+            cameras = value['cameras']
+            indices = tuple(int(item) for item in value['frame_indices'])
+            intrinsics = tuple(tuple(tuple(float(number) for number in row) for row in matrix) for matrix in cameras['intrinsics'])
+            extrinsics = tuple(tuple(tuple(float(number) for number in row) for row in matrix) for matrix in cameras['extrinsics'])
+            shapes = {len(indices), len(intrinsics), len(extrinsics), int(value['num_frames'])}
+            if (value['inverse'] is not False or cameras.get('convention') != 'opencv_world_to_camera' or len(shapes) != 1
+                    or not indices or list(indices) != sorted(set(indices)) or indices[0] < 0 or indices[-1] >= request.frames
+                    or any(len(matrix) != 3 or any(len(row) != 3 for row in matrix) for matrix in intrinsics)
+                    or any(not math.isfinite(number) for matrix in (*intrinsics, *extrinsics) for row in matrix for number in row)
+                    or any(matrix[axis][axis] <= 0 for matrix in intrinsics for axis in (0, 1))
+                    or any(len(matrix) != 3 or any(len(row) != 4 for row in matrix) for matrix in extrinsics)):
+                raise ValueError('camera response')
+            maps = base64.b64decode(value['depth'], validate=True)
+            expected = (len(indices), int(value['height']), int(value['width']))
+            arrays = npz_shapes(maps)
+            if (not 0 < min(expected[1:]) <= max(expected[1:]) <= self.MAP_EDGE
+                    or arrays.get('depth') != expected or arrays.get('conf') != expected):
+                raise ValueError('camera maps')
+            return CameraTrack(str(value['model']), expected[2], expected[1], indices, intrinsics, extrinsics, maps)
+        return await _call('submit', work)
+
+
+class VllmOmniBodies(ModelAdapter):
+
+    capabilities = frozenset({'video.body_capture'})
+    RESPONSE_BYTES = 192 * 1024 * 1024
+
+    async def bodies(self, config, request: BodyRequest) -> BodyCapture:
+        tracks = request.tracks
+        frames = []
+        for index, counts in enumerate(tracks.frames):
+            if counts:
+                frames.append({'frame_index': index, 'instances': [
+                    {'id': int(tracks.identities[index][slot]), 'box': [round(value, 2) for value in tracks.boxes[index][slot]],
+                     'mask': {'size': [tracks.height, tracks.width], 'counts': list(counts[slot])}}
+                    for slot in range(len(counts))]})
+        listed = json.dumps(frames)
+        matrices = json.dumps({str(frame['frame_index']): request.intrinsics[frame['frame_index']] for frame in frames})
+        form = {'model': config['modelId'], 'use_masks': 'true', 'return_vertices': 'true'}
+
+        async def work():
+            async with _client(self, config, timeout=1800) as client:
+                async with client.stream('POST', endpoint(config['url'], '/videos/bodies'), headers=auth_headers(config), data=form,
+                                         files=[('video', ('clip.mp4', request.video, 'video/mp4')),
+                                                ('frames', ('frames.json', listed.encode(), 'application/json')),
+                                                ('intrinsics', ('intrinsics.json', matrices.encode(), 'application/json'))],
+                                         extensions={'model_parameters': {'fields': form, 'file_count': 3}}) as response:
+                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
+                                                     limit=self.RESPONSE_BYTES))
+            requested = {(int(frame['frame_index']), int(item['id'])) for frame in frames for item in frame['instances']}
+            found, archive = checked_bodies(value, requested)
+            return str(value['model']), tuple(str(name) for name in value['keypoint_names']), found, archive
+        model, names, found, archive = await _call('submit', work)
+        return BodyCapture(model, names, tuple(found), (archive,))
 
 
 def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, legacy_image_policy=False) -> ModelAdapter | None:
@@ -949,9 +1151,14 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
     if profile == 'vllm-omni-segmentation':
         return VllmOmniSegmentation(transport, poll_interval)
     if profile == 'vllm-omni-depth':
-        return VllmOmniDepth(transport, poll_interval)
+        return (VllmOmniCamera if is_camera_model(config) else VllmOmniDepth)(transport, poll_interval)
+    if profile == 'vllm-omni-bodies':
+        return VllmOmniBodies(transport, poll_interval)
     if profile == 'vllm-omni-score':
         return VllmOmniScore(transport, poll_interval)
+    if profile == 'vllm-omni-asr':
+        from .speech_transcription import SpeechTranscription
+        return SpeechTranscription(transport, poll_interval)
     if kind == 'agent':
         return OpenAIChat(transport, poll_interval)
     if profile == 'bigmodel-glm-image':
@@ -966,6 +1173,11 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
         return MinimaxSpeech(transport, poll_interval)
     if profile == 'zhipu-speech':
         return ZhipuSpeech(transport, poll_interval)
+    if kind == 'image' and profile == 'vllm-omni-moss-image':
+        adapter = OpenAIImages(transport, poll_interval, free_size=True, max_edge=1024,
+                               request_timeout=1800, **image_options)
+        adapter.capabilities = frozenset({'image.generate'})
+        return adapter
     if kind == 'image' and profile == 'vllm-omni-image':
         return OpenAIImages(transport, poll_interval, free_size=True, strength=True, **image_options)
     if kind == 'image' and profile == 'vllm-omni-qwen-image':
@@ -983,6 +1195,8 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
         return OpenAIImages(transport, poll_interval, **image_options)
     if kind == 'video' and profile == 'vllm-omni-h3':
         return VllmOmniVideo(transport, poll_interval)
+    if kind == 'video' and profile == 'fasth3-omni':
+        return FastH3VideoEdit(transport, poll_interval)
     if kind == 'audio' and profile == 'vllm-omni-music':
         return VllmOmniMusic(transport, poll_interval)
     if kind == 'audio' and protocol in {'openai', 'vllm_omni'}:

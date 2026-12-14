@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from setuptools import build_meta
 
@@ -23,10 +24,25 @@ def prepare_resources():
     if bundled.exists():
         shutil.rmtree(bundled)
     shutil.copytree(ROOT / 'dist', bundled / 'web')
+    for required_rel in ('assets/motion-templates/three.min.js', 'assets/motion-templates/LICENSE'):
+        target = bundled / 'web' / required_rel
+        if not target.is_file() or target.stat().st_size == 0:
+            raise RuntimeError(f'Missing required bundled Motion Studio asset: {required_rel}')
     shutil.copytree(ROOT / 'packages/agent/skills', bundled / 'skills')
+    motion_skills_dir = ROOT / 'packages/agent/motion-skills'
+    if motion_skills_dir.is_dir():
+        shutil.copytree(motion_skills_dir, bundled / 'motion-skills')
+    if os.environ.get('OPENDIRECTOR_DESKTOP_WHEEL') == '1':
+        return
     npm_package = ROOT / 'node_modules/opencode-ai'
     metadata = json.loads((npm_package / 'package.json').read_text())
-    if os.name == 'nt':
+    if (os.environ.get('OPENDIRECTOR_RELEASE_WHEEL') == '1'
+            and platform.machine().lower() in {'amd64', 'x86_64'}
+            and sys.platform in {'linux', 'win32'}):
+        target = 'windows' if os.name == 'nt' else 'linux'
+        binary = 'opencode.exe' if os.name == 'nt' else 'opencode'
+        executable = npm_package.parent / f'opencode-{target}-x64-baseline' / 'bin' / binary
+    elif os.name == 'nt':
         arch = {'AMD64': 'x64', 'ARM64': 'arm64'}[platform.machine().upper()]
         executable = npm_package.parent / f'opencode-windows-{arch}' / 'bin/opencode.exe'
     else:

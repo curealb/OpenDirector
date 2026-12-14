@@ -1,0 +1,49 @@
+{
+  "controlledServices": true,
+  "realPaidModelCalls": false,
+  "fault": "Exactly one assistant draft PUT is answered with HTTP409 storage_busy; remaining requests go to the isolated real app and fixture runtime.",
+  "before": {
+    "messageRequests": 0,
+    "draftRequests": 2,
+    "visibleReply": false
+  },
+  "after": {
+    "messageRequests": 1,
+    "draftRequests": 3,
+    "identicalRetriedDraft": true,
+    "visibleReply": true,
+    "fullAuxiliaryWorkflowPassed": true
+  },
+  "manifestRegression": {
+    "before": "Native Windows PermissionError during project.json read removed the still-existing project from the catalog and produced404.",
+    "correctedHttpCases": 21,
+    "permissionReadRetries": 3,
+    "permanentIoStatus": 503,
+    "genuineMissingStatus": 404,
+    "fileBytesPreserved": true,
+    "creationUnderIncompleteCatalogRejected": true
+  },
+  "validation": {
+    "browserSuccessfulRuns": 5,
+    "pythonSelections": [
+      {
+        "passed": 152,
+        "skipped": 5
+      },
+      {
+        "passed": 191,
+        "skipped": 0
+      }
+    ],
+    "nodeDraftCases": 8
+  },
+  "recording": "Native Playwright browser video of actual app UI, trimmed to the sending/recovery segment; no interpolated frames or synthetic transitions.",
+  "sourceBlobs": {
+    "src/backend/chat.ts": "75210e0e2bd53b1bdd02902b797291c266f69e41",
+    "src/backend/chatDrafts.ts": "fc5615c01343b7e355a578b488d72c3a4d0fbe6b",
+    "src/canvas/useAssistantChat.ts": "3dba4b629a0b8d4fe28a35a5d6af701176e2ef96",
+    "apps/api/src/opendirector_api/agent.py": "6e1930d1e4ca90aba038718bf9a16f0a066bffbc",
+    "packages/core/src/opendirector/infrastructure/creation_catalog.py": "f8d204deee69f23d63b1d13e97960c9331999a67",
+    "packages/core/src/opendirector/infrastructure/creation_projects.py": "08fdc3d38110a5fb370c1b450639ff25b7deed2a"
+  }
+}
