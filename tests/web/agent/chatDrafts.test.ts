@@ -3,6 +3,8 @@ import test from "node:test";
 import type { Conversation } from "../../../apps/web/src/backend/chat.ts";
 import { draftOf, flushChatDraft, markDraftSubmitted, rememberChat } from "../../../apps/web/src/backend/chatDrafts.ts";
 
+import { applyCustomAnswerText, clearQuestionDraft, readQuestionDraft, writeQuestionDraft } from "../../../apps/web/src/features/assistant/questionAnswerDrafts.ts";
+
 const conversation = (extra: Record<string, unknown>): Conversation =>
   ({
     conversationId: "conversation-1",
@@ -36,10 +38,16 @@ test("the saved draft sends only the fields the draft endpoint takes", async (t)
     },
   );
   // A conversation read while a reply is running carries activeTurnId.
-  rememberChat("project-1", conversation({ activeTurnId: "turn-1" }));
+  rememberChat("project-1", conversation({
+    activeTurnId: "turn-1",
+    decisions: [{ requestId: "request-1", status: "waiting_input" }],
+    tasks: [{ taskId: "task-1", stage: "waiting_confirmation" }],
+  }));
   await flushChatDraft("project-1");
   assert.ok(!("activeTurnId" in body), "activeTurnId must not be echoed back");
   assert.ok(!("messages" in body), "the transcript is not part of a draft");
+  assert.ok(!("decisions" in body), "question records are not draft fields");
+  assert.ok(!("tasks" in body), "task records are not draft fields");
   assert.deepEqual(Object.keys(body).sort(), [
     "assets",
     "builtinModelThinking",
@@ -184,3 +192,28 @@ for (const [status, code] of [[409, "revision_conflict"], [409, "operation_rejec
     assert.equal(requests, 1);
   });
 }
+
+test("question drafts and conversation switches preserve ordinary chat draft fields", async (t) => {
+  const bodies: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response("{}", { headers: { "Content-Type": "application/json" } });
+  });
+  const first = conversation({ draft: "Ordinary chat", draftContent: [{ type: "text", text: "Ordinary chat" }] });
+  const second = conversation({ conversationId: "conversation-2", draft: "Another conversation" });
+  const projected = draftOf(first);
+  rememberChat("draft-switch", first);
+  const firstSave = flushChatDraft("draft-switch");
+  writeQuestionDraft("draft-switch", "conversation-1", "request-1", {
+    duration: applyCustomAnswerText(undefined, "12 seconds"),
+    aspect: applyCustomAnswerText(undefined, "Portrait"),
+  });
+  rememberChat("draft-switch", second);
+  const secondSave = flushChatDraft("draft-switch");
+  rememberChat("draft-switch", first);
+  await Promise.all([firstSave, secondSave, flushChatDraft("draft-switch")]);
+  assert.deepEqual(draftOf(first), projected);
+  assert.deepEqual(bodies, [projected, draftOf(second), projected]);
+  assert.equal(readQuestionDraft("draft-switch", "conversation-1", "request-1").duration.customText, "12 seconds");
+  clearQuestionDraft("draft-switch", "conversation-1", "request-1");
+});
