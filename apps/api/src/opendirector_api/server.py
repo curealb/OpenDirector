@@ -2,6 +2,7 @@
 import argparse
 import os
 import sys
+import tempfile
 import threading
 
 import uvicorn
@@ -37,8 +38,19 @@ def main() -> None:
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--log-level', choices=('debug', 'info', 'warning', 'error', 'critical'), default='info')
     parser.add_argument('--parent-control', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--container', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     workspace = data_root()
+    if args.container:
+        if not workspace.is_mount():
+            parser.error('Missing workspace volume / 缺少工程数据卷')
+        try:
+            with tempfile.TemporaryFile(dir=workspace) as probe:
+                probe.write(b'1')
+                probe.flush()
+                os.fsync(probe.fileno())
+        except OSError as error:
+            parser.error(f'Cannot write workspace / 无法写入工程数据卷 {workspace}: {error}')
     discovery = None
 
     class LocalServer(uvicorn.Server):
@@ -58,7 +70,8 @@ def main() -> None:
 
     from opendirector_api.main import create_app
 
-    config = uvicorn.Config(create_app, factory=True, host='127.0.0.1', port=args.port,
+    config = uvicorn.Config(create_app, factory=True, host='0.0.0.0' if args.container else '127.0.0.1',
+                            port=args.port,
                             log_config=logging_config(args.log_level), timeout_graceful_shutdown=10)
     server = LocalServer(config)
     if args.parent_control:

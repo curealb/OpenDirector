@@ -275,6 +275,58 @@ if args.assistant_fixture:
         assistant_contexts.append(run.messages)
         if run.runtime == 'codex' and not run.runtime_model:
             yield {'type': 'model', 'model': 'gpt-fixture'}
+        if run.mode == 'ask':
+            gateway = ToolGateway(self.business, run)
+            try:
+                if run.task_stage == 'planning' and run.messages[-1]['content'].partition('\n')[0] == '请改版计划':
+                    result = await gateway.call('plan', 'update_plan', {'summary': '已保留自定义结尾并改版计划。'})
+                    assert result.error is None
+                elif run.task_stage == 'planning' and run.messages[-1]['content'].startswith('分步验收'):
+                    result = await gateway.call('plan', 'update_plan', {
+                        'summary': '分步验收', 'steps': ['写入分镜', {'content': '检查结尾', 'kind': 'inspection'}],
+                    })
+                    assert result.error is None, result.error
+                    yield {'type': 'task', 'task': result.value['task']}
+                elif run.task_stage == 'planning' or (
+                    run.task_stage == 'executing' and run.current_plan['summary'] == '分步验收'
+                ):
+                    if run.task_stage == 'executing':
+                        step = run.current_plan['steps'][0]
+                        result = await gateway.call(f"cli:{step['operationId']}", 'execute_command', {
+                            'type': 'asset.writeText', 'payload': {'name': 'story.md', 'text': 'Storyboard'},
+                        })
+                        assert result.error is None, result.error
+                        yield {'type': 'delta', 'text': f"执行模型 {run.model_selections['image']}"}
+                    result = await gateway.call('question', 'ask_user', {'questions': [{
+                        'id': 'duration', 'question': '请选择时长',
+                        'options': [
+                            {'id': '8', 'label': '8 秒', 'impact': '节奏紧凑'},
+                            {'id': '15', 'label': '15 秒', 'impact': '节奏舒缓'},
+                        ],
+                    }]})
+                    assert result.error is None
+                    yield {'type': 'decision', 'decision': result.value['decision'], 'task': result.value['task']}
+                elif run.task_stage == 'resuming' and run.current_plan and run.current_plan['summary'] == '分步验收':
+                    result = await gateway.call('revision', 'update_plan', {'summary': '重新写入分镜'})
+                    assert result.error is not None
+                    yield {'type': 'delta', 'text': f"续跑模型 {run.model_selections['image']}"}
+                elif run.task_stage == 'resuming':
+                    assert '12 秒，自定义结尾' in run.messages[-1]['content']
+                    result = await gateway.call('plan', 'update_plan', {'summary': '按 12 秒，自定义结尾制定计划。'})
+                    assert result.error is None
+                    yield {'type': 'delta', 'text': '按 12 秒，自定义结尾制定计划。'}
+                elif run.task_stage == 'executing':
+                    yield {'type': 'delta', 'text': '已开始按确认计划执行。'}
+                    await assistant_gate.wait()
+                    step = run.current_plan['steps'][0]
+                    result = await gateway.call(f"cli:{step['operationId']}", 'execute_command', {
+                        'type': 'artifact.publish',
+                        'payload': {'path': 'missing.txt', 'name': 'missing.txt', 'expectedKind': 'text'},
+                    })
+                    assert result.error is not None and result.retryable
+            finally:
+                await gateway.close()
+            return
         prompt = run.messages[-1]['content'].partition('\n')[0]
         if '读取本轮附件' in run.messages[-1]['content']:
             gateway = ToolGateway(self.business, run)

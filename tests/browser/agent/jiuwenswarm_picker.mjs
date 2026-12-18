@@ -45,9 +45,14 @@ try {
   });
   assert.equal((await created.json()).status, "applied");
   let status = "needs_configuration";
+  const antigravity = {
+    id: "antigravity", label: "Antigravity", group: "harness", modelSource: "cli",
+    available: true, status: "ready", modelOverride: true, supportsSkills: true, supportsAsk: false,
+  };
   await page.route(/\/assistant\/runtimes(?:\?.*)?$/, (route) =>
     route.fulfill({
       json: [
+        antigravity,
         {
           id: "default",
           label: "Default",
@@ -56,6 +61,7 @@ try {
           available: true,
           status: "ready",
           modelOverride: false,
+          supportsAsk: true,
         },
         {
           id: "jiuwenswarm",
@@ -66,6 +72,7 @@ try {
           status,
           modelOverride: true,
           supportsSkills: true,
+          supportsAsk: false,
         },
       ],
     }),
@@ -81,6 +88,7 @@ try {
         status,
         modelOverride: true,
         supportsSkills: true,
+        supportsAsk: false,
       },
     }),
   );
@@ -97,6 +105,10 @@ try {
       ],
     }),
   );
+  await page.route(/\/assistant\/runtimes\/antigravity\/status(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: antigravity }));
+  await page.route(/\/assistant\/runtimes\/antigravity\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: [{ id: "antigravity-model", label: "Antigravity Local", isDefault: true, efforts: [] }] }));
   await page.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
   await page.getByText("已保存到本机", { exact: true }).waitFor();
   const chatToggle = page.getByRole("button", { name: "与 AI 对话", exact: true });
@@ -177,6 +189,45 @@ try {
   await page
     .getByLabel("技能：character-replacement", { exact: true })
     .waitFor();
+  await page.locator("[data-assistant-mode-toggle]").click();
+  assert.equal(
+    await page.locator('[data-assistant-mode-option="ask"]').isDisabled(),
+    true,
+  );
+  await page.keyboard.press("Escape");
+  const verifyUnsupportedBeforeInventory = async () => {
+    const gate = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    const inventory = /\/assistant\/runtimes(?:\?.*)?$/;
+    const hold = async (route) => { requested.resolve(); await gate.promise; await route.fallback(); };
+    await page.route(inventory, hold);
+    try {
+      await page.reload();
+      await requested.promise;
+      if (await chatToggle.getAttribute("aria-expanded") === "false") await chatToggle.click();
+      const toggle = page.locator("[data-assistant-mode-toggle]");
+      await toggle.click();
+      assert.equal(await page.locator('[data-assistant-mode-option="ask"]').isDisabled(), true);
+      const received = page.waitForResponse((response) => inventory.test(response.url()));
+      gate.resolve();
+      await (await received).finished();
+      assert.equal(await page.locator('[data-assistant-mode-option="ask"]').isDisabled(), true);
+      await page.keyboard.press("Escape");
+    } finally {
+      gate.resolve();
+      await page.unroute(inventory, hold);
+    }
+  };
+  await verifyUnsupportedBeforeInventory();
+  await trigger.click();
+  const savedAntigravity = page.waitForResponse((response) => response.request().method() === "PUT" &&
+    response.url().endsWith("/assistant/draft") && response.request().postDataJSON().runtime === "antigravity");
+  await page.getByRole("menuitemradio").filter({ hasText: "Antigravity" }).click();
+  assert.ok((await savedAntigravity).ok());
+  await page.locator("[data-assistant-mode-toggle]").click();
+  assert.equal(await page.locator('[data-assistant-mode-option="ask"]').isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await verifyUnsupportedBeforeInventory();
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -187,6 +238,8 @@ try {
       unsupportedEffortHidden: true,
       draftPersisted: true,
       selectionRestored: true,
+      jiuwenswarmAskDisabledBeforeAndAfterInventory: true,
+      antigravityAskDisabledBeforeAndAfterInventory: true,
       errors,
     }),
   );

@@ -221,7 +221,7 @@ def test_native_skill_media_publication_and_project_reopen(tmp_path, monkeypatch
             assert client.post(root + '/commands', json=dict(type='project.create', projectId=pid,
                 commandId=str(uuid4()), payload={'name':'Media loop'})).status_code == 200
             directory = project_dir(local, pid)
-            work = directory / 'agent-runs' / turn / 'work'
+            work = local.state_dir / 'agent-work' / pid / turn / 'work'
             assert client.post(root + '/open').status_code == 200
             handle = str(uuid4())
             upload = client.put(root + '/uploads/' + handle, content=source_file.read_bytes(), headers={'X-Asset-Name':'source.mp4'})

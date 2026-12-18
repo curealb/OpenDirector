@@ -596,7 +596,8 @@ async def test_plan_revision_revokes_old_execution_and_preserves_pending_identit
     await gateway.close()
 
 
-def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
+@pytest.mark.parametrize('adjusted', [None, 'late_receipt', 'restart'])
+def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan, adjusted):
     from opendirector.domain.creation.base import agent_command_id
     from opendirector.domain.creation.commands import command_fingerprint
 
@@ -618,9 +619,20 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     receipt = projects.execute(command, session=session, source='agent')
     assert receipt.status == 'applied'
 
+    if adjusted:
+        revised = store.adjust_plan(project_id, session, task_id, PlanAdjustInput(planRevision=1))
+        assert revised['planRevision'] == 2 and revised['pendingWrites']
+        assert step_operation_id(revised, revised['plan']['steps'][0]) == step_operation_id(task, task['plan']['steps'][0])
+    if adjusted == 'late_receipt':
+        store.record_accepted_receipt(
+            project_id, turn_id, call_id, command.model_dump(mode='json'), command_fingerprint(command),
+            receipt.model_dump(mode='json'),
+        )
+        assert store.get_task(project_id, task_id)['plan']['steps'][0]['status'] == 'completed'
+
     restarted = CreationProjects(LocalProjects(tmp_path))
     restored = DecisionStore(restarted).public_state(project_id, conversation_id)['tasks'][0]
-    assert restored['stage'] == 'status_unknown'
+    assert restored['stage'] == ('waiting_confirmation' if adjusted else 'status_unknown')
     assert [step['status'] for step in restored['plan']['steps']] == ['completed', 'pending']
     assert restored['pendingWrites'] == []
     assert [record['commandId'] for record in restored['acceptedReceipts']] == [str(command_id)]
@@ -817,7 +829,11 @@ async def test_read_output_survives_interrupted_receipt_save(project, tmp_path, 
         conversation = uuid5(pid, 'assistant')
         active = UUID(original['executionContinuationId'] if mode == 'ask' else original['taskId'])
         assert not store.public_state(pid, conversation, active)['tasks'][0]['acceptedReceipts']
+        preview, = store.public_state(pid, conversation, read_only=True)['tasks']
+        assert not preview.get('pendingReads') and preview['acceptedReceipts'][0]['status'] == 'verified'
+        assert not get_task()['acceptedReceipts']
         restored, = store.public_state(pid, conversation)['tasks']
+        assert restored['acceptedReceipts'] == preview['acceptedReceipts']
         assert not restored.get('pendingReads')
         entry, = restored['acceptedReceipts']
         assert entry['turnId'] == str(active) and entry['status'] == 'verified'

@@ -32,13 +32,19 @@ async def empty_skills(*args):
 
 
 @pytest.fixture
-def assistant(tmp_path, monkeypatch):
+def tool_emitted():
+    return threading.Event()
+
+
+@pytest.fixture
+def assistant(tmp_path, monkeypatch, tool_emitted):
     contexts = []
     release = threading.Event()
 
     async def stream(self, run):
         contexts.append(run.messages)
         yield {'type': 'tool', 'id': 'call-known', 'name': 'run_command', 'status': 'complete'}
+        tool_emitted.set()
         while not release.is_set():
             import asyncio
             await asyncio.sleep(0.01)
@@ -193,10 +199,11 @@ def test_expected_revision_blocks_a_concurrent_write(assistant):
     assert error_of(stale), 'a stale expectedRevision must not overwrite'
 
 
-def test_revision_snapshots_the_stopped_turns_tool_records(assistant):
+def test_revision_snapshots_the_stopped_turns_tool_records(assistant, tool_emitted):
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
     thread, original, captured = open_turn(client, path, active, 'OLD-标记')
+    assert tool_emitted.wait(5)
     finish(client, path, thread, original, captured)
     assert conversation(client, path)['messages'][-1]['status'] == 'stopped'
 

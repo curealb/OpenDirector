@@ -274,6 +274,22 @@ Updates and resizes require the `canvas_item` revision returned by `show`. Recei
 使用 `group configure-assembly --file assembly.json` 保存分组、目标时间线、成片节点和各段保留区间，再用 `pipeline start` 启动分组。Pipeline 复用输入未变化的片段，组装已采用的结果，并保留时间线的原声音轨。使用回执的 `pipelineExecutionId` 调用 `query pipeline.execution.get --object-id EXECUTION_ID`，重开项目后可继续查看执行记录。
 
 Use `group configure-assembly --file assembly.json` to save the group, target timeline, output node, and kept frame ranges. Start the group with `pipeline start`. The Pipeline reuses segments with unchanged inputs, assembles adopted outputs, and preserves the timeline soundtrack. Read the durable execution with `query pipeline.execution.get --object-id EXECUTION_ID` and the `pipelineExecutionId` from the start receipt.
+## 询问与计划 / Ask and Plan
+
+以下命令用于应用启动的 Agent 执行上下文。`ask-user` 从 UTF-8 JSON 文件读取 1～4 个结构化问题并暂停当前任务片段，等待用户在助手界面回答；`--help` 包含问题格式示例。`plan save` 保存包含 `summary` 和 `steps` 的计划。用户在助手界面确认当前版本后才可执行工程写入或生成；修改计划会使旧版本的确认失效。
+
+```bash
+opendirector ask-user --file questions.json
+opendirector plan save --file plan.json
+opendirector plan complete-step --step step-1 --summary "Inspection completed"
+```
+
+计划步骤的 `kind` 可为 `write`、`read` 或 `inspection`，纯文本步骤默认为 `write`。执行写入或读取步骤时，在对应业务命令上使用该步骤的 `--operation-id`，由实际回执记录完成；`plan complete-step` 仅用于已确认计划中的原生检查步骤，并填写实际检查结果。保存计划或记录检查结果都不能替代用户确认或业务执行回执。
+
+These commands require an Agent execution context started by the application. `ask-user` reads one to four structured questions from a UTF-8 JSON file and pauses the current task segment for an answer in the assistant UI; its `--help` includes an input example. `plan save` stores a plan with `summary` and `steps`. Project writes and generation require the user to confirm the current revision in the assistant UI; editing the plan invalidates the previous confirmation.
+
+Step `kind` is `write`, `read`, or `inspection`; a plain text step defaults to `write`. Run each write or read command with its step's `--operation-id` so the actual receipt records completion. Use `plan complete-step` only for a native inspection step in a confirmed plan, supplying the actual findings. Saving a plan or recording an inspection does not replace user confirmation or business execution receipts.
+
 ## 在 Agent 命令中使用聊天引用
 
 在 Agent 会话中，`project show` 按消息中的顺序返回 `turnReferences`。选择画布节点时，每项记录节点 ID 和提交时选中的 `AssetRef`。直接上传到聊天的文件只携带 `AssetRef`。创建生成节点时，可重复传入 `--turn-reference` 来固定引用版本。视频裁切需要画布视频节点，会发布一个新节点并在编辑快照中保存来源和裁切时间。

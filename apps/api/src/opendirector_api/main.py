@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import sqlite3
 from urllib.parse import urlparse
 from uuid import UUID
@@ -29,6 +30,7 @@ from opendirector.application.motion.motion_generation import MotionGeneration
 from opendirector.application.motion.motion_web_render import motion_web_render_manager
 from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+from opendirector.infrastructure.agent_work import prune_all
 from opendirector.infrastructure.local_projects import LocalProjects, is_transient_sqlite_error
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -62,6 +64,9 @@ async def _cli_prompt_rewrite(runtime, model, thinking, messages):
 
 def video_capabilities(value):
     return value.videoCapabilities.model_dump(exclude_none=True) if value.videoCapabilities else None
+
+
+logger = logging.getLogger(__name__)
 
 
 def model_options(value: ModelBatchInput):
@@ -129,6 +134,10 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     @asynccontextmanager
     async def lifespan(app):
         await local_models.start()
+        try:
+            await asyncio.to_thread(prune_all, store.root, store.state_dir / 'agent-work')
+        except Exception:
+            logger.exception('agent.work.prune.failed')
         try:
             await creation_generation.start(workshop=character_workshop)
             await creation_tools.start()

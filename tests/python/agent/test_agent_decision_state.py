@@ -10,6 +10,7 @@ import pytest
 from filelock import Timeout
 from pydantic import ValidationError
 
+from opendirector.agent.conversations import ConversationIndex
 from opendirector.agent.decisions import (
     AnswerItemInput, AskUserInput, CompleteStepInput, DecisionAnswerSubmit, DecisionStore,
     PlanAdjustInput, PlanConfirmInput, PlanDraftInput, QuestionItemModel,
@@ -98,7 +99,8 @@ def _record_completed_plan_write(project, store, task_id, turn_id, *, stage):
         if stage == 'executing':
             current.update(stage=stage, confirmedPlanRevision=1, executionContinuationId=str(turn_id))
             current['segmentTurnIds'].append(str(turn_id))
-        current['plan']['steps'][0]['status'] = 'completed'
+        else:
+            current['plan']['steps'][0]['status'] = 'completed'
         current['acceptedReceipts'].append({
             'commandId': str(command_id), 'callId': call_id, 'type': 'asset.writeText',
             'turnId': str(turn_id), 'status': receipt.status, 'receipt': receipt.model_dump(mode='json'),
@@ -114,7 +116,9 @@ def test_answered_plan_accepts_current_explicit_step_selection(project, task, tm
     store.save_plan(pid, tid, UpdatePlanInput(summary='Video plan', steps=['Write storyboard', 'Edit video']))
     execute_turn = uuid5(tid, 'execute:1')
     op_id, command_id, receipt = _record_completed_plan_write(project, store, tid, execute_turn, stage='executing')
-    question = store.record_question(pid, execute_turn, 'duration', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
+    paused = store.record_question(pid, execute_turn, 'duration', AskUserInput(questions=[SAMPLE_QUESTION]))
+    assert [step['status'] for step in paused['task']['plan']['steps']] == ['completed', 'pending']
+    question = paused['decision']
     request_id = question['requestId']
     answer = store.submit_answer(pid, session, request_id, CUSTOM_SUBMISSION)
     continuation = UUID(answer['continuationId'])
@@ -704,6 +708,55 @@ def test_decision_reads_remain_available_during_canvas_publication(project, monk
         persisted = json.loads(file.read_text())
         assert persisted['decisions'][decision['requestId']]['status'] == 'invalidated'
         assert persisted['tasks'][str(tid)] == state['tasks'][0]
+
+
+@pytest.mark.parametrize('operation', ['answer', 'continue', 'read', 'dispatched', 'completed'])
+def test_revised_followup_uses_question_turn_before_any_refresh(project, task, tmp_path, operation):
+    _, pid, session = project
+    store, original = task
+    cid, followup = uuid5(pid, 'assistant'), uuid4()
+    store.save_plan(pid, original, UpdatePlanInput(summary='First draft'))
+    store.begin_task(pid, cid, followup, mode='ask', runtime='default', referenced_asset_ids=[], continue_existing=True)
+    decision = store.record_question(pid, followup, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
+    assert decision['turnId'] == str(followup) and decision['taskId'] == str(original)
+    if operation in {'continue', 'dispatched', 'completed'}:
+        decision = store.submit_answer(pid, session, decision['requestId'], CUSTOM_SUBMISSION)['decision']
+    if operation in {'dispatched', 'completed'}:
+        continuation = UUID(decision['continuationId'])
+        store.claim_continuation(pid, session, continuation)
+        store.mark_model_dispatched(pid, original, continuation)
+    if operation == 'completed':
+        store.save_plan(pid, continuation, UpdatePlanInput(summary='Finished draft'))
+        store.finalize_segment(pid, continuation, reply_text='Done', segment_status='complete')
+    with store._open_store(pid) as (_, directory, _, _):
+        index = ConversationIndex(directory, pid)
+        conversation = index.get(cid)
+        conversation['messages'] = [
+            {'id': str(followup), 'role': 'user', 'text': 'Earlier'},
+            {'id': str(uuid4()), 'role': 'user', 'text': 'Replacement', 'status': 'queued', 'revisionOf': str(followup)},
+        ]
+        index.save(conversation)
+    reopened = DecisionStore(CreationProjects(LocalProjects(tmp_path)))
+    if operation == 'dispatched':
+        assert reopened.public_state(pid, cid)['decisions'][0]['status'] == 'status_unknown'
+        with pytest.raises(ProjectError) as uncertain:
+            reopened.claim_continuation(pid, session, continuation)
+        assert uncertain.value.code == 'continuation_status_unknown'
+        return
+    if operation == 'completed':
+        assert reopened.claim_continuation(pid, session, continuation)['state'] == 'already_completed'
+        replay = reopened.submit_answer(pid, session, decision['requestId'], CUSTOM_SUBMISSION)
+        assert replay['replayed'] and replay['decision'] == {**decision, 'status': 'completed'}
+        assert reopened.public_state(pid, cid)['decisions'] == [replay['decision']]
+        return
+    if operation in {'answer', 'continue'}:
+        with pytest.raises(ProjectError) as rejected:
+            if operation == 'answer':
+                reopened.submit_answer(pid, session, decision['requestId'], CUSTOM_SUBMISSION)
+            else:
+                reopened.claim_continuation(pid, session, decision['continuationId'])
+        assert rejected.value.code == 'decision_version_invalidated'
+    assert reopened.public_state(pid, cid)['decisions'] == [{**decision, 'status': 'invalidated'}]
 
 
 def test_switched_conversation_rejects_mutations_and_filters_public_state(project, task):
@@ -1518,7 +1571,7 @@ def test_revised_plan_keeps_unambiguous_step_receipt(
     for index, step in enumerate(reopened['plan']['steps']):
         if index == retained_index:
             assert step['content'] == 'Write storyboard'
-            assert step['status'] == step_status
+            assert step['status'] == 'completed'
             assert f"cli:{step['operationId']}" == reopened['acceptedReceipts'][0]['callId']
         else:
             assert step['status'] == 'pending'
@@ -2103,6 +2156,10 @@ def test_background_authority_is_scoped_to_one_running_turn(project, task):
         durable_json(directory / 'agent-runs' / 'conversation.json', {
             'conversationId': str(uuid4()), 'messages': [],
             'archivedConversations': [{'conversationId': str(cid), 'messages': []}]})
+    assert store.begin_task(pid, cid, tid, mode='ask', runtime='default', referenced_asset_ids=[])['taskId'] == str(tid)
+    with pytest.raises(ProjectError) as unaccepted:
+        store.begin_task(pid, cid, uuid4(), mode='ask', runtime='default', referenced_asset_ids=[])
+    assert unaccepted.value.code == 'task_conversation_changed'
     assert store.save_plan(pid, tid, UpdatePlanInput(summary='Background'))['task']['planRevision'] == 1
     with pytest.raises(ProjectError) as denied:
         store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1))

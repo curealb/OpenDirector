@@ -22,7 +22,7 @@ Default 与 OpenCode CLI 分别配置。外部 CLI 不读取 OpenDirector 保存
 
 桌面版 Default 通过 Electron 的 Node.js 模式启动随包提供的 Pi。模型网关负责鉴权、模型选择与推理参数。每轮生成临时配置，使用本轮技能快照，关闭扩展、MCP 与自动发现。原生会话索引包含引擎标记。旧索引不匹配或 Pi 会话文件缺失时，从工程消息重建上下文。
 
-外部 Pi 沿用用户自己的 `~/.pi` 认证与设置，因此命令行里不传模型凭证。它以 `--mode json --print` 在一次运行中输出 JSONL 事件，适配层读取 `session`、`message_update`、`message_end` 和 `agent_end`：增量只用于显示，完成的助手消息是正文依据，被重试的失败尝试不结束本轮，只有 `agent_end` 最后一条助手消息的错误才作为失败原因返回。pi 在 print/json 模式下不询问信任，启动时显式传 `--approve`；否则本工程的 `.agents/skills`、`AGENTS.md` 与 `.pi` 设置会被静默跳过。会话写入工程内的 `agent-runs/pi-sessions/native/`，续聊用 `--session-id` 复用同一执行目录，不写入用户全局会话列表。
+外部 Pi 沿用用户自己的 `~/.pi` 认证与设置，因此命令行里不传模型凭证。它以 `--mode json --print` 在一次运行中输出 JSONL 事件，适配层读取 `session`、`message_update`、`message_end` 和 `agent_end`：增量只用于显示，完成的助手消息是正文依据，被重试的失败尝试不结束本轮，只有 `agent_end` 最后一条助手消息的错误才作为失败原因返回。pi 在 print/json 模式下不询问信任，启动时显式传 `--approve`；否则本工程的 `.agents/skills`、`AGENTS.md` 与 `.pi` 设置会被静默跳过。会话写入该工程的运行时作用域 `pi-sessions/native/`（旧工程遗留执行目录仍在工程内 `agent-runs/pi-sessions/native/`），续聊用 `--session-id` 复用同一执行目录，不写入用户全局会话列表。
 
 Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。`-p` 不读 stdin，而完整的对话回放会超过 Windows 命令行长度上限，所以提示以一条 `{"event":"user"}` 的 stream-json 消息写入 stdin。CLI 没有系统提示参数，新会话把运行说明放在第一条消息里，续聊时不再重复。适配层把 `agent_response` 步骤的 `text_delta` 作为显示增量，以 `result.response` 为正文依据，只补出流里没有显示的部分。`result.status` 不是 `SUCCESS` 时本轮失败；headless 模式下被拒绝的工具会让 CLI 返回 `SUCCESS` 但 `response` 为空，并附带 `denied_actions`，这种情况同样判为失败并列出被拒绝的动作。续聊用 `--conversation` 复用同一执行目录；原生会话固定写在 `~/.gemini/antigravity-cli/conversations/`，被截断的工具输出写在 `~/.gemini/antigravity-cli/brain/<会话>/`；CLI 不提供改到工程目录的参数，因此会出现在用户的 agy 会话列表和全局历史中。续接前检查该会话文件，缺失时保留执行目录并以完整历史重新开始。agy 还会加载用户全局的 Skill、插件与 MCP 配置，CLI 没有按次关闭的参数。`agy models` 返回的均为自带推理档位后缀的具体模型 ID（含 `xhigh`）或不支持 `--effort` 的编排模型；对这类具体 ID 追加 `--effort` 会导致 `agy` 直接报错退出，因此适配层原样暴露模型列表并返回空 `efforts`，启动时不传 `--effort`。
 
@@ -44,7 +44,7 @@ Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。
      工程回执与界面状态刷新
 ```
 
-适配层为每轮创建 `agent-runs/<turn-id>/work/`，启动 harness 并注入本轮 CLI 执行入口。子进程 cwd、PWD 和 ACP 工作区始终指向本轮执行目录；会话身份单独持久化。原生工具以此目录为工作目录，通过继承的 PATH 查找 FFmpeg、ffprobe 等程序。
+适配层为每轮在 `.opendirector/agent-work/<project-id>/<turn-id>/work/` 创建执行目录，启动 harness 并注入本轮 CLI 执行入口；旧工程已有的 `agent-runs/<turn-id>/work/` 仍可恢复。运行时目录按工程作用域隔离，复制工程不会继承或占用原工程的执行目录。子进程 cwd、PWD 和 ACP 工作区都指向运行时目录，内置 OpenCode 的 `XDG_CONFIG_HOME` 也指向该目录，不再写入工程。会话身份单独持久化，L2 对话与 `decisions.json` 仍留在工程内。每轮结束和服务启动时按保留策略回收：每个工程保留最近 20 轮，以及被本轮工程 `*-sessions/*/session.json` 引用的执行目录；会话引用无法读取、无法解析或顶层不是对象时跳过该工程本次回收；`agent-runs` 中的模型轨迹与 timing 一并按轮次回收，外部 Pi 的 `pi-sessions/native/` 会话文件（新会话位于运行时作用域，旧会话位于工程的 `agent-runs/pi-sessions/native/`）按文件头记录的 `cwd` 归属轮次，仅在所属轮次的工作目录已成功回收时清理，`agent-runs/conversations/`（旧工程的 `conversation.json`）、`decisions.json`、`*-sessions/*/session.json`、`assets/` 和 `commits/` 永不删除。回收结果写入 `.opendirector/agent-work/<project-id>/prune-state.json`；永久删除工程时删除它的运行时作用域，删除失败会记入 `.opendirector/agent-work/pending-removals.json` 并由下次启动重试（存在同标识的活工程时保留作用域），可恢复删除则保留运行时目录以便还原，无法读取的工程目录不会触发运行时清理。原生工具以执行目录为工作目录，通过继承的 PATH 查找 FFmpeg、ffprobe 等程序。
 
 模型网关的单次请求上限为 48 MiB。适配层在构造本轮上下文后按 UTF-8 JSON 字节数检查预算，默认 8 MiB，可用 `OPENDIRECTOR_CONTEXT_BUDGET_BYTES` 调整，且不超过网关上限减 64 KiB 输出预留；8 MiB 在网关上限之下为 CLI 系统提示、工具输出和请求封装留出余量。超过预算时从最旧的完整轮次开始丢弃，并在最后一条用户消息前注明省略轮数；若注明后超出预算而最后一条用户消息本身可发送，则省略该注明；仅剩最后一条用户消息仍超限时，本轮以 `context_budget_exceeded` 中断，提示精简当前消息、移除部分附件或引用，或新建对话、清理已归档对话。预算统计（`bytes`、`tokensEstimate`、`omittedTurns`、`reserve`、`limit`）写入 `agent-runs/timing/<turn>.json` 的 `contextBudget`，成功、裁剪和预算失败的本轮都会记录；`reserve` 预留给后续记忆信封，当前为 0。
 
@@ -96,6 +96,8 @@ Default 的模型网关在 `agent-runs/<turn-id>.model.jsonl` 记录实际转发
 
 显式停止只作用于指定会话的回复和排队消息。客户端在续读和停止请求中携带 `conversationId`。如果停止请求返回 `pending: true`，清理仍在进行，需等该会话释放后再发送。已提交的操作保留原有回执，已受理的远端生成任务需单独取消。
 
+同一会话的执行链从接收请求到排队消息处理和在途写入收尾期间，持续持有跨进程文件锁。另一个 API 实例可以预览会话，但接管画布编辑权不会转移执行权。其他实例尝试启动、接续、确认、停止或删除正在执行的会话时，API 返回 `409 project_assistant_busy`。进程退出后，系统释放文件锁。读取会话和切换会话只展示状态，若进程在工程写入提交后、助手保存回执前退出，重开会话时会根据工程回执显示步骤结果。接续和确认请求取得执行权后才会保存恢复结果。提交答案返回的 `busy` 反映同一会话在所有实例中的执行状态。值为 `true` 时，答案已保存，客户端应等待当前回复结束再接续。
+
 Conversations in the same project can run concurrently. Open the history list to preview another chat, then select **Open chat** to edit its draft or send a message. Switching chats or disconnecting detaches the viewer. Reopening restores the saved messages and draft and reconnects to any active reply. Protocol 2 reports running chats through `assistant_runs`.
 
 Until the browser confirms an ordinary send, the tab retains the turn ID and a digest of the request. An unchanged retry first checks the conversation and attaches to an active reply or restores a saved result. If the request never arrived, the retry uses the original ID. Changing the request or sending again after confirmation starts a new turn.
@@ -103,6 +105,8 @@ Until the browser confirms an ordinary send, the tab retains the turn ID and a d
 The first change to a legacy conversation preserves `conversation.json` and writes a version 2 index and individual files under `agent-runs/conversations/`. The service stages files before rechecking the lease for publication. If a thread update stops between index writes, the next read uses the thread marked `pending` to rebuild its summary and turn ownership.
 
 Replies within a chat run in order. Include `conversationId` when following or stopping a turn. Stop applies to the selected chain and its queued messages. Cancelled messages remain in history for explicit resubmission. Later turns exclude their text and references from model context. A response with `pending: true` means cleanup is still in progress. Committed operations retain their receipts. Cancel accepted remote generation jobs separately.
+
+A conversation holds an execution lock across API processes from admission through queued replies and the last in-flight write. A second API instance can preview the conversation. Taking over canvas editing does not transfer execution ownership. Another instance receives `409 project_assistant_busy` if it tries to start, resume, confirm, stop or delete a running conversation. The operating system releases the lock on process exit. Reading or switching conversations only displays task state. If a process exits after the project commits a write but before the assistant saves its receipt, reopening the conversation shows the step outcome from the project receipt. Resume and confirmation requests acquire ownership before persisting recovered state. The `busy` flag on a saved answer covers the same conversation across instances. When it is `true`, the answer is saved and the client should wait for the reply to finish before continuing.
 
 停止原生 CLI 时，常规和强制终止都只等待有限时间。无法确认进程树已退出时，即使直接子进程随后退出，也将回复保存为 `interrupted`，保留已收到的文字和 `agent_cli_cleanup_failed`。会话可继续使用，重试前应先检查系统中是否仍有相关进程。
 
@@ -211,11 +215,37 @@ On Windows, Codex explicitly sets `windows.sandbox="elevated"` so ignoring user 
 
 CLI 通过环境变量中的本轮本地 Socket 地址连接业务网关，不使用连接令牌或凭据文件。网关继续校验工程范围、轮次生命周期及业务输入。
 
+## 交互式规划与恢复 / Interactive planning and recovery
+
+右侧助手默认使用自动模式。Default、OpenCode、Claude Code、Codex、DeepSeek Harness 和 Pi 可选择询问模式。其他运行时在界面禁用询问入口，API 收到显式 `mode: ask` 时返回 `409 ask_mode_runtime_unsupported`。由 `mode: ask` 或显式 `planOnly: true` 进入规划阶段。规划与接续阶段允许查询和规划工具，工程写入和生成提交须经当前计划版本授权。
+
+`agent-runs/decisions.json` 随工程保存任务、题组、答案、计划版本、已确认版本和执行回执。任务及其申请、回答、接续与执行标识关联原会话。`ask_user` 使当前片段进入等待回答，释放工程的运行名额。答案保存后，接续使用固定的续跑 ID，并按该任务最新要求保存计划。确认以计划版本为准，改版后旧确认失效。
+
+提交答案返回任务和决策回执，调整计划返回更新后的任务。回执中的 `task.conversationId` 标识所属会话。完整会话通过助手会话接口或流事件读取。
+
+计划步骤保存为 `write`、`read` 或 `inspection`，文本步骤采用 `write`。写入步骤凭业务回执完成。只读步骤凭使用对应操作 ID 的查询结果完成，原生检查步骤通过 `plan complete-step` 登记结果。
+
+执行前记录操作 ID、输入指纹及 `pendingWrites`。确认发生在业务提交前的文件读取和本地校验失败会清除待处理记录，并保留按原操作 ID 和输入重试的能力。DeepSeek 完成 ACP 初始化和模型配置后，在发送 `session/prompt` 前记录模型派发。重启时根据新版计划的接续 ID 和已提交业务回执恢复状态，时间线导入也核对最终批次回执。读取失败和状态未明的远端提交保留待核对记录。
+
+English summary: the right-hand assistant defaults to Auto. Default, OpenCode, Claude Code, Codex, DeepSeek Harness, and Pi support Ask mode. The UI disables Ask on other runtimes, and an explicit unsupported `mode: ask` request receives `409 ask_mode_runtime_unsupported`. Ask or explicit `planOnly: true` enters planning. Planning and continuation permit read and planning tools. Project writes and generation submissions require authorization for the current plan revision.
+
+The project stores tasks, question groups, answers, plan revisions, confirmations, and execution receipts in `agent-runs/decisions.json`. Questions, answers, continuations, and execution segments belong to the original conversation. `ask_user` pauses the segment and releases the project's run slot. A saved answer has a stable continuation ID. A revised plan supersedes authorization for the previous revision.
+
+Submitting answers returns the task and decision receipt. Adjusting a plan returns the updated task. Both identify the owning conversation through `task.conversationId`. Read the full conversation through the assistant conversation endpoint or stream.
+
+Plan step kinds are `write`, `read`, and `inspection`. A plain text step defaults to `write`. Write steps require business receipts, read steps record queries under the matching operation ID, and native inspection steps record their findings via `plan complete-step`.
+
+Before dispatch, the service records the operation ID, input fingerprint, and `pendingWrites` entry. Confirmed preflight failures clear the pending write and allow retry with the same ID and input. DeepSeek records model dispatch after ACP setup and immediately before sending `session/prompt`. Restart recovery uses the saved plan's continuation ID and authoritative business receipts, including the final batch receipt for timeline imports. Unreadable records and uncertain remote submissions remain pending verification.
+
 ## 对话轨迹页 / Conversation trace page
 
-轨迹页 `/?traceProject=…&conversation=…&turn=…` 在一页内按顺序列出一个对话的全部已执行轮次，每轮可独立展开，展开时才读取该轮日志与关联 Job；“下载原始轨迹”是用户显式触发的例外，见下。轮次索引来自只读接口 `GET .../assistant/conversations/{conversation_id}/trace`，它解析当前对话、已归档对话和 `reusedCreateIds` 别名，只返回轮次元数据（序号、用户输入摘要、运行时、状态），不读取日志正文，不激活对话，不获取编辑租约。轮次由持久化的身份关系确定：用户消息与 id 为 `uuid5(用户消息 id, 'assistant')` 的助手消息成对才算已执行的一轮；没有该助手记录的用户消息（例如排队中、未执行）不出现。每轮使用自己记录的运行时选择日志源和解析器，Default 还显示模型原始请求。`GET .../traces/{turn_id}/conversation` 供旧的单轮链接查找所属对话；找不到时保持原单轮页面。
+轮次索引的 `startedAt` / `finishedAt` 墙钟时间及 #476 的服务端单调时钟 `durationMs` 回答每条消息／分段何时运行、持续多久；#469 的 `agent-runs/timing/<turn>.json` 以每次调用的单调时钟 `spawn` / `work` 区分启动与工作耗时，工具调用性能排查应读取该文件。#550 的轨迹耗时概览只比较已保存的 `durationMs`，不以墙钟差值推算耗时，也不为运行中或耗时缺失的记录绘制时长条。
 
-English summary: the trace page lists every executed turn of a conversation, expanded one at a time, and reads a turn's logs and linked Jobs only when it is opened; the user-triggered original trace download is the one exception (below). The turn index comes from the read-only `GET .../assistant/conversations/{conversation_id}/trace`, which resolves current, archived and aliased (`reusedCreateIds`) conversation ids and returns metadata only (number, input summary, runtime, status). It never reads log bodies, activates a conversation or takes a lease. A turn is a user message paired with the assistant message whose id is `uuid5(user id, 'assistant')`, so queued or never executed user messages are not listed. Each turn uses its own recorded runtime for the log source and parser, and raw model requests are offered for the Default runtime. `GET .../traces/{turn_id}/conversation` lets old single-turn links find their conversation; when none is found the single-turn page remains.
+Turn-index `startedAt` / `finishedAt` wall-clock timestamps and #476's server-monotonic `durationMs` answer when each message/segment ran and how long it took; #469's `agent-runs/timing/<turn>.json` answers per-call monotonic `spawn` / `work` costs, and tool-call performance investigations should read that file. The #550 Trace Timing Overview compares only persisted `durationMs`, never wall-clock differences, and shows no duration bar for running rows or rows without a recorded duration.
+
+轨迹页 `/?traceProject=…&conversation=…&turn=…` 在一页内按顺序列出一个对话的全部已执行轮次，每轮可独立展开，展开时才读取该轮日志与关联 Job；“下载原始轨迹”是用户显式触发的例外，见下。轮次索引来自只读接口 `GET .../assistant/conversations/{conversation_id}/trace`，它解析当前对话、已归档对话和 `reusedCreateIds` 别名，只返回轮次元数据（序号、用户输入摘要、运行时、状态），不读取日志正文，不激活对话，不获取编辑租约。轮次由持久化的身份关系确定：用户消息与 id 为 `uuid5(用户消息 id, 'assistant')` 的助手消息成对才算已执行的一轮；没有该助手记录的用户消息（例如排队中、未执行）不出现。独立的接续和执行分段按自己的 `turnId` 入列。每轮使用自己记录的运行时选择日志源和解析器，Default 还显示模型原始请求。`GET .../traces/{turn_id}/conversation` 供旧的单轮链接查找所属对话；找不到时保持原单轮页面。
+
+English summary: the trace page lists every executed turn of a conversation, expanded one at a time, and reads a turn's logs and linked Jobs only when it is opened; the user-triggered original trace download is the one exception (below). The turn index comes from the read-only `GET .../assistant/conversations/{conversation_id}/trace`, which resolves current, archived and aliased (`reusedCreateIds`) conversation ids and returns metadata only (number, input summary, runtime, status). It never reads log bodies, activates a conversation or takes a lease. A turn is a user message paired with the assistant message whose id is `uuid5(user id, 'assistant')`, so queued or never executed user messages are not listed. Standalone continuation and execution segments appear under their own `turnId`. Each turn uses its own recorded runtime for the log source and parser, and raw model requests are offered for the Default runtime. `GET .../traces/{turn_id}/conversation` lets old single-turn links find their conversation; when none is found the single-turn page remains.
 
 轨迹浏览使用 `GET .../traces/{turn_id}/{source}?cursor=…` 按字节读取追加日志。空游标从头开始，之后使用响应返回的游标；每个响应最多读取 512 KiB。浏览器跨响应保留未完成的 UTF-8 和 JSONL 记录，并增量合并同一消息或工具调用。回合结束后，浏览器读完剩余字节即停止轮询。无游标的同一路径继续提供原始文件。
 

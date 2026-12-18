@@ -6,6 +6,10 @@ from opendirector.infrastructure.directories import sync_directory
 from opendirector.infrastructure.local_projects import child, read_json, staged_json
 
 
+def superseded_turn_ids(messages):
+    return {str(message['revisionOf']) for message in messages if message.get('revisionOf')}
+
+
 def reused_ids(value):
     return [str(item) for item in (value.get('reusedCreateIds') or [])]
 
@@ -71,6 +75,11 @@ class ConversationIndex:
             raise ProjectError('对话不存在。', 409)
         return value
 
+    def superseded_turns(self, cid: str) -> set[str]:
+        if cid not in self.data['items']:
+            return set()
+        return superseded_turn_ids(self.get(cid)['messages'])
+
     def listing(self):
         return {'activeId': self.active, 'items': list(self.data['items'].values())}
 
@@ -81,6 +90,8 @@ class ConversationIndex:
             self.data['aliases'][alias] = cid
         for message in value.get('messages', []):
             self.data['turnId'][message['id']] = cid
+            if message.get('segmentKind') in ('continuation', 'execution'):
+                self.data['turnId'][message['turnId']] = cid
 
     def save(self, value=None, *, activate=False, remove=None, publish_guard=None):
         self.root.mkdir(parents=True, exist_ok=True)

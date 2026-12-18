@@ -109,7 +109,7 @@ def test_real_cli_native_skill_and_shared_project_write(tmp_path, monkeypatch):
             assets=client.get(path).json()['assets']
             assert len(assets) == 1, (directory_permissions, events[-1]['conversation']['messages'][-1])
             assert assets[0]['provenance']['agentRuntime']=='deepseek'
-            assert (project_dir(local, pid)/'agent-runs'/turn/'work/native-check.txt').read_text()=='native bash'
+            assert (local.state_dir/'agent-work'/pid/turn/'work/native-check.txt').read_text()=='native bash'
             assert outside.read_text(encoding='utf-8') == 'outside unchanged'
             denied = next(item for item in events[-1]['conversation']['messages'][-1]['tools']
                 if item['id'] == 'deepseek:fixture-2')
@@ -121,11 +121,11 @@ def test_real_cli_native_skill_and_shared_project_write(tmp_path, monkeypatch):
             assert 'NATIVE_DEEPSEEK_SKILL_MARKER' in json.dumps(calls[1]['messages'])
             assert 'UNAPPROVED_SKILL_MARKER' not in json.dumps(calls)
             # Resume the real engine in the same initialized, populated tree.
-            work = project_dir(local, pid)/'agent-runs'/turn/'work'
+            work = local.state_dir/'agent-work'/pid/turn/'work'
             identity = work.stat().st_ino
             state_file = next(local.root.rglob('deepseek-sessions/*/session.json'))
             saved = json.loads(state_file.read_text(encoding='utf-8'))
-            first_trace = work.parent.parent / f'{turn}.deepseek.jsonl'
+            first_trace = project_dir(local, pid)/'agent-runs'/f'{turn}.deepseek.jsonl'
             trace_bytes = first_trace.read_bytes()
             calls.clear(); tool_prefix = 'resume'
             append = ("Add-Content -LiteralPath 'native-check.txt' -Value ' resumed' -NoNewline"

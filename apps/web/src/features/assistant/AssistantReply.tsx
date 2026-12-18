@@ -1,13 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import type { LinkSafetyModalProps } from "streamdown";
-import type { ChatMessage, ChatTool } from "../../backend/chat";
+import type { ChatMessage, ChatTool, DecisionRecord, LogicalTaskRecord, PlanAdjustment } from "../../backend/chat";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { AssistantLinkInfo } from "./AssistantLinkInfo";
 import { activityProgress, activitySegments, replySections, toolDisplayStatus, toolLabel } from "./assistantActivity.ts";
 import { ExecutionHistory, ToolIcon, useDisclosure } from "./AssistantExecutionHistory.tsx";
+import { PlanConfirmationCard, QuestionSummaryCard } from "./QuestionSummaryCard.tsx";
 import type { ToolDisplayStatus } from "./assistantActivity.ts";
 import { assistantToolText } from "./assistantToolText.ts";
 import { assistantCitationFormatter } from "./assistantCitations.ts";
@@ -72,11 +73,33 @@ export const AssistantReply = memo(function AssistantReply({
   message,
   thinking,
   onSuggestion,
+  decision = null,
+  task = null,
+  showPlanConfirmation = false,
+  decisionExpanded = false,
+  busy = false,
+  confirming = false,
+  conflictNotice = false,
+  onToggleDecision,
+  onContinueDecision,
+  onConfirmPlan,
+  onAdjustPlan,
   t = defaultTranslate,
 }: {
   message: ChatMessage;
   thinking: boolean;
   onSuggestion?: (text: string) => void;
+  decision?: DecisionRecord | null;
+  task?: LogicalTaskRecord | null;
+  showPlanConfirmation?: boolean;
+  decisionExpanded?: boolean;
+  busy?: boolean;
+  confirming?: boolean;
+  conflictNotice?: boolean;
+  onToggleDecision?: (requestId: string) => void;
+  onContinueDecision?: (continuationId: string) => void;
+  onConfirmPlan?: (taskId: string, planRevision: number) => void;
+  onAdjustPlan?: (taskId: string, planRevision: number, adjustment?: PlanAdjustment) => void;
   /** Injected by the panel; standalone mounts fall back to the active locale. */
   t?: Translate;
 }) {
@@ -122,7 +145,11 @@ export const AssistantReply = memo(function AssistantReply({
   const suggestionBlock = useMemo(() => parseSuggestedReplies(tail), [tail]);
   const parsed = suggestionBlock?.suggestions;
   const suggestions = parsed && parsed.options.length >= 3 ? parsed : null;
-  const suggest = message.status === "complete" ? onSuggestion : undefined;
+  const hideSuggestionsForDecision = decision?.status === "waiting_input";
+  const suggest =
+    message.status === "complete" && !hideSuggestionsForDecision
+      ? onSuggestion
+      : undefined;
   const copyTail = suggestions?.prefix || (suggestionBlock?.textWithoutMarker ?? hidePartialSuggestionMarker(tail));
   const tailText = suggestions && suggest ? suggestions.prefix : parsed === null ? tail : copyTail;
   const renderPart = (part: ReturnType<typeof replySections>["reply"][number]) => part.type === "text"
@@ -150,7 +177,8 @@ export const AssistantReply = memo(function AssistantReply({
           <CanvasIcon name="chevronRight" size={14} />
         </summary>
         <ol>{message.plan.map((step, index) => <li key={index} data-status={step.status}>
-          {step.content}
+          <span>{step.content}</span>
+          <span className="cw-chat-visually-hidden"> {t(`assistant.plan.stepStatus.${step.status}`)}</span>
         </li>)}</ol>
       </details>}
       {(message.tools?.length ?? 0) > 0 && (
@@ -163,6 +191,28 @@ export const AssistantReply = memo(function AssistantReply({
         </div>
       )}
       {body.map(renderPart)}
+      {decision && (
+        <QuestionSummaryCard
+          decision={decision}
+          expanded={decisionExpanded}
+          busy={busy}
+          conflictNotice={conflictNotice}
+          onToggleExpand={onToggleDecision}
+          onContinue={onContinueDecision}
+          t={t}
+        />
+      )}
+      {showPlanConfirmation && task && (
+        <PlanConfirmationCard
+          key={`${task.taskId}:${task.planRevision}:${task.stage}:${task.latestTurnId}`}
+          task={task}
+          busy={busy}
+          confirming={confirming}
+          onConfirm={onConfirmPlan}
+          onAdjust={onAdjustPlan}
+          t={t}
+        />
+      )}
       {suggestions && suggest && (
         <div className="cw-chat-suggestions" role="group" aria-label={t("assistant.reply.suggestions")}>
           {suggestions.options.map((text) => (
@@ -180,6 +230,7 @@ export const AssistantReply = memo(function AssistantReply({
       {timing && <small className="cw-assistant-message-status cw-assistant-turn-timing">{timing}</small>}
       {(!message.text || message.errorCode === "agent_cli_cleanup_failed") &&
         (!message.tools?.length || !!message.error) &&
+        !decision &&
         message.status !== "streaming" && (
           <p className={message.error ? "cw-chat-progress is-failed" : "cw-chat-progress"}>
             {assistantFailureText(message, t) || t("assistant.reply.empty")}
