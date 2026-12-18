@@ -1182,6 +1182,129 @@ try {
     (chat) => !chat.activeTurnId && chat.messages.at(-1)?.status === "complete", "Complete another turn after cleanup failure");
   assert.equal(resumed.conversationId, interrupted.conversationId);
 
+  // A peer host owns this stream. Local attachment is unavailable until the saved reply catches up.
+  const peer = structuredClone(resumed);
+  delete peer.activeTurnId;
+  Object.assign(peer.messages.at(-1), { status: "streaming", text: "" });
+  const peerSnapshot = (route) => route.fulfill({ json: peer });
+  await page.route("**/api" + path, peerSnapshot);
+  await page.reload();
+  await show();
+  await panel.locator('.cw-chat-progress[role="status"]').last().waitFor();
+  await editor.fill("跨窗口草稿");
+  assert.equal(await send.isDisabled(), true);
+  await page.unroute("**/api" + path, peerSnapshot);
+  await panel.getByText("已收到创作要求。这是隔离测试回复。", { exact: true }).waitFor();
+  await expectComposer("跨窗口草稿");
+  assert.equal(await send.isEnabled(), true);
+  await editor.fill("");
+
+  // Hold the draft PUT and split the real execution stream just before its stale end snapshot.
+  await create.click();
+  await waitForConversation((value) => !value.messages.length, "Open a chat for partial execution");
+  await expectComposer("");
+  await mode.click();
+  await panel.locator('[data-assistant-mode-option="ask"]').click();
+  await editor.fill("分步验收");
+  await send.click();
+  await confirmPlan.waitFor();
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async function(url, options) {
+      const response = await original.call(this, url, options);
+      if (!String(url).endsWith("/confirm-plan")) return response;
+      window.fetch = original;
+      const frames = (await response.text()).trim().split("\n\n");
+      const end = frames.pop();
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(frames.join("\n\n") + "\n\n"));
+          window.releasePlanEnd = () => {
+            controller.enqueue(encoder.encode(end + "\n\n"));
+            controller.close();
+          };
+        },
+      }), { headers: response.headers });
+    };
+  });
+  const pickBeforeDispatch = async (dispatch) => {
+    const oldModel = (await api(path)).modelSelections.image;
+    const blocked = page.waitForRequest((request) => draftPattern.test(request.url()) &&
+      request.postDataJSON().modelSelections.image !== oldModel);
+    const release = Promise.withResolvers();
+    const holdModel = async (route) => {
+      if (route.request().postDataJSON().modelSelections.image !== oldModel) await release.promise;
+      await route.continue();
+    };
+    await page.route(draftPattern, holdModel);
+    await panel.locator(".model-picker .chat-picker-trigger").click();
+    await panel.locator('.model-picker [role="option"][aria-selected="false"]').first().click();
+    try {
+      const selected = (await blocked).postDataJSON().modelSelections.image;
+      await dispatch();
+      return selected;
+    } finally {
+      release.resolve();
+      await page.unroute(draftPattern, holdModel);
+    }
+  };
+  const executionModel = await pickBeforeDispatch(() => confirmPlan.click());
+  const durationOption = panel.locator('[data-question-option="8"]');
+  await durationOption.waitFor();
+  await durationOption.click();
+  await panel.locator('[data-decision-status="answer_saved"]').waitFor();
+  const partial = await api(path);
+  assert.ok(partial.messages.at(-1).text.includes(executionModel));
+  const partialTask = partial.tasks[0];
+  const continuation = partial.decisions[0].continuationId;
+  const continuations = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/continuations/" + continuation)) continuations.push(request);
+  });
+  const resumeModel = await pickBeforeDispatch(() => page.evaluate(() => window.releasePlanEnd()));
+  await panel.locator('[data-decision-status="resume_failed"]').waitFor();
+  assert.equal(continuations.length, 1);
+  assert.equal(await durationOption.count(), 0);
+  assert.ok((await api(path)).messages.at(-1).text.includes(resumeModel));
+  const statuses = page.locator(".cw-plan-confirmation-steps .cw-plan-step-status");
+  assert.deepEqual(await statuses.allTextContents(), ["已完成", "待执行"]);
+  await switchLanguage("en-US");
+  assert.deepEqual(await statuses.allTextContents(), ["Completed", "Pending"]);
+  await switchLanguage("zh-CN");
+  const adjust = panel.locator("[data-adjust-plan-button]");
+  await adjust.click();
+  const revisionForm = panel.locator(".cw-plan-editor");
+  const saveRevision = revisionForm.getByRole("button", { name: "保存新版计划" });
+  assert.equal(await saveRevision.isDisabled(), true);
+  await revisionForm.locator("select").selectOption("keep");
+  await revisionForm.locator("textarea").last().fill("检查 8 秒结尾");
+  const revisionRequest = page.waitForRequest(/\/adjust-plan$/);
+  await saveRevision.click();
+  await confirmPlan.waitFor();
+  const adjustment = (await revisionRequest).postDataJSON();
+  assert.equal(adjustment.expectedTurnId, continuation);
+  assert.deepEqual(adjustment.retainStepIds, [partialTask.plan.steps[0].id]);
+  await page.reload();
+  await show();
+  await confirmPlan.waitFor();
+  const kept = await api(path);
+  assert.equal(kept.decisions[0].status, "completed");
+  assert.equal(kept.tasks[0].stage, "waiting_confirmation");
+  assert.equal(kept.tasks[0].confirmedPlanRevision, null);
+  assert.equal(kept.tasks[0].plan.steps[0].operationId, partialTask.plan.steps[0].operationId);
+  assert.equal(kept.tasks[0].plan.steps[1].content, "检查 8 秒结尾");
+  assert.equal(kept.tasks[0].plan.steps[1].kind, "inspection");
+  await adjust.click();
+  await revisionForm.locator("select").selectOption("redo");
+  await saveRevision.click();
+  await confirmPlan.waitFor();
+  const redo = (await api(path)).tasks[0];
+  assert.equal(redo.stage, "waiting_confirmation");
+  assert.equal(redo.plan.steps[0].status, "pending");
+  assert.equal(redo.plan.steps[0].operationId, undefined);
+  assert.deepEqual(redo.acceptedReceipts, partialTask.acceptedReceipts);
+
   assert.deepEqual(errors, []);
   console.log(
     "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation, narrow layout and screenplay review and Ask/Plan passed.",

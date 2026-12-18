@@ -518,6 +518,7 @@ export function AssistantPanel({
       ...(latestReply.traceEngine ? { traceEngine: latestReply.traceEngine } : {}),
       ...(latestReply.status === "streaming" ? { live: "1" } : {}),
     });
+  const segmentTurns = new Set(displayed.messages.map((message) => message.turnId));
   const decisionsById = new Map(
     (displayed.decisions ?? []).map((item) => [item.requestId, item]),
   );
@@ -774,7 +775,9 @@ export function AssistantPanel({
               : null;
           const showPlanConfirmation = shouldShowPlanConfirmation(
             messageTask,
-            messageTurnId,
+            messageDecision?.continuationId && !segmentTurns.has(messageDecision.continuationId) &&
+              messageTask?.plan?.updatedAtTurnId === messageDecision.continuationId
+              ? messageDecision.continuationId : messageTurnId,
             messageDecision?.status,
           );
           return (
@@ -806,7 +809,7 @@ export function AssistantPanel({
                     activeExpandedDecision?.requestId ===
                       messageDecision?.requestId
                   }
-                  busy={readOnly || browsing || chat.sending || chat.submittingDecision}
+                  busy={readOnly || browsing || chat.sending || chat.peerRunning || chat.submittingDecision}
                   confirming={
                     Boolean(messageTask) &&
                     chat.confirmingTaskId === messageTask?.taskId
@@ -841,13 +844,7 @@ export function AssistantPanel({
                           void chat.confirmPlan(taskId, planRevision);
                         }
                   }
-                  onAdjustPlan={
-                    readOnly || browsing
-                      ? undefined
-                      : (taskId, planRevision) => {
-                          void chat.adjustPlan(taskId, planRevision);
-                        }
-                  }
+                  onAdjustPlan={readOnly || browsing || chat.peerRunning ? undefined : chat.adjustPlan}
                   onSuggestion={showSuggestions && message === latestReply ? (text) => {
                     if (!latest.current.showSuggestions || latest.current.value !== value) return;
                     editor.current?.replaceText(text);

@@ -4,6 +4,19 @@ import type { MessageKey } from "../../i18n/types.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
 import type { DecisionRecord, DecisionTask } from "./decisionTypes.ts";
 
+export function planWriteCalls(task: DecisionTask) {
+  return new Set(task.acceptedReceipts?.filter((receipt) =>
+    !receipt.retryable && ["applied", "accepted", "noop"].includes(receipt.status),
+  ).map((receipt) => receipt.callId));
+}
+
+export function hasPlanWrites(task: DecisionTask): boolean {
+  return Boolean(
+    task.plan?.steps.some((step) => (step.kind ?? "write") === "write" && step.status === "completed") ||
+    planWriteCalls(task).size,
+  );
+}
+
 export function shouldShowPlanConfirmation(
   task: DecisionTask | null | undefined,
   turnId: string | undefined,
@@ -15,6 +28,8 @@ export function shouldShowPlanConfirmation(
       turnId &&
       task.plan.updatedAtTurnId === turnId &&
       (!decisionStatus ||
+        (task.stage === "answer_saved" && hasPlanWrites(task) &&
+          (decisionStatus === "answer_saved" || decisionStatus === "resume_failed")) ||
         decisionStatus === "completed" ||
         decisionStatus === "invalidated"),
   );

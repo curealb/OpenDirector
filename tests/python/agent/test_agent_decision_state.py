@@ -99,7 +99,8 @@ def _record_completed_plan_write(project, store, task_id, turn_id, *, stage):
         if stage == 'executing':
             current.update(stage=stage, confirmedPlanRevision=1, executionContinuationId=str(turn_id))
             current['segmentTurnIds'].append(str(turn_id))
-        current['plan']['steps'][0]['status'] = 'completed'
+        else:
+            current['plan']['steps'][0]['status'] = 'completed'
         current['acceptedReceipts'].append({
             'commandId': str(command_id), 'callId': call_id, 'type': 'asset.writeText',
             'turnId': str(turn_id), 'status': receipt.status, 'receipt': receipt.model_dump(mode='json'),
@@ -115,7 +116,9 @@ def test_answered_plan_accepts_current_explicit_step_selection(project, task, tm
     store.save_plan(pid, tid, UpdatePlanInput(summary='Video plan', steps=['Write storyboard', 'Edit video']))
     execute_turn = uuid5(tid, 'execute:1')
     op_id, command_id, receipt = _record_completed_plan_write(project, store, tid, execute_turn, stage='executing')
-    question = store.record_question(pid, execute_turn, 'duration', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
+    paused = store.record_question(pid, execute_turn, 'duration', AskUserInput(questions=[SAMPLE_QUESTION]))
+    assert [step['status'] for step in paused['task']['plan']['steps']] == ['completed', 'pending']
+    question = paused['decision']
     request_id = question['requestId']
     answer = store.submit_answer(pid, session, request_id, CUSTOM_SUBMISSION)
     continuation = UUID(answer['continuationId'])

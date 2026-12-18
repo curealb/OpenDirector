@@ -49,6 +49,18 @@ test("plan confirmation waits until the message decision is completed or invalid
   }
 });
 
+test("an answered question exposes revision controls only for plans with prior writes", () => {
+  const answered = { ...plannedTask, stage: "answer_saved" as const };
+  for (const status of ["answer_saved", "resume_failed"] as const) {
+    for (const receipt of ["applied", "accepted", "noop", "rejected", "verified"]) {
+      const task = { ...answered, acceptedReceipts: [{ callId: "cli:op", status: receipt }] };
+      assert.equal(shouldShowPlanConfirmation(task, "turn-1", status), !["rejected", "verified"].includes(receipt));
+      assert.equal(shouldShowPlanConfirmation(task, "turn-1", "waiting_input"), false);
+      assert.equal(shouldShowPlanConfirmation(task, "earlier-turn", status), false);
+    }
+  }
+});
+
 const tool = (id: string, offset: number, status: ChatTool["status"] = "complete"): ChatTool => ({
   id, textOffset: offset, name: "web_fetch", status,
 });

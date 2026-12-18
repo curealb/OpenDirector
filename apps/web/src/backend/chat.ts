@@ -6,6 +6,7 @@ import { json, request, responseError, sessionFetch, storageRequest } from "./ap
 
 import type {
   DecisionRecord,
+  PlanAdjustment,
   DecisionStatus,
   DecisionTask as LogicalTaskRecord,
   DecisionAnswerSubmissionItem,
@@ -16,6 +17,7 @@ export type {
   DecisionOption,
   DecisionQuestion,
   DecisionRecord,
+  PlanAdjustment,
   DecisionStatus,
   DecisionAnswer as QuestionAnswerItem,
   DecisionTask as LogicalTaskRecord,
@@ -492,10 +494,13 @@ export function adjustTaskPlan(
   projectId: string,
   taskId: string,
   planRevision: number,
-  prompt?: string | null,
+  adjustment?: PlanAdjustment | string | null,
 ) {
   return request<{ task: LogicalTaskRecord }>(
     path(projectId) + `/tasks/${taskId}/adjust-plan`,
-    json("POST", { planRevision, prompt: prompt ?? null }),
+    json("POST", {
+      ...(typeof adjustment === "object" && adjustment ? adjustment : { prompt: adjustment ?? null }),
+      planRevision,
+    }),
   );
 }

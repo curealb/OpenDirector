@@ -65,6 +65,13 @@ export interface PlanStep {
   operationId?: string;
 }
 
+export interface PlanAdjustment {
+  prompt: string;
+  steps: { kind: NonNullable<PlanStep["kind"]>; content: string }[];
+  retainStepIds: string[];
+  expectedTurnId?: string;
+}
+
 export interface PlanRecord {
   revision: number;
   summary: string;
@@ -101,6 +108,8 @@ export interface DecisionTask {
   activeDecisionId?: string | null;
   pendingContinuationId?: string | null;
   segmentTurnIds: string[];
+  acceptedReceipts?: { callId: string; status: string; retryable?: boolean }[];
+  pendingWrites?: { callId: string }[];
   latestTurnId?: string;
   referencedAssetIds?: string[];
   error?: string | null;

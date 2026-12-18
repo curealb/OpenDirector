@@ -1,5 +1,7 @@
+import { useState } from "react";
 import "./question-answer.css";
-import type { DecisionRecord, DecisionStatus, DecisionTask } from "./decisionTypes.ts";
+import { hasPlanWrites, planWriteCalls } from "./assistantActivity.ts";
+import type { DecisionRecord, DecisionStatus, DecisionTask, PlanAdjustment, PlanRecord } from "./decisionTypes.ts";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
@@ -187,6 +189,90 @@ const PLAN_STAGE_KEY: Partial<Record<DecisionTask["stage"], MessageKey>> = {
   execution_failed: "assistant.plan.executionFailed",
 };
 
+function PlanRevisionEditor({ task, plan, busy, save, cancel, t }: {
+  task: DecisionTask;
+  plan: PlanRecord;
+  busy: boolean;
+  save: (adjustment: PlanAdjustment) => void;
+  cancel: () => void;
+  t: Translate;
+}) {
+  const [summary, setSummary] = useState(plan.summary);
+  const [contents, setContents] = useState(() => plan.steps.map((step) => step.content));
+  const [choices, setChoices] = useState<Record<string, string>>({});
+  const steps = plan.steps.map((step, index) => ({
+    kind: step.kind ?? "write", content: contents[index].trim(),
+  }));
+  const expectedTurnId = task.stage === "planning" ? task.latestTurnId
+    : task.stage === "answer_saved" ? task.pendingContinuationId : undefined;
+  const retains = plan.steps.filter((step) => choices[step.id] === "keep");
+  const unique = (index: number) => {
+    const { content, kind } = steps[index];
+    const matches = (item: { content: string; kind?: string }) =>
+      item.content === content && (item.kind ?? "write") === kind;
+    return matches(plan.steps[index]) && plan.steps.filter(matches).length === 1 && steps.filter(matches).length === 1;
+  };
+  const [acknowledged, setAcknowledged] = useState(false);
+  const writes = planWriteCalls(task);
+  const detached = [...writes].some((call) => !plan.steps.some((step) => call === `cli:${step.operationId}`));
+  const needsChoice = plan.steps.map((step) =>
+    step.status === "completed" || step.status === "in_progress" ||
+    writes.has(`cli:${step.operationId}`));
+  const ready = (!detached || acknowledged) && summary.trim() && steps.every((step, index) => {
+    const choice = choices[plan.steps[index].id];
+    return step.content && (!needsChoice[index] || choice === "redo" || (choice === "keep" && unique(index)));
+  });
+  return (
+    <fieldset className="cw-plan-editor" disabled={busy}>
+      <legend>{t("assistant.plan.reviewSteps")}</legend>
+      <p>{t("assistant.plan.redoWarning")}</p>
+      {detached && (
+        <label className="cw-plan-acknowledge">
+          <input type="checkbox" checked={acknowledged}
+            onChange={(event) => setAcknowledged(event.target.checked)} />
+          {t("assistant.plan.detachedWrites")}
+        </label>
+      )}
+      <label>{t("assistant.plan.summary")}
+        <textarea value={summary} onChange={(event) => setSummary(event.target.value)} />
+      </label>
+      {plan.steps.map((step, index) => (
+        <div key={step.id}>
+          <label>
+            {t("assistant.plan.editStep", { number: index + 1 })}
+            <textarea
+              readOnly={choices[step.id] === "keep"}
+              value={contents[index]}
+              onChange={(event) => setContents(contents.map((text, i) => i === index ? event.target.value : text))}
+            />
+          </label>
+          {needsChoice[index] && (
+            <label>
+              {t("assistant.plan.previousResult", { number: index + 1 })}
+              <select value={choices[step.id] ?? ""} onChange={(event) =>
+                setChoices({ ...choices, [step.id]: event.target.value })}>
+                <option value="" disabled>{t("assistant.plan.choose")}</option>
+                <option value="keep" disabled={!unique(index) || step.status === "failed"}>
+                  {t("assistant.plan.keep")}
+                </option>
+                <option value="redo">{t("assistant.plan.redo")}</option>
+              </select>
+            </label>
+          )}
+        </div>
+      ))}
+      <div className="cw-plan-confirmation-actions">
+        <button type="button" className="cw-plan-confirm-button" disabled={!ready}
+          onClick={() => save({
+            prompt: summary.trim(), steps, retainStepIds: retains.map((step) => step.id),
+            expectedTurnId: expectedTurnId ?? undefined,
+          })}>{t("assistant.plan.saveRevision")}</button>
+        <button type="button" className="cw-plan-adjust-button" onClick={cancel}>{t("common.cancel")}</button>
+      </div>
+    </fieldset>
+  );
+}
+
 export function PlanConfirmationCard({
   task,
   busy = false,
@@ -199,17 +285,20 @@ export function PlanConfirmationCard({
   busy?: boolean;
   confirming?: boolean;
   onConfirm?: (taskId: string, planRevision: number) => void;
-  onAdjust?: (taskId: string, planRevision: number) => void;
+  onAdjust?: (taskId: string, planRevision: number, adjustment?: PlanAdjustment) => void;
   t?: Translate;
 }) {
+  const [editing, setEditing] = useState(false);
   const plan = task.plan;
   if (!plan || plan.revision < 1) return null;
   const isWaitingConfirm = task.stage === "waiting_confirmation";
-  const canAdjust =
+  const reviewWrites = hasPlanWrites(task);
+  const canAdjust = !task.pendingWrites?.length && (
+    (reviewWrites && (isWaitingConfirm || task.stage === "planning" || task.stage === "answer_saved")) ||
     task.stage === "executing" ||
     task.stage === "execution_failed" ||
     (task.stage === "status_unknown" &&
-      plan.steps.some((step) => step.status === "completed"));
+      plan.steps.some((step) => step.status === "completed")));
   const stageKey = PLAN_STAGE_KEY[task.stage];
   const statusLabel = stageKey
     ? t(stageKey)
@@ -242,12 +331,17 @@ export function PlanConfirmationCard({
             <li key={step.id} data-status={step.status}>
               <small>{t(`assistant.plan.stepKind.${step.kind ?? "write"}`)}</small>
               {" "}{step.content}
+              <span className="cw-plan-step-status">{t(`assistant.plan.stepStatus.${step.status}`)}</span>
             </li>
           ))}
         </ol>
       )}
 
-      <div className="cw-plan-confirmation-actions">
+      {editing && canAdjust && onAdjust ? (
+        <PlanRevisionEditor task={task} plan={plan} busy={busy} t={t}
+          save={(adjustment) => onAdjust(task.taskId, plan.revision, adjustment)}
+          cancel={() => setEditing(false)} />
+      ) : <div className="cw-plan-confirmation-actions">
         {isWaitingConfirm && !task.planOnly && onConfirm && (
           <button
             type="button"
@@ -266,12 +360,17 @@ export function PlanConfirmationCard({
             type="button"
             className="cw-plan-adjust-button"
             data-adjust-plan-button
-            onClick={() => onAdjust(task.taskId, plan.revision)}
+            disabled={busy && task.stage !== "executing"}
+            onClick={() => {
+              // Pause a live execution before offering choices against its settled receipts.
+              if (reviewWrites && task.stage !== "executing") setEditing(true);
+              else onAdjust(task.taskId, plan.revision);
+            }}
           >
             {t("assistant.plan.adjustPlan")}
           </button>
         )}
-      </div>
+      </div>}
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import type { LinkSafetyModalProps } from "streamdown";
-import type { ChatMessage, ChatTool, DecisionRecord, LogicalTaskRecord } from "../../backend/chat";
+import type { ChatMessage, ChatTool, DecisionRecord, LogicalTaskRecord, PlanAdjustment } from "../../backend/chat";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { CanvasIcon } from "../canvas/CanvasIcon";
@@ -99,7 +99,7 @@ export const AssistantReply = memo(function AssistantReply({
   onToggleDecision?: (requestId: string) => void;
   onContinueDecision?: (continuationId: string) => void;
   onConfirmPlan?: (taskId: string, planRevision: number) => void;
-  onAdjustPlan?: (taskId: string, planRevision: number) => void;
+  onAdjustPlan?: (taskId: string, planRevision: number, adjustment?: PlanAdjustment) => void;
   /** Injected by the panel; standalone mounts fall back to the active locale. */
   t?: Translate;
 }) {
@@ -177,7 +177,8 @@ export const AssistantReply = memo(function AssistantReply({
           <CanvasIcon name="chevronRight" size={14} />
         </summary>
         <ol>{message.plan.map((step, index) => <li key={index} data-status={step.status}>
-          {step.content}
+          <span>{step.content}</span>
+          <span className="cw-chat-visually-hidden"> {t(`assistant.plan.stepStatus.${step.status}`)}</span>
         </li>)}</ol>
       </details>}
       {(message.tools?.length ?? 0) > 0 && (
@@ -203,6 +204,7 @@ export const AssistantReply = memo(function AssistantReply({
       )}
       {showPlanConfirmation && task && (
         <PlanConfirmationCard
+          key={`${task.taskId}:${task.planRevision}:${task.stage}:${task.latestTurnId}`}
           task={task}
           busy={busy}
           confirming={confirming}

@@ -32,7 +32,7 @@ const hooks = registerHooks({
     };
   },
 });
-const [{ QuestionAnswerPanel }, { QuestionSummaryCard }] = await Promise.all([
+const [{ QuestionAnswerPanel }, { QuestionSummaryCard, PlanConfirmationCard }] = await Promise.all([
   import("../../../apps/web/src/features/assistant/QuestionAnswerPanel.tsx"),
   import("../../../apps/web/src/features/assistant/QuestionSummaryCard.tsx"),
 ]);
@@ -268,4 +268,26 @@ test("invalid restored options neither check radios nor enable multi-select subm
     decision: multiDecision,
   });
   assert.match(stale, /data-question-submit-button[^>]*disabled/);
+});
+
+test("plan previews expose every step status as localized text without action controls", () => {
+  const statuses = ["pending", "in_progress", "completed", "failed"] as const;
+  for (const [locale, labels] of [
+    ["zh-CN", ["待执行", "执行中", "已完成", "失败"]],
+    ["en-US", ["Pending", "In progress", "Completed", "Failed"]],
+  ] as const) {
+    setActiveLocale(locale);
+    const html = renderToStaticMarkup(createElement(PlanConfirmationCard, {
+      task: {
+        taskId: "task", conversationId: "chat", mode: "ask", runtime: "default",
+        segmentTurnIds: ["turn"], stage: "waiting_confirmation", planRevision: 2,
+        plan: {
+          summary: "Storyboard", revision: 2, updatedAtTurnId: "turn",
+          steps: statuses.map((status) => ({ id: status, content: "Scene", status })),
+        },
+      },
+    }));
+    assert.deepEqual([...html.matchAll(/class="cw-plan-step-status">([^<]+)</g)].map((match) => match[1]), labels);
+    assert.doesNotMatch(html, /<button|<select|<textarea/);
+  }
 });

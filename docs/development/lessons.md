@@ -331,8 +331,9 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 ## Decision continuations must preserve the next-turn composer
 
+- On `38842dc0`, a delayed stream end reopened a question after the answer had been saved. An outstanding draft save also let confirmation use the previous model. In [the session test](../../tests/browser/agent/assistant_sessions.mjs), hold each response independently. Check the actual execution and continuation models, count continuation requests, and compare the paused steps with the committed receipts before revising.
 - **Trigger:** Integrating Ask/Plan decision and task updates into a running assistant stream.
-- **Evidence:** [PR #575](https://github.com/ThinkFlowLab/OpenDirector/pull/575) preserves editable model/skill selections and next-turn drafts during replies; replaying an entire conversation at a continuation start or completion can undo those choices. The S6 integration exercises answer receipts after a conversation switch and plan confirmation with a separate chat draft in `tests/browser/agent/assistant_sessions.mjs`.
+- **Evidence:** [PR #575](https://github.com/ThinkFlowLab/OpenDirector/pull/575) preserves editable model/skill selections and next-turn drafts during replies; replaying an entire conversation at a continuation start or completion can undo those choices. The assistant session browser test exercises answer receipts after a conversation switch and plan confirmation with a separate chat draft in `tests/browser/agent/assistant_sessions.mjs`.
 - **Check:** Merge messages, decisions and tasks independently of the composer. Reset only the input accepted for a new turn; preserve current drafts and picker selections during continuations, execution and reconnects. Verify delayed receipts cannot start a continuation in another conversation, read-only previews cannot answer or confirm, and both interface languages render question and plan states.
 
 ## Optional fields can change persisted fingerprints
