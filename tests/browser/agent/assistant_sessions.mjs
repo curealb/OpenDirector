@@ -794,7 +794,13 @@ try {
         for (const layoutMode of ["canvas", "agent"]) {
           await preview.getByTestId(`workspace-mode-${layoutMode}`).click();
           await preview.locator(`.cw-workspace[data-workspace-mode="${layoutMode}"]`).waitFor();
-          await previewPanel.locator(stateSelector).waitFor();
+          const previewCard = previewPanel.locator(stateSelector);
+          await previewCard.waitFor();
+          if (await previewCard.getAttribute("data-decision-status") === "waiting_input") {
+            await previewCard.getByText("请选择时长", { exact: true }).waitFor();
+            const choices = locale === "zh-CN" ? "8 秒（推荐） · 15 秒" : "8 秒 (Recommended) · 15 秒";
+            await previewCard.getByText(choices, { exact: true }).waitFor();
+          }
           assert.equal(await previewPanel.locator("[data-question-answer-panel], [data-confirm-plan-button], [data-adjust-plan-button], .cw-question-continue-button, .is-reopenable").count(), 0);
           assert.equal(await previewPanel.locator(".cw-assistant-composer").evaluate((element) => element.inert), true);
           assert.equal(await previewPanel.locator("[data-assistant-mode-toggle]").isDisabled(), true);

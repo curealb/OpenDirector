@@ -12,10 +12,8 @@ import {
   formatOrderedOptionsSummary,
 } from "./questionAnswerDrafts.ts";
 
-const DECISION_STATUS_KEY: Record<
-  Exclude<DecisionStatus, "waiting_input">,
-  MessageKey
-> = {
+const DECISION_STATUS_KEY: Record<DecisionStatus, MessageKey> = {
+  waiting_input: "assistant.question.waitingForAnswer",
   answer_saved: "assistant.question.status.answerSaved",
   resuming: "assistant.question.status.resuming",
   completed: "assistant.question.status.completed",
@@ -41,9 +39,8 @@ export function QuestionSummaryCard({
   onContinue?: (continuationId: string) => void;
   t?: Translate;
 }) {
-  if (decision.status === "waiting_input") {
-    const canReopen = !expanded && Boolean(onToggleExpand);
-    if (canReopen) {
+  if (decision.status === "waiting_input" && (expanded || onToggleExpand)) {
+    if (!expanded) {
       return (
         <button
           type="button"

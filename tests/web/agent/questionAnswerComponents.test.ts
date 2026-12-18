@@ -104,6 +104,10 @@ for (const [locale, recommended, customAria] of [
       }),
     );
     assert.ok(summary.includes(`8s${recommended} · 5s`));
+    const preview = renderToStaticMarkup(createElement(QuestionSummaryCard, { decision, busy: true }));
+    assert.ok(preview.includes("Duration?"));
+    assert.ok(preview.includes(`8s${recommended} · 5s`));
+    assert.doesNotMatch(preview, /<button|<input|<textarea/);
   });
 }
 
