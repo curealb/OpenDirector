@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
-from opendirector.domain.capabilities import BodyCapture, CameraTrack, Tracks
+from opendirector.domain.providers.capabilities import BodyCapture, CameraTrack, Tracks
 from opendirector.domain.projects import ProjectError
 from opendirector.media.rasterizer import face_normals, rasterize
 

@@ -1,0 +1,63 @@
+name: Install Ubuntu media tools
+description: Reuse package downloads verified against the current APT installation plan
+inputs:
+  runtime:
+    description: Include bubblewrap and ripgrep
+    default: 'false'
+  save:
+    description: Populate missing archives on pushes to main
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        RUNTIME: ${{ inputs.runtime }}
+      run: |
+        sudo apt-get update
+        packages=(ffmpeg)
+        if [[ "$RUNTIME" == true ]]; then
+          packages+=(bubblewrap ripgrep)
+        fi
+        echo "packages=${packages[*]}" >> "$GITHUB_OUTPUT"
+        sudo apt-get --print-uris -o Acquire::ForceHash=SHA256 --yes install "${packages[@]}" |
+          awk '$4 ~ /^SHA256:/ {print substr($4, 8) "  " $2}' | sort > "$RUNNER_TEMP/media.sha256"
+        echo "digest=$(sha256sum "$RUNNER_TEMP/media.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    - id: archives
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/media-debs/*.deb
+        key: media-ubuntu22.04-${{ runner.arch }}-${{ steps.plan.outputs.digest }}
+    - id: install
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.plan.outputs.packages }}
+        RUNTIME: ${{ inputs.runtime }}
+        SAVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.archives.outputs.cache-hit != 'true' }}
+      run: |
+        read -ra packages <<< "$PACKAGES"
+        cache="$RUNNER_TEMP/media-debs"
+        archives=$(mktemp -d)
+        if [[ -d "$cache" ]] && (cd "$cache" && sha256sum -c --quiet "$RUNNER_TEMP/media.sha256"); then
+          while read -r _ file; do
+            cp "$cache/$file" "$archives/"
+          done < "$RUNNER_TEMP/media.sha256"
+        fi
+        sudo apt-get -o Dir::Cache::archives="$archives" install --yes "${packages[@]}"
+        if [[ "$RUNTIME" == true ]]; then
+          rg --version
+        fi
+        ffmpeg -version
+        ffprobe -version
+        ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+        if [[ "$SAVE" == true && -s "$RUNNER_TEMP/media.sha256" ]] && (cd "$archives" && sha256sum --check --quiet "$RUNNER_TEMP/media.sha256"); then
+          mkdir -p "$cache"
+          cp "$archives"/*.deb "$cache/"
+          echo "save=true" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: steps.install.outputs.save == 'true'
+      with:
+        path: ${{ runner.temp }}/media-debs/*.deb
+        key: ${{ steps.archives.outputs.cache-primary-key }}

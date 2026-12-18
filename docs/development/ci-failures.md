@@ -94,9 +94,49 @@ The toolbar top-bar test timed out on both main and PR #689 at 50% zoom. The cen
 
 The core shard failed on both main and PR #698 because the Ark availability test was missing from the shard manifest. Register each new test module in one shard and run the existing inventory test. [Main run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47460479983/job/145484772476) · [PR run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47484854000/job/145564214390)
 
+## Running generation and assistant drafts
+
+PR #741's auxiliary-panels browser test saw the generation job become
+`running` before the fixture provider reached its closed gate. The assistant
+draft then overlapped a generation checkpoint and got a 409. Wait for the
+provider fixture to observe the exact job ID before typing or sending the
+draft. Keep the generation active for the panel assertions.
+[Assistant browser job](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47893226604/job/146889453128)
+
+## Detached browser process cleanup on POSIX
+
+PR #741's frontend lane sampled an orphan just after its process group was
+signaled. `ps` still showed it runnable. Allow a bounded interval for the
+process to disappear or become a zombie and fail if it remains runnable.
+[Frontend job](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47893226604/job/146889452880)
+
 ## Packaged runtime dependency resolution
 
 A Windows installer rerun and the independent Linux wheel check resolved FastAPI 0.165.1 with OpenTelemetry API 1.46.0. FastAPI passed positional arguments that the newer logging API accepts only as keywords, so HTTP requests returned 500. The wheel declares the compatible OpenTelemetry range until FastAPI supports the new API. Desktop packaging also constrains wheel dependencies to the repository lock. Verify fresh wheel installation and both desktop builds when changing these constraints. [Windows run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47382086691/job/145228863573) · [Linux run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47389658023/job/145239847848)
+
+## Browser assertions for canonical project URLs
+
+The [main run after #745 and #741](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47975147025)
+failed in bilingual defaults, first-run setup, and the example picker.
+These journeys expected the root URL after a project opened. Verify the
+canonical `/projects/<id>` path against the actual opened project. The
+onboarding and example journeys also verify that the source query
+parameter survives when setup is dismissed.
+In the assistant-session replay, history was closed after a click while
+the active draft was still loading. Wait for the draft to reappear after
+reload before opening history and checking the persisted inactive title.
+
+## CLI transport in generation checks / 生成检查的 CLI 传输方式
+
+[PR #750](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47989003013) exposed two assumptions about the old default HTTP address. Set an explicit test URL when a fixture replaces the HTTP transport. For the Agent CLI, run the wait command from the accepted receipt in a workspace with no HTTP discovery entry and verify the persisted job completes.
+
+[PR #750](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47989003013) 暴露了对旧版默认 HTTP 地址的两处依赖。替换 HTTP 传输层的夹具应显式配置测试地址。Agent CLI 测试应在无 HTTP 服务发现记录的工作区运行回执里的等待命令，并核对持久化的任务状态。
+
+## CodeQL findings in a successful run / 扫描成功时的 CodeQL 告警
+
+A successful analysis means GitHub processed the results. Also check the open alerts on the PR merge ref. [PR #750](https://github.com/ThinkFlowLab/OpenDirector/pull/750) had two exception exposure alerts in legacy migration detection while the workflow was green. Return codes from a fixed catalog and test both the top-level failure and the issues reported for individual projects.
+
+分析成功表示 GitHub 已处理扫描结果。还要检查 PR 合并引用上仍开启的告警。[PR #750](https://github.com/ThinkFlowLab/OpenDirector/pull/750) 的迁移检测接口在工作流通过时仍有两条异常信息暴露告警。接口应从固定目录返回错误代码，并测试检测整体失败与单个工程问题这两条路径。
 
 ## 历史注记
 

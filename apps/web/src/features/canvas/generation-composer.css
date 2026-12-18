@@ -1,0 +1,921 @@
+.cw-composer {
+  --chat-border: #ffffff20;
+  --chat-surface: #303034;
+  --chat-text: #e9e9ed;
+  --chat-muted: #a3a4ae;
+  --input-min-height: 112px;
+  --prompt-line-height: 1.7;
+  --input-max-height: calc(10em * var(--prompt-line-height) + 4px);
+  --composer-reference-height: 50px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
+  overflow: hidden;
+}
+
+.cw-composer.cw-generation-composer {
+  padding: 10px 12px 8px;
+}
+
+/* Advanced editing cards keep their own scrolling. A generator's prompt owns
+   vertical scrolling, while its references and footer stay in view. */
+.cw-composer-dock:has(> .cw-composer) {
+  overflow: visible;
+}
+
+/* Status line under the prompt: always secondary to the prompt itself, whether
+   it reports progress, a finished run or a failure. */
+.cw-composer-provider-note {
+  flex: 0 0 auto;
+  margin: 6px 0;
+  color: var(--chat-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* The running label breathes between the muted and normal text colour. A
+   1.6 s cycle feels alive without reading as a warning blink. */
+.cw-optimizing-blink {
+  animation: cw-optimizing-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes cw-optimizing-pulse {
+  0%,
+  100% {
+    color: var(--chat-muted);
+  }
+  50% {
+    color: var(--chat-text);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cw-optimizing-blink {
+    animation: none;
+    color: var(--chat-muted);
+  }
+}
+
+@property --cw-optimize-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.cw-composer.cw-composer-optimizing {
+  border-color: #ffffff24;
+}
+
+/* One white segment sweeps around the composer border while the prompt is
+   being rewritten, so the card itself reads as busy. */
+.cw-composer.cw-composer-optimizing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--cw-optimize-angle),
+    transparent 0deg 280deg,
+    #ffffff59 318deg,
+    #ffffffb3 350deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: cw-optimize-sweep 4.2s linear infinite;
+}
+
+@keyframes cw-optimize-sweep {
+  to {
+    --cw-optimize-angle: 360deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cw-composer.cw-composer-optimizing::after {
+    animation: none;
+    background: #ffffff26;
+  }
+}
+
+/* The light sheet would swallow a white band; use the primary blue instead. */
+:root[data-theme="light"] .cw-composer.cw-composer-optimizing {
+  border-color: #00000014;
+}
+:root[data-theme="light"] .cw-composer.cw-composer-optimizing::after {
+  background: conic-gradient(
+    from var(--cw-optimize-angle),
+    transparent 0deg 280deg,
+    #3d6bd680 318deg,
+    #3d6bd6cc 350deg,
+    transparent 360deg
+  );
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="light"] .cw-composer.cw-composer-optimizing::after {
+    background: #3d6bd626;
+  }
+}
+
+.cw-composer-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.cw-composer-body > :is(.cw-reference-strip, .cw-frame-slots) {
+  /* Reserve space for a native horizontal scrollbar below the 44px chips.
+     Keep frame slots equally tall so changing video mode never shifts the form. */
+  flex: 0 0 var(--composer-reference-height);
+  height: var(--composer-reference-height);
+  box-sizing: border-box;
+}
+
+.cw-reference-context-note {
+  flex: 0 0 auto;
+  margin: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--cw-prompt-dim, #7d8291);
+}
+
+.cw-reference-strip {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+  padding-bottom: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #555 transparent;
+}
+
+.cw-workspace .cw-composer .cw-prompt-input {
+  /* Containing block for the empty-state hint below. */
+  position: relative;
+  display: block;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: var(--input-min-height);
+  max-height: var(--input-max-height);
+  resize: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A generating node keeps its prompt read-only until the run settles. Dim the
+   text and its inline reference labels so it reads as a preview of what is
+   running rather than as live input. */
+.cw-workspace
+  .cw-composer
+  .cw-prompt-input:is([contenteditable="false"], :disabled) {
+  color: var(--cw-prompt-dim, #7d8291);
+  cursor: default;
+}
+.cw-composer .cw-prompt-input[contenteditable="false"] .cw-chat-reference {
+  color: var(--cw-prompt-dim, #7d8291);
+}
+
+/* The empty-prompt hint is drawn by ::before, not ::placeholder, so it needs
+   the themeable colour here. It is an overlay rather than in-flow content: an
+   empty editor holds only its zero-width space, so an in-flow ::before leaves
+   the caret at the end of the hint instead of the left edge. `padding: inherit`
+   keeps the overlay on the editor's content box, including the wider right pad
+   of an expanded dock. */
+.cw-composer .cw-prompt-input[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: inherit;
+  color: var(--cw-prompt-hint, #7f828d);
+  pointer-events: none;
+}
+
+.cw-composer-footer {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  padding: 4px 0 0;
+  min-width: 0;
+  min-height: 32px;
+}
+
+.cw-dubbing-trigger-label,
+.cw-task-trigger-label {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-dubbing-trigger[aria-expanded="true"] > svg:last-child,
+.cw-task-trigger[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.cw-popover.cw-dubbing-popover {
+  width: 248px;
+  padding: 12px;
+  overflow: visible;
+}
+.cw-dubbing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cw-dubbing-panel-title {
+  color: var(--chat-text, #e9e9ed);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cw-dubbing-field {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cw-dubbing-field > span {
+  color: var(--cw-control-muted, #a3a5b0);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.cw-popover .cw-dubbing-select-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--cw-control-border, #4a4b55);
+  border-radius: 7px;
+  background: var(--cw-control-surface, #34353c);
+  color: var(--cw-control-fg, #e4e2ec);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.cw-dubbing-select-trigger:hover:not(:disabled) {
+  border-color: var(--cw-control-track, #5a5666);
+  background: var(--cw-control-hover, #41424b);
+}
+.cw-dubbing-select-trigger:focus-visible {
+  outline: 2px solid var(--cw-control-accent, #a78bd4);
+  outline-offset: 1px;
+}
+.cw-dubbing-select-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cw-dubbing-select-trigger > svg {
+  flex: none;
+  transition: transform 120ms ease;
+}
+.cw-dubbing-select-trigger > svg.is-open {
+  transform: rotate(180deg);
+}
+.cw-dubbing-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cw-dubbing-select-menu {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 2px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  max-width: 300px;
+  max-height: 220px;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--cw-control-border, #4a4b55);
+  border-radius: 7px;
+  background: var(--cw-control-surface, #34353c);
+  box-shadow: 0 10px 28px #0006;
+}
+.cw-dubbing-select-menu.is-above {
+  top: auto;
+  bottom: calc(100% + 2px);
+}
+.cw-dubbing-select-menu.is-side {
+  top: 0;
+  left: 0;
+}
+.cw-popover .cw-dubbing-select-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--cw-control-fg, #e4e2ec);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.cw-dubbing-select-option:hover {
+  background: var(--cw-control-hover, #41424b);
+}
+.cw-dubbing-select-option:focus-visible {
+  outline: 2px solid var(--cw-control-accent, #a78bd4);
+  outline-offset: -2px;
+}
+.cw-dubbing-select-check {
+  flex: none;
+  visibility: hidden;
+  color: var(--cw-control-accent, #a78bd4);
+}
+.cw-dubbing-select-option[aria-selected="true"] > .cw-dubbing-select-check {
+  visibility: visible;
+}
+.cw-dubbing-select-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cw-dubbing-hint {
+  margin: 0;
+  color: var(--cw-control-muted, #a3a5b0);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cw-dubbing-hint.cw-dubbing-warning {
+  color: #d8c69a;
+}
+:root[data-theme="light"] .cw-dubbing-hint.cw-dubbing-warning {
+  color: #7a5a1e;
+}
+
+.cw-video-link-trigger-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-video-link-trigger[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.cw-popover.cw-video-link-popover {
+  width: 300px;
+  padding: 12px;
+}
+.cw-video-link-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cw-video-link-panel-title {
+  color: var(--chat-text, #e9e9ed);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cw-video-link-hint {
+  margin: 0;
+  color: var(--cw-control-muted, #a3a5b0);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cw-popover .cw-video-link-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--cw-control-border, #4a4b55);
+  border-radius: 7px;
+  background: var(--cw-control-surface, #34353c);
+  color: var(--cw-control-fg, #e4e2ec);
+  font-size: 12px;
+}
+.cw-video-link-input:focus-visible {
+  outline: 2px solid var(--cw-control-accent, #a78bd4);
+  outline-offset: 1px;
+}
+.cw-video-link-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cw-video-link-input.cw-is-invalid {
+  border-color: #d48282;
+}
+.cw-video-link-error {
+  margin: 0;
+  color: #d99a9a;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.cw-video-link-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.cw-popover .cw-video-link-actions > button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cw-video-link-actions > button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cw-video-link-secondary {
+  background: transparent;
+  color: var(--cw-control-muted, #a3a5b0);
+}
+.cw-video-link-secondary:hover:not(:disabled) {
+  background: var(--cw-control-hover, #41424b);
+  color: var(--cw-control-fg, #e4e2ec);
+}
+.cw-video-link-primary {
+  background: var(--cw-control-accent, #a78bd4);
+  color: #1d1c22;
+  font-weight: 600;
+}
+
+.cw-popover.cw-task-popover {
+  min-width: 168px;
+  padding: 5px;
+}
+.cw-popover.cw-seed-voice-popover {
+  min-width: 200px;
+  max-width: 260px;
+}
+.cw-seed-voice-popover .cw-task-option > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-task-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cw-popover .cw-task-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-text, #e9e9ed);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cw-task-option:hover:not(:disabled),
+.cw-task-option:focus-visible {
+  background: var(--cw-control-hover, #41424b);
+  outline: none;
+}
+.cw-task-option.is-selected {
+  color: var(--cw-control-accent, #a78bd4);
+}
+.cw-task-option > svg {
+  flex: 0 0 auto;
+}
+.cw-task-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cw-composer-options .cw-switch-pill {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cw-control-muted, #a3a5b0);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cw-composer-options .cw-switch-pill:hover {
+  background: #383940;
+  color: #e1e1e9;
+}
+.cw-switch-pill:has(.cw-switch-input:checked) {
+  color: var(--cw-control-fg, #e3e1e9);
+}
+.cw-composer-options .cw-switch-pill .cw-switch-input {
+  position: relative;
+  flex: 0 0 32px;
+  align-self: center;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--cw-control-track, #5b5568);
+  box-shadow: inset 0 0 0 1px #ffffff14;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.cw-composer-options .cw-switch-pill .cw-switch-input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--cw-control-thumb, #f5edff);
+  box-shadow: 0 1px 2px #0006;
+  transition: transform 0.15s;
+}
+.cw-composer-options .cw-switch-pill .cw-switch-input:checked {
+  background: var(--cw-control-accent, #a78bd4);
+}
+.cw-composer-options .cw-switch-pill .cw-switch-input:checked::after {
+  transform: translateX(14px);
+}
+.cw-composer-options .cw-switch-pill .cw-switch-input:focus-visible {
+  outline: 2px solid var(--cw-control-accent, #a78bd4);
+  outline-offset: 2px;
+}
+.cw-composer-options .cw-switch-pill .cw-switch-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cw-composer .cw-dubbing-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 4px 0;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, #a98a4e 55%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, #a98a4e 12%, transparent);
+  color: #d8c69a;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.cw-dubbing-conflict > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cw-dubbing-conflict button {
+  flex: 0 0 auto;
+  margin-left: 0;
+  padding: 2px 7px;
+  border: 1px solid #a98a4e;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.cw-dubbing-conflict button:hover:not(:disabled) {
+  background: color-mix(in srgb, #a98a4e 18%, transparent);
+}
+:root[data-theme="light"] .cw-composer .cw-dubbing-conflict {
+  border-color: #e3d3a8;
+  background: #fdf8ea;
+  color: #7a5a1e;
+}
+:root[data-theme="light"] .cw-dubbing-conflict button {
+  border-color: #cfa95c;
+}
+:root[data-theme="light"] .cw-dubbing-conflict button:hover:not(:disabled) {
+  background: #f6e7c2;
+}
+
+.cw-composer-options .cw-voice-choice {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  height: 28px;
+  max-width: 230px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cw-control-muted, #a3a5b0);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+}
+.cw-composer-options
+  .cw-voice-choice:hover:not(:has(.cw-voice-pick-trigger:disabled)) {
+  background: #36373e;
+}
+.cw-composer-options .cw-voice-choice > span {
+  flex: 0 0 auto;
+}
+.cw-composer-options .cw-voice-pick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 150px;
+  height: 24px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cw-control-fg, #e3e1e9);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cw-composer-options .cw-voice-trigger {
+  height: 28px;
+  gap: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.cw-voice-pick-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cw-voice-pick-trigger > svg {
+  flex: 0 0 auto;
+  color: var(--cw-control-muted, #a3a5b0);
+}
+.cw-voice-pick-trigger[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.cw-composer-options .cw-voice-pick-trigger:focus-visible {
+  outline: 2px solid var(--cw-control-accent, #a78bd4);
+  outline-offset: 1px;
+}
+.cw-composer-options .cw-voice-pick-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cw-composer .cw-dubbing-source-panel {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: var(--input-min-height);
+  padding: 12px 14px;
+  border: 1px solid var(--cw-control-border, #4a4b55);
+  border-radius: 8px;
+  background: transparent;
+}
+.cw-dubbing-source-panel p {
+  margin: 0;
+  color: var(--chat-muted, #a3a4ae);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="light"] .cw-dubbing-source-panel {
+  border-color: #d8d3e3;
+}
+:root[data-theme="light"] .cw-dubbing-source-panel p {
+  color: #6d6a78;
+}
+
+.cw-composer .cw-audio-task-note {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 6px 9px;
+  border-left: 2px solid var(--cw-control-accent, #a78bd4);
+  border-radius: 4px;
+  background: color-mix(
+    in srgb,
+    var(--cw-control-accent, #a78bd4) 9%,
+    transparent
+  );
+  color: var(--cw-control-muted, #a3a5b0);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="light"] .cw-composer .cw-audio-task-note {
+  background: #f6f2fb;
+  color: #5f596d;
+}
+
+.cw-composer .cw-seed-voice-note {
+  padding: 0 2px;
+  border-left: 0;
+  background: none;
+  font-size: 11px;
+}
+
+/* Music models take lyrics apart from the style prompt; tags sit on their own lines. */
+.cw-workspace .cw-composer .cw-prompt-input.cw-lyrics-input {
+  flex: 0 0 auto;
+  height: 72px;
+  padding-top: 6px;
+  border-top: 1px solid var(--cw-lyrics-divider, #ffffff1a);
+  font-family: inherit;
+}
+
+.cw-magi-links {
+  min-width: 0;
+  margin: 4px 0;
+  padding: 4px 0;
+  border: 0;
+  font-size: 12px;
+}
+
+.cw-magi-links :is(ol, p) {
+  margin: 4px 0;
+  padding: 0;
+}
+
+.cw-magi-links ol {
+  max-height: 104px;
+  overflow-y: auto;
+}
+
+.cw-magi-link-row,
+.cw-magi-links li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.cw-magi-links :is(button, input, select) {
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.cw-magi-link-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cw-composer-dock[data-node-kind="video"] > .cw-generation-composer {
+  border-radius: 17px;
+}
+.cw-composer-dock[data-node-kind="video"] .cw-keyframes-title {
+  box-sizing: border-box;
+  padding-right: 56px;
+  line-height: 17px;
+}
+.cw-composer-dock[data-node-kind="video"] .cw-keyframes {
+  gap: 7px;
+  padding-bottom: 6px;
+}
+.cw-composer-dock[data-node-kind="video"] .cw-keyframe {
+  border-radius: 10px;
+}
+.cw-composer-dock[data-node-kind="video"] .cw-composer-options {
+  gap: 2px;
+}
+.cw-composer-dock[data-node-kind="video"] .cw-chat-reference {
+  height: 20px;
+  font-size: 12px;
+}
+.cw-composer-dock[data-node-kind="video"] .cw-reference-chip span:not(.cw-reference-kind) {
+  font-size: 9px;
+}
+.cw-composer-dock[data-node-kind="video"][data-expanded="true"] .cw-generation-composer {
+  --cw-ui-font-size: 15px;
+  --prompt-line-height: 1.73;
+}
+:root:not([data-theme="light"]) .cw-composer-dock[data-node-kind="video"] {
+  --cw-dismiss-bg: #27272b;
+  --cw-dismiss-fg: #9a9aa4;
+  --cw-add-ref-bg: #252526;
+  --cw-add-ref-border: #343436;
+  --cw-prompt-color: #dedee3;
+  --cw-prompt-hint: #8a8a92;
+  filter: none;
+}
+:root:not([data-theme="light"]) .cw-composer-dock[data-node-kind="video"] > .cw-generation-composer {
+  --chat-border: #505053;
+  --chat-surface: #303035;
+  box-shadow: 0 10px 30px #0006;
+}
+:root:not([data-theme="light"]) .cw-composer-dock[data-node-kind="video"] > .cw-generation-composer:not(.cw-composer-running) {
+  border-color: #333334;
+}
+:root:not([data-theme="light"]) .cw-composer-dock[data-node-kind="video"]
+  :is(.cw-keyframe:not(.is-pinned), .cw-reference-chip) {
+  background: #252526;
+  border-color: #343436;
+  color: #ceced4;
+}
+:root:not([data-theme="light"]) .cw-composer-dock[data-node-kind="video"]
+  :is(.cw-parameter-trigger, .cw-duration-trigger):not(:hover, .cw-is-active) {
+  color: #b7b7c0;
+}
+.cw-video-parameters {
+  container: video-parameters / inline-size;
+}
+@container video-parameters (max-width: 290px) {
+  .cw-ratio-options {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+.cw-video-parameters .cw-segment-options {
+  flex-wrap: wrap;
+}
+.cw-video-parameters .cw-popover-heading {
+  min-height: 34px;
+  margin-bottom: 15px;
+}
+.cw-video-parameters .cw-ratio-options button {
+  font-size: 10px;
+  gap: 6px;
+}
+:root:not([data-theme="light"]) .cw-video-parameters
+  :is(.cw-ratio-options, .cw-segment-options, .cw-count-options) button.cw-is-active {
+  background: #48465d;
+  border-color: #9589b5;
+  color: #e6defb;
+  box-shadow: inset 0 0 0 0.5px #b9a6e233;
+}
+
+.cw-kling-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 0;
+  color: var(--chat-muted);
+}
+.cw-kling-draft small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cw-kling-draft button {
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  color: var(--chat-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cw-kling-draft button:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.cw-kling-draft button:disabled {
+  opacity: .55;
+  cursor: default;
+}

@@ -1,0 +1,52 @@
+.cw-collaboration {
+  border: 1px solid #467986;
+  border-radius: 99px;
+  background: #173338;
+  color: #a7ebeb;
+  padding: 3px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cw-conflicts {
+  width: min(500px, 94vw);
+  max-height: 88vh;
+  margin: auto;
+  padding: 24px;
+  background: #202126;
+  color: #f6f6f8;
+  border: 1px solid #42434a;
+  border-radius: 16px;
+  box-shadow: 0 15px 60px #0006;
+  font-size: 14px;
+}
+.cw-conflicts::backdrop { background: #08091099; }
+.cw-conflicts h2 { margin: 0; font-size: 19px; }
+.cw-conflicts p, .cw-conflicts small, .cw-conflicts span { color: #bcbec9; }
+.cw-conflicts p { margin: 8px 0 20px; }
+.cw-conflict-list { max-height: 52vh; overflow: auto; }
+.cw-conflicts fieldset { border: none; padding: 0; margin: 0 0 16px; min-width: 0; }
+.cw-conflicts legend { font-weight: 600; overflow-wrap: anywhere; }
+.cw-conflicts fieldset div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.cw-conflicts label {
+  min-width: 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: #292b32;
+  border: 1px solid #444750;
+  cursor: pointer;
+}
+.cw-conflicts label:has(:checked) { background: #243e42; border-color: #75daca; }
+.cw-conflicts input { margin-right: 7px; accent-color: #75daca; }
+.cw-conflicts span { display: block; margin-top: 6px; overflow-wrap: anywhere; max-height: 8em; overflow: auto; }
+.cw-conflicts button {
+  display: block;
+  border: none;
+  border-radius: 8px;
+  background: #a3efde;
+  color: #172c26;
+  margin: 4px 0 0 auto;
+  padding: 9px 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cw-conflicts button:disabled { opacity: .45; cursor: default; }

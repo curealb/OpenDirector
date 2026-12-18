@@ -1,7 +1,7 @@
 """Capability adapters: the only place operations reach a model API.
 
 Each adapter declares the capabilities it serves for a configuration and turns
-capability requests (opendirector.domain.capabilities) into that API's calls.
+capability requests (opendirector.domain.providers.capabilities) into that API's calls.
 Adding a model means adding or extending an adapter; operations stay unchanged.
 """
 
@@ -9,6 +9,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import math
 import re
 import zipfile
@@ -19,23 +20,24 @@ import httpx
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
-from opendirector.domain.assets import MAX_ASSET_BYTES
-from opendirector.domain.capability_messages import constraint_rejection
-from opendirector.domain.capabilities import (BodyCapture, BodyRequest, CameraRequest, CameraTrack, ChatRequest, CutoutRequest,
+from opendirector.domain.generation import GenerationError, GenerationFailure
+from opendirector.domain.library.assets import MAX_ASSET_BYTES
+from opendirector.domain.providers.capability_messages import constraint_rejection
+from opendirector.domain.providers.capabilities import (BodyCapture, BodyRequest, CameraRequest, CameraTrack, ChatRequest, CutoutRequest,
                                           DepthRequest, EditMask, ImageRequest, MediaResult, MusicRequest, ScoreRequest, Segment,
                                           SegmentRequest, SpeechRequest, TrackRequest, Tracks, VideoEditRequest, VideoRequest)
 from opendirector.domain.input_rules import input_rules
-from opendirector.domain.image_inputs import image_input_policy, validate_image_request
-from opendirector.domain.bigmodel_image import validate_bigmodel_image
-from opendirector.domain.minimax_image import validate_minimax_image_reference
-from opendirector.domain.minimax_speech import validate_minimax_speech_input
+from opendirector.domain.media.image_inputs import image_input_policy, validate_image_request
+from opendirector.domain.providers.bigmodel_image import validate_bigmodel_image
+from opendirector.domain.providers.minimax_image import validate_minimax_image_reference
+from opendirector.domain.providers.minimax_speech import validate_minimax_speech_input
 from opendirector.media import heif_type
-from opendirector.domain.moss_image import validate_moss_image_prompt, validate_moss_image_size
-from opendirector.domain.moss_speech import validate_moss_speech_input
-from opendirector.domain.omni_capabilities import RequestConstraints
-from opendirector.domain.zhipu_speech import validate_zhipu_speech_input
+from opendirector.domain.providers.moss_image import validate_moss_image_prompt, validate_moss_image_size
+from opendirector.domain.providers.moss_speech import validate_moss_speech_input
+from opendirector.domain.providers.omni_capabilities import RequestConstraints
+from opendirector.domain.providers.zhipu_speech import validate_zhipu_speech_input
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.request_constraints import constraint_failure
+from opendirector.domain.providers.request_constraints import constraint_failure
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.reference_inputs import data_uri, image_type, request_size
@@ -43,6 +45,8 @@ from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, Volc
 from opendirector.media import processing as media
 from opendirector.media.async_work import blocking
 
+
+logger = logging.getLogger(__name__)
 
 def _client(adapter, config, timeout=240):
     return httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=adapter.transport, trust_env=trust_environment(config['url'], config=config),
@@ -52,10 +56,10 @@ def _client(adapter, config, timeout=240):
 async def _call(stage, work):
     try:
         return await work()
-    except httpx.TimeoutException:
-        raise transport_failure(stage, timeout=True) from None
-    except httpx.HTTPError:
-        raise transport_failure(stage) from None
+    except httpx.TimeoutException as failure:
+        raise transport_failure(stage, timeout=True, kind=type(failure).__name__) from None
+    except httpx.HTTPError as failure:
+        raise transport_failure(stage, kind=type(failure).__name__) from None
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise protocol_failure(stage) from None
 
@@ -325,7 +329,7 @@ class MinimaxSpeech(ModelAdapter):
 
     async def download(self, config, url):
         # The signed result URL is public storage: it never receives the API key.
-        _, data = await VolcengineGeneration(None, transport=self.transport).resume_result(
+        _, data = await VolcengineGeneration(None, transport=self.transport, retry_delays=self.retry_delays).resume_result(
             config, 'mp3', url, public_only=True)
         if not _is_mp3(data):
             raise protocol_failure('download')
@@ -453,9 +457,11 @@ class OpenAIImages(ModelAdapter):
     OPENAI_SIZES = ((1024, 1024), (1536, 1024), (1024, 1536))
 
     def __init__(self, transport=None, poll_interval=3, *, free_size=False, max_edge=1536, grid=16, strength=False, max_images=1,
-                 transparent=False, response_format=True, reference_field='image', image_policy=None, legacy_image_policy=False):
+                 transparent=False, response_format=True, reference_field='image', image_policy=None, legacy_image_policy=False,
+                 request_timeout=240):
         super().__init__(transport, poll_interval)
         self.free_size, self.max_edge, self.grid = free_size, max_edge, grid
+        self.request_timeout = request_timeout
         # img2img services honour strength; instruction editors ignore it.
         self.strength, self.max_images = strength, max_images
         # gpt-image omits `response_format`: it is documented base64 output only.
@@ -524,7 +530,7 @@ class OpenAIImages(ModelAdapter):
         fields = {key: value for key, value in parameters.items() if key not in {'width', 'height'}}
 
         async def work():
-            async with _client(self, config) as client:
+            async with _client(self, config, timeout=self.request_timeout) as client:
                 if not images:
                     payload = {'model': config['modelId'], 'prompt': request.prompt, **fields}
                     async with client.stream('POST', endpoint(config['url'], '/images/generations'),
@@ -904,6 +910,23 @@ class VllmOmniScore(ModelAdapter):
         return await _call('submit', work)
 
 
+def official_minimax_flash_chat(config):
+    if config.get('modelId', '').lower() != 'minimax-m3.1-flash':
+        return False
+    url = urlsplit(config.get('url', ''))
+    return (url.scheme == 'https'
+            and url.hostname in {'api.minimax.cn', 'api.minimax.io'} and url.port in {None, 443})
+
+
+def deepseek_flash_chat(config):
+    model = (config or {}).get('modelId', '').lower().rsplit('/', 1)[-1]
+    return model == 'deepseek-flash' or model.startswith('deepseek-v4.1-flash')
+
+
+def self_hosted_qwen_json(config):
+    return config.get('connectionType') == 'self_hosted' and config['modelId'] in {'Qwen3.8-27B', 'Qwen4-Max'}
+
+
 class OpenAIChat(ModelAdapter):
     """Non-streaming Chat Completions for short operation-internal requests."""
 
@@ -914,14 +937,41 @@ class OpenAIChat(ModelAdapter):
         from opendirector.integrations.chat_completions import token_limit_field
 
         payload = {'model': config['modelId'], 'messages': list(request.messages), token_limit_field(config): request.max_tokens, 'stream': False}
+        if request.json_object and official_minimax_flash_chat(config):
+            payload.pop('max_tokens', None)
+            payload['max_completion_tokens'] = request.max_tokens
+            payload['reasoning_effort'] = 'high' if request.thinking else 'low'
+            payload['reasoning_split'] = True
+        if request.json_object and config.get('connectionType') == 'self_hosted':
+            model = config['modelId']
+            think = request.thinking if request.thinking is not None else not model.startswith('Qwen')
+            if model.startswith('Qwen'):
+                payload['chat_template_kwargs'] = {'enable_thinking': bool(think)}
+            if not think and self_hosted_qwen_json(config):
+                payload['response_format'] = {'type': 'json_object'}
 
         async def work():
             async with _client(self, config, timeout=120) as client:
                 async with client.stream('POST', endpoint(config['url'], '/chat/completions'), headers=auth_headers(config),
                                          json=payload) as response:
-                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),)))
-            return value['choices'][0]['message']['content'] or ''
-        return self.THINKING.sub('', await _call('submit', work)).strip()
+                    value = json.loads(await bounded(response, stage='check', secrets=(config.get('apiKey', ''),)))
+            choice = value['choices'][0]
+            if request.json_object and choice.get('finish_reason') == 'length':
+                usage = value.get('usage')
+                usage = usage if isinstance(usage, dict) else {}
+                details = usage.get('completion_tokens_details')
+                completion = usage.get('completion_tokens')
+                reasoning = details.get('reasoning_tokens') if isinstance(details, dict) else None
+                logger.info('model.chat_output_length model=%s budget=%s completion_tokens=%s reasoning_tokens=%s',
+                            config['modelId'], request.max_tokens, completion if type(completion) is int else None,
+                            reasoning if type(reasoning) is int else None)
+                raise GenerationError(GenerationFailure(category='protocol', stage='check', providerCode='chat_output_length',
+                    message='模型达到输出长度上限，未能完成结构化回答。', suggestion='请提高输出预算后重试。'))
+            content = choice['message']['content']
+            if content is not None and not isinstance(content, str):
+                raise protocol_failure('check')
+            return content or ''
+        return self.THINKING.sub('', await _call('check', work)).strip()
 
 
 class VllmOmniSegmentation(ModelAdapter):
@@ -984,13 +1034,19 @@ class VllmOmniDepth(ModelAdapter):
 
         async def work():
             # Depth runs in 32-frame windows; a 26-second 720P clip took about 30 s on one H200 (Small).
-            async with _client(self, config, timeout=1800) as client:
-                async with client.stream('POST', endpoint(config['url'], '/videos/depth'), headers=auth_headers(config),
-                                         data=form, files=[('video', ('clip.mp4', request.video, 'video/mp4'))],
-                                         extensions={'model_parameters': {'fields': form, 'file_count': 1}}) as response:
-                    # Base64 inflates the MP4 by a third.
-                    value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
-                                                     limit=MAX_ASSET_BYTES * 4 // 3 + 64 * 1024))
+            try:
+                async with _client(self, config, timeout=1800) as client:
+                    async with client.stream('POST', endpoint(config['url'], '/videos/depth'), headers=auth_headers(config),
+                                             data=form, files=[('video', ('clip.mp4', request.video, 'video/mp4'))],
+                                             extensions={'model_parameters': {'fields': form, 'file_count': 1}}) as response:
+                        value = json.loads(await bounded(response, stage='submit', secrets=(config.get('apiKey', ''),),
+                                                         limit=MAX_ASSET_BYTES * 4 // 3 + 64 * 1024))
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                failure = GenerationError(GenerationFailure(
+                    stage='prepare', category='local', message='无法连接深度模型服务，深度请求未发送。',
+                    suggestion='请检查模型服务和端口转发，连接恢复后再试。'), status=503)
+                failure.code = 'tool_depth_unreachable'
+                raise failure from None
             meters = (float(value['depth_min']), float(value['depth_max'])) if value['metric'] is True else None
             return base64.b64decode(value['video'], validate=True), meters
         data, meters = await _call('submit', work)
@@ -1147,6 +1203,9 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
         return VllmOmniBodies(transport, poll_interval)
     if profile == 'vllm-omni-score':
         return VllmOmniScore(transport, poll_interval)
+    if profile == 'vllm-omni-asr':
+        from .speech_transcription import SpeechTranscription
+        return SpeechTranscription(transport, poll_interval)
     if kind == 'agent':
         return OpenAIChat(transport, poll_interval)
     if profile == 'bigmodel-glm-image':
@@ -1161,6 +1220,11 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
         return MinimaxSpeech(transport, poll_interval)
     if profile == 'zhipu-speech':
         return ZhipuSpeech(transport, poll_interval)
+    if kind == 'image' and profile == 'vllm-omni-moss-image':
+        adapter = OpenAIImages(transport, poll_interval, free_size=True, max_edge=1024,
+                               request_timeout=1800, **image_options)
+        adapter.capabilities = frozenset({'image.generate'})
+        return adapter
     if kind == 'image' and profile == 'vllm-omni-image':
         return OpenAIImages(transport, poll_interval, free_size=True, strength=True, **image_options)
     if kind == 'image' and profile == 'vllm-omni-qwen-image':

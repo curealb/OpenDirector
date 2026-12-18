@@ -141,6 +141,16 @@ jobs:
     if: github.event_name != 'schedule' || github.repository == 'ThinkFlowLab/OpenDirector'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: extended, index: 1, count: 4 }
+          - { lane: extended, index: 2, count: 4 }
+          - { lane: extended, index: 3, count: 4 }
+          - { lane: extended, index: 4, count: 4 }
+          - { lane: extendedFixture, index: 1, count: 1 }
+          - { lane: extendedHttpFixture, index: 1, count: 1 }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -152,10 +162,8 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
-      - name: Install media tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
+      - name: Ensure browser media tools
+        uses: ./.github/actions/browser-media
       - name: Install locked dependencies
         run: python -m pip install -r requirements.txt
       - name: Install isolated browser dependencies
@@ -163,18 +171,21 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/opendirector-browser" --no-save --no-package-lock playwright-core@1.58.2
           node "$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
       - name: Extended browser workflows
+        env:
+          BROWSER_LANE: ${{ matrix.lane }}
+          BROWSER_SHARD: ${{ matrix.index }}/${{ matrix.count }}
         run: |
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
-          mkdir -p "$RUNNER_TEMP/extended-logs"
-          fixture_api_pid=""
-          fixture_web_pid=""
-          http_fixture_api_pid=""
-          http_fixture_web_pid=""
-          python tests/browser/creation_server.py --port 8019 >"$RUNNER_TEMP/creation-server.log" 2>&1 &
+          fixture_args=()
+          case "$BROWSER_LANE" in
+            extendedFixture) fixture_args=(--assistant-fixture) ;;
+            extendedHttpFixture) fixture_args=(--assistant-fixture --http-generation-fixture) ;;
+          esac
+          python tests/browser/creation_server.py --port 8019 "${fixture_args[@]}" >"$RUNNER_TEMP/creation-server.log" 2>&1 &
           api_pid=$!
           OPENDIRECTOR_API_URL="$CREATION_API_URL" npm run dev -- --port 5179 --strictPort >"$RUNNER_TEMP/vite.log" 2>&1 &
           web_pid=$!
-          trap 'kill "$api_pid" "$web_pid" "$fixture_api_pid" "$fixture_web_pid" "$http_fixture_api_pid" "$http_fixture_web_pid" 2>/dev/null || true; wait 2>/dev/null || true' EXIT
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true; wait "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
           for attempt in {1..60}; do
             if curl --silent --fail -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health" >/dev/null && curl --silent --fail "$CREATION_WEB_URL/" >/dev/null; then
               break
@@ -183,101 +194,19 @@ jobs:
           done
           curl --fail -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health"
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
-          # Lane membership comes from tests/browser/manifest.json; the
-          # Release checks gate step verifies the manifest matches reality.
-          scripts=()
-          while IFS= read -r line; do scripts+=("$line"); done < <(
-            node -e 'const m=require("./tests/browser/manifest.json");for(const s of m.scripts)if((s.lanes||[]).includes("extended"))console.log([s.file,...(s.args||[])].join(" "))'
-          )
-          failed=0
-          : > extended-results.txt
-          for entry in "${scripts[@]}"; do
-            log="$RUNNER_TEMP/extended-logs/${entry%.mjs}.log"
-            if node "tests/browser/$entry" >"$log" 2>&1; then
-              echo "pass $entry" >> extended-results.txt
-            else
-              echo "fail $entry" >> extended-results.txt
-              failed=1
-            fi
-          done
-          # Assistant-fixture scripts need their own isolated services, mirroring
-          # the Release checks "Assistant auxiliary panels" phase.
-          python tests/browser/creation_server.py --port 8020 --assistant-fixture >"$RUNNER_TEMP/assistant-creation-server.log" 2>&1 &
-          fixture_api_pid=$!
-          OPENDIRECTOR_API_URL=http://127.0.0.1:8020 npm run dev -- --port 5180 --strictPort >"$RUNNER_TEMP/assistant-vite.log" 2>&1 &
-          fixture_web_pid=$!
-          for attempt in {1..60}; do
-            if curl --silent --fail -H 'X-OpenDirector-Request: 1' http://127.0.0.1:8020/api/creation-test-health >/dev/null && curl --silent --fail http://127.0.0.1:5180/ >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          curl --fail -H 'X-OpenDirector-Request: 1' http://127.0.0.1:8020/api/creation-test-health
-          curl --silent --fail http://127.0.0.1:5180/ >/dev/null
-          CREATION_WEB_URL=http://127.0.0.1:5180 CREATION_API_URL=http://127.0.0.1:8020 node scripts/check-browser-manifest.mjs --lane extendedFixture
-          fixture_scripts=()
-          while IFS= read -r line; do fixture_scripts+=("$line"); done < <(
-            node -e 'const m=require("./tests/browser/manifest.json");for(const s of m.scripts)if((s.lanes||[]).includes("extendedFixture"))console.log([s.file,...(s.args||[])].join(" "))'
-          )
-          for entry in "${fixture_scripts[@]}"; do
-            log="$RUNNER_TEMP/extended-logs/${entry%.mjs}.log"
-            # These scripts read CREATION_WEB_URL. Point them at the fixture
-            # Vite server; the workflow env still names the regular :5179 dev server.
-            if CREATION_WEB_URL=http://127.0.0.1:5180 CREATION_API_URL=http://127.0.0.1:8020 node "tests/browser/$entry" >"$log" 2>&1; then
-              echo "pass $entry" >> extended-results.txt
-            else
-              echo "fail $entry" >> extended-results.txt
-              failed=1
-            fi
-          done
-          # These workflows exercise real HTTP adapters, so they cannot share
-          # the generic provider used by the existing fixture workflows.
-          python tests/browser/creation_server.py --port 8021 --http-generation-fixture --assistant-fixture >"$RUNNER_TEMP/http-creation-server.log" 2>&1 &
-          http_fixture_api_pid=$!
-          OPENDIRECTOR_API_URL=http://127.0.0.1:8021 npm run dev -- --port 5181 --strictPort >"$RUNNER_TEMP/http-vite.log" 2>&1 &
-          http_fixture_web_pid=$!
-          for attempt in {1..60}; do
-            if curl --silent --fail -H 'X-OpenDirector-Request: 1' http://127.0.0.1:8021/api/creation-test-health >/dev/null && curl --silent --fail http://127.0.0.1:5181/ >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          CREATION_WEB_URL=http://127.0.0.1:5181 CREATION_API_URL=http://127.0.0.1:8021 node scripts/check-browser-manifest.mjs --lane extendedHttpFixture
-          http_fixture_scripts=()
-          while IFS= read -r line; do http_fixture_scripts+=("$line"); done < <(
-            node -e 'const m=require("./tests/browser/manifest.json");for(const s of m.scripts)if((s.lanes||[]).includes("extendedHttpFixture"))console.log([s.file,...(s.args||[])].join(" "))'
-          )
-          for entry in "${http_fixture_scripts[@]}"; do
-            log="$RUNNER_TEMP/extended-logs/${entry%.mjs}.log"
-            if CREATION_WEB_URL=http://127.0.0.1:5181 CREATION_API_URL=http://127.0.0.1:8021 node "tests/browser/$entry" >"$log" 2>&1; then
-              echo "pass $entry" >> extended-results.txt
-            else
-              echo "fail $entry" >> extended-results.txt
-              failed=1
-            fi
-          done
-          cat extended-results.txt
-          if [ "$failed" -ne 0 ]; then
-            for entry in "${scripts[@]}" "${fixture_scripts[@]}" "${http_fixture_scripts[@]}"; do
-              log="$RUNNER_TEMP/extended-logs/${entry%.mjs}.log"
-              if grep -Fq "fail $entry" extended-results.txt; then
-                echo "===== $entry ====="
-                tail -n 40 "$log"
-              fi
-            done
-            exit 1
+          if [[ "$BROWSER_LANE" != extended ]]; then
+            node scripts/check-browser-manifest.mjs --lane "$BROWSER_LANE"
           fi
+          node scripts/run-browser-suite.mjs --lane "$BROWSER_LANE" --shard "$BROWSER_SHARD" --logs "$RUNNER_TEMP/extended-logs" --report extended-results.txt
       - name: Print isolated service logs on failure
         if: failure()
         run: |
-          for log in "$RUNNER_TEMP/creation-server.log" "$RUNNER_TEMP/vite.log" "$RUNNER_TEMP/assistant-creation-server.log" "$RUNNER_TEMP/assistant-vite.log" "$RUNNER_TEMP/http-creation-server.log" "$RUNNER_TEMP/http-vite.log"; do
-            if [ -f "$log" ]; then tail -n 150 "$log"; fi
-          done
+          tail -n 150 "$RUNNER_TEMP/creation-server.log" "$RUNNER_TEMP/vite.log"
       - name: Upload extended lane results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: extended-browser-results
+          name: extended-browser-results-${{ matrix.lane }}-${{ matrix.index }}
           path: |
             extended-results.txt
           if-no-files-found: ignore
@@ -301,10 +230,8 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
-      - name: Install media tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
+      - name: Ensure browser media tools
+        uses: ./.github/actions/browser-media
       - name: Install locked dependencies
         run: python -m pip install -r requirements.txt
       - name: Install isolated browser dependencies
@@ -329,33 +256,7 @@ jobs:
           done
           curl --fail -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health"
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
-          scripts=()
-          while IFS= read -r line; do scripts+=("$line"); done < <(
-            node -e 'const m=require("./tests/browser/manifest.json");for(const s of m.scripts)if((s.lanes||[]).includes("production"))console.log([s.file,...(s.args||[])].join(" "))'
-          )
-          failed=0
-          results="$CREATION_BROWSER_EVIDENCE/production-results.txt"
-          : > "$results"
-          for entry in "${scripts[@]}"; do
-            log="$CREATION_BROWSER_EVIDENCE/logs/$(echo "$entry" | tr ' .' '_').log"
-            if node tests/browser/$entry >"$log" 2>&1; then
-              echo "pass $entry" >> "$results"
-            else
-              echo "fail $entry" >> "$results"
-              failed=1
-            fi
-          done
-          cat "$results"
-          if [ "$failed" -ne 0 ]; then
-            for entry in "${scripts[@]}"; do
-              log="$CREATION_BROWSER_EVIDENCE/logs/$(echo "$entry" | tr ' .' '_').log"
-              if grep -Fq "fail $entry" "$results"; then
-                echo "===== $entry ====="
-                tail -n 40 "$log"
-              fi
-            done
-            exit 1
-          fi
+          node scripts/run-browser-suite.mjs --lane production --logs "$CREATION_BROWSER_EVIDENCE/logs" --report "$CREATION_BROWSER_EVIDENCE/production-results.txt"
       - name: Print isolated service logs on failure
         if: failure()
         run: |
@@ -418,8 +319,8 @@ jobs:
           # One artifact directory: the report sits at its root, where
           # daily-benchmark reads nightly-perf/nightly-perf.json (#299).
           mkdir -p nightly-perf/profiles
-          node tests/browser/mp4_render_probe.mjs > /tmp/render-probe.json
-          PROFILE_LABEL="nightly-${GITHUB_SHA::7}" node tests/browser/reference_drag_performance.mjs > /tmp/drag-perf.json
+          node tests/browser/timeline/mp4_render_probe.mjs > /tmp/render-probe.json
+          PROFILE_LABEL="nightly-${GITHUB_SHA::7}" node tests/browser/canvas/reference_drag_performance.mjs > /tmp/drag-perf.json
           jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
             --argjson render "$(cat /tmp/render-probe.json)" \
             --argjson drag "$(cat /tmp/drag-perf.json)" \

@@ -39,6 +39,7 @@ Labels are short, English and prefixed by dimension, so issues and PRs can be fi
 | `area:performance` | Performance and responsiveness / 性能与响应速度 |
 | `area:docs` | Documentation / 文档 |
 | `area:desktop` | Desktop integration / 桌面集成 |
+| `area:ux` | Usability and interaction design / 用户体验与交互设计 |
 
 ### `modality:` and `provider:` — only when relevant
 
@@ -90,6 +91,7 @@ The privileged workflow only checks out the PR base commit, never the contributo
 5. Credentials, private assets and raw provider responses never enter commits, fixtures, logs or receipts.
 6. Run the checks from [docs/development/validation.md](docs/development/validation.md) locally, or make it explicit which ones you could not run.
 7. Include the evidence required by the [pull request template](.github/pull_request_template.md#evidence-that-it-works). Attach a screenshot for a user-visible bug fix and a playable video for a user-visible feature.
+   Embed each input image and screenshot with descriptive alt text. Upload each recording and video output in the GitHub editor and leave its attachment URL on a line of its own outside tables and code blocks. Pair each preview with its scenario. Reload the published PR and verify that each image loads and each player advances in the description. Use download links only for supplementary originals or receipts.
 
 ## Model-assisted issue labels / Issue 自动领域与优先级
 

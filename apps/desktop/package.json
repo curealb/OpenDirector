@@ -1,6 +1,6 @@
 {
   "name": "@opendirector/desktop",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "type": "module",
   "main": "src/main.mjs",
@@ -16,6 +16,7 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "electron": "45.3.3",
     "electron-builder": "26.18.0"
   },
@@ -43,9 +44,11 @@
       "target": "dir"
     },
     "win": {
+      "electronLanguages": ["en-US", "zh-CN"],
       "target": "dir"
     },
     "nsis": {
+      "differentialPackage": false,
       "artifactName": "OpenDirector-v${version}-win-${arch}-unsigned.${ext}",
       "deleteAppDataOnUninstall": false,
       "oneClick": false,

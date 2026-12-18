@@ -19,8 +19,6 @@ SEED_AUDIO_SUBTITLE_BYTES = 2 * 1024 * 1024
 SEED_AUDIO_SEPARATION_MS = (1000, 360000)
 SEED_AUDIO_SEPARATION_TOTAL_MS = 2160000
 
-# Storage/structure guard. Provider budgets are checked separately.
-MAX_REFERENCES = 64
 TEXT_REFERENCE_BYTES = 64 * 1024
 # Chat and agent image references, and the browser fallback when a payload
 # omits imageBytes. Adapter profiles publish their own imageBytes.
@@ -42,6 +40,8 @@ TIMELINE_FONT_TOTAL_BYTES = 64 * 1024 * 1024
 TIMELINE_DURATION_EPSILON = 0.0005
 FRAME_IMAGE_LIMIT = 2
 PROMPT_MAX_LENGTH = 20000
+VIDEO_PROMPT_MAX_LENGTH = 52000
+REFERENCE_CONTENT_PARTS = 2000
 TEXT_MAX_TOKENS = 32768
 TEXT_DEFAULT_MAX_TOKENS = 8192
 LYRICS_MAX_LENGTH = 5000
@@ -73,12 +73,13 @@ def facts_payload():
         'timelineFontBytes': TIMELINE_FONT_BYTES,
         'timelineFontTotalBytes': TIMELINE_FONT_TOTAL_BYTES,
         'timelineDurationEpsilon': TIMELINE_DURATION_EPSILON,
-        'maxReferences': MAX_REFERENCES,
         'textReferenceBytes': TEXT_REFERENCE_BYTES,
         'agentImageBytes': AGENT_IMAGE_BYTES,
         'defaultVideoBytes': DEFAULT_VIDEO_BYTES,
         'frameImageLimit': FRAME_IMAGE_LIMIT,
         'promptMaxLength': PROMPT_MAX_LENGTH,
+        'videoPromptMaxLength': VIDEO_PROMPT_MAX_LENGTH,
+        'referenceContentParts': REFERENCE_CONTENT_PARTS,
         'textMaxTokens': TEXT_MAX_TOKENS,
         'textDefaultMaxTokens': TEXT_DEFAULT_MAX_TOKENS,
         'lyricsMaxLength': LYRICS_MAX_LENGTH,
@@ -107,7 +108,7 @@ def aspect_ratio_choices(spec):
     if kind == 'image':
         return ['auto', *_unique(ratio for ratio in spec.get('imageOutputRatios') or [] if ratio != 'auto')]
     if kind == 'video' and published is not None:
-        if video_mode == 'control' or video_mode == 'first-last' and spec.get('protocol') != 'higgsfield_open':
+        if video_mode in {'control', 'edit', 'extend'} or (video_mode == 'first-last' and spec.get('modelId') != 'kling-4.5-preview' and spec.get('protocol') not in {'higgsfield_open', 'happywan_video', 'runninghub', 'comfyui'}):
             return ['auto']
         return ['auto', *list(published)]
     framed = spec.get('protocol') == 'volcengine' or bool(spec.get('dimensioned'))
@@ -153,7 +154,7 @@ def effective_video_mode(spec):
     the model allows it. The same function freezes a job and fills the menu.
     """
     mode = spec.get('mode')
-    if mode in {'continuation', 'control'}:
+    if mode in {'continuation', 'control', 'edit', 'extend'}:
         return mode
     if mode in {'first-last', 'first_frame'}:
         return 'first_frame'
@@ -185,8 +186,10 @@ def reference_byte_limit(spec):
 
 
 def prompt_optional_with_media(spec):
-    """MAGI-2 image/reference endpoints allow an omitted prompt."""
-    return spec.get('profile') == 'higgsfield-magi-2' and bool(spec.get('hasMedia'))
+    """These profiles can generate with media alone."""
+    profile = spec.get('profile')
+    return bool(spec.get('hasMedia')) and (profile in {'higgsfield-magi-2', 'higgsfield-kling-4.5-preview', 'runninghub'}
+        or profile == 'happywan' and spec.get('mode') not in {'edit', 'extend'})
 
 
 DERIVATIONS = {
@@ -206,12 +209,19 @@ _CASES = (
     ('magi2-media-prompt-optional', 'promptOptionalWithMedia', {'profile': 'higgsfield-magi-2', 'hasMedia': True}),
     ('magi2-text-prompt-required', 'promptOptionalWithMedia', {'profile': 'higgsfield-magi-2', 'hasMedia': False}),
     ('other-model-prompt-required', 'promptOptionalWithMedia', {'profile': 'minimax-h3-official', 'hasMedia': True}),
+    ('runninghub-frame-prompt-optional', 'promptOptionalWithMedia', {'profile': 'runninghub', 'hasMedia': True}),
+    ('runninghub-text-ratios', 'aspectRatioChoices', {'kind': 'video', 'protocol': 'runninghub', 'videoMode': 'first-last', 'publishedRatios': ['4:3']}),
+    ('happywan-frame-prompt-optional', 'promptOptionalWithMedia', {'profile': 'happywan', 'mode': 'first_frame', 'hasMedia': True}),
+    ('happywan-edit-prompt-required', 'promptOptionalWithMedia', {'profile': 'happywan', 'mode': 'edit', 'hasMedia': True}),
     ('image-ratios-drop-auto-and-duplicates', 'aspectRatioChoices', {
         'kind': 'image', 'videoMode': None, 'publishedRatios': None, 'protocol': None,
         'dimensioned': False, 'imageOutputRatios': ['16:9', 'auto', '16:9', '1:1']}),
     ('video-published-first-last-is-auto-only', 'aspectRatioChoices', {
         'kind': 'video', 'videoMode': 'first-last', 'publishedRatios': ['9:16', '16:9'],
         'protocol': 'minimax_video_v2', 'dimensioned': False, 'imageOutputRatios': []}),
+    ('video-first-last-comfyui-keeps-ratios', 'aspectRatioChoices', {
+        'kind': 'video', 'videoMode': 'first-last', 'publishedRatios': ['16:9', '9:16'],
+        'protocol': 'comfyui', 'dimensioned': True, 'imageOutputRatios': []}),
     ('video-published-ratios-keep-order', 'aspectRatioChoices', {
         'kind': 'video', 'videoMode': 'reference', 'publishedRatios': ['9:16', '9:16'],
         'protocol': None, 'dimensioned': False, 'imageOutputRatios': []}),
@@ -347,6 +357,7 @@ function unique(values: readonly string[]): string[] {
 export function aspectRatioChoices(input: {
   readonly kind: string;
   readonly videoMode?: string | null;
+  readonly modelId?: string;
   readonly publishedRatios: readonly string[] | null;
   readonly protocol?: string | null;
   readonly dimensioned: boolean;
@@ -359,7 +370,7 @@ export function aspectRatioChoices(input: {
     ];
   }
   if (input.kind === "video" && input.publishedRatios != null) {
-    if (input.videoMode === "control" || input.videoMode === "first-last" && input.protocol !== "higgsfield_open") return ["auto"];
+    if (input.videoMode === "control" || input.videoMode === "edit" || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
     return ["auto", ...input.publishedRatios];
   }
   const framed = input.protocol === "volcengine" || input.dimensioned;
@@ -437,8 +448,8 @@ export function effectiveVideoMode(input: {
   readonly allowedModes: readonly string[];
   readonly hasNonTextMedia: boolean;
   readonly configured: boolean;
-}): "continuation" | "control" | "first_frame" | "reference" {
-  if (input.mode === "continuation" || input.mode === "control") return input.mode;
+}): "continuation" | "control" | "first_frame" | "reference" | "edit" | "extend" {
+  if (input.mode === "continuation" || input.mode === "control" || input.mode === "edit" || input.mode === "extend") return input.mode;
   if (input.mode === "first-last" || input.mode === "first_frame") {
     return "first_frame";
   }
@@ -475,9 +486,11 @@ export function referenceByteLimit(input: {
 
 export function promptOptionalWithMedia(input: {
   readonly profile?: string;
+  readonly mode?: string;
   readonly hasMedia: boolean;
 }): boolean {
-  return input.profile === "higgsfield-magi-2" && input.hasMedia;
+  return input.hasMedia && (input.profile === "higgsfield-magi-2" || input.profile === "higgsfield-kling-4.5-preview" || input.profile === "runninghub" ||
+    (input.profile === "happywan" && input.mode !== "edit" && input.mode !== "extend"));
 }
 
 export const RULE_DERIVATION_VECTORS = __VECTORS__ as const;

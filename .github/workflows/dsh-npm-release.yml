@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dsh-npm-dist-tags
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
@@ -16,7 +20,7 @@ env:
 
 jobs:
   package:
-    if: github.repository == 'ThinkFlowLab/OpenDirector' && github.ref_protected && !github.event.deleted
+    if: github.repository == 'ThinkFlowLab/OpenDirector' && github.ref_type == 'tag' && !github.event.deleted
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:
@@ -59,18 +63,7 @@ jobs:
           PLUGIN_VERSION: ${{ steps.release.outputs.version }}
         run: |
           tarball="$RUNNER_TEMP/dsh-npm-release/dsh-opendirector-$PLUGIN_VERSION.tgz"
-          for dsh_version in 0.2.2-rc.1 0.2.2-rc.5; do
-            tooling="$RUNNER_TEMP/dsh-tooling-$dsh_version"
-            npm install --prefix "$tooling" --no-audit --no-fund "@deepseek-ai/dsh@$dsh_version" pnpm@11.13.1
-            (
-              export PATH="$tooling/node_modules/.bin:$PATH"
-              export DSH_HOME="$RUNNER_TEMP/dsh-home-$dsh_version"
-              dsh --version
-              dsh --profile publish-smoke --from-default-profile web --dump-config > /dev/null
-              dsh plugin --profile publish-smoke add "$tarball"
-              dsh --profile publish-smoke --dump-config | grep -F 'name: dsh-opendirector'
-            )
-          done
+          bash scripts/ci/verify_dsh_install.sh "$tarball" "$PLUGIN_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dsh-npm-release
@@ -78,30 +71,32 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  stage:
+  publish:
     needs: package
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 10
-    concurrency:
-      group: dsh-npm-stage-${{ needs.package.outputs.version }}
-      cancel-in-progress: false
+    outputs:
+      verify_next: ${{ steps.release.outputs.verify_next }}
     steps:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: ${{ needs.package.outputs.node-version }}
-          registry-url: https://registry.npmjs.org/
           package-manager-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: dsh-npm-release
           path: ${{ runner.temp }}/dsh-npm-release
-      - name: Submit the verified tarball for npm review
+      - name: Install the npm release CLI
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
+      - name: Publish the verified tarball to next
+        id: release
         working-directory: ${{ runner.temp }}/dsh-npm-release
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ needs.package.outputs.version }}
         run: |
-          : "${NODE_AUTH_TOKEN:?Set the NPM_TOKEN Actions secret for dsh-opendirector}"
           package=dsh-opendirector
           tarball="$package-$VERSION.tgz"
           sha256sum --check "$tarball.sha256"
@@ -112,26 +107,100 @@ jobs:
               echo "::error::$package@$VERSION is already published with different bytes. Bump the plugin version."
               exit 1
             fi
-            echo "$package@$VERSION is already published with matching integrity."
+            tags=$(npm view "$package" dist-tags --json --prefer-online)
+            if [[ "$(jq -r .latest <<< "$tags")" == "$VERSION" ]]; then
+              echo "$package@$VERSION is already latest."
+              exit 0
+            fi
+            if [[ "$(jq -r .next <<< "$tags")" != "$VERSION" ]]; then
+              echo "::error::$package@$VERSION is already published but is no longer npm next."
+              exit 1
+            fi
+            echo "$package@$VERSION is already published to next with matching integrity."
+            echo 'verify_next=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           jq -e '.error.code == "E404"' <<< "$published" > /dev/null
 
-          stages=$(npm stage list "$package" --json)
-          stage=$(jq -r --arg name "$package" --arg version "$VERSION" \
-            '.[] | select(.packageName == $name and .version == $version) | .id' <<< "$stages")
-          if [[ -n "$stage" ]]; then
-            if ! jq -e --arg id "$stage" '.[] | select(.id == $id and .tag == "next")' <<< "$stages" > /dev/null; then
-              echo "::error::$package@$VERSION already has a pending stage with a different tag."
+          tags=$(npm view "$package" dist-tags --json --prefer-online)
+          for tag in next latest; do
+            current=$(jq -r --arg tag "$tag" '.[$tag] // empty' <<< "$tags")
+            if [[ -z "$current" || "$current" == '0.0.0-stage' ]]; then
+              continue
+            fi
+            if [[ ! "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
+                  "$(printf '%s\n' "$current" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]]; then
+              echo "::error::Refusing to publish $VERSION to next while $tag points to $current."
               exit 1
             fi
-            pending=$(mktemp -d)
-            (cd "$pending" && npm stage download "$stage" --json)
-            if ! cmp -s "$tarball" "$pending/$package-$VERSION-$stage.tgz"; then
-              echo "::error::$package@$VERSION is already staged with different bytes. Review the pending stage."
-              exit 1
-            fi
-            echo "$package@$VERSION is already staged for next as $stage."
+          done
+          npm publish "./$tarball" --tag next --ignore-scripts
+          echo 'verify_next=true' >> "$GITHUB_OUTPUT"
+
+  verify-next:
+    if: needs.publish.outputs.verify_next == 'true'
+    needs: [package, publish]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: ${{ needs.package.outputs.node-version }}
+          package-manager-cache: false
+      - name: Install the public npm next package on DSH
+        env:
+          PLUGIN_VERSION: ${{ needs.package.outputs.version }}
+        run: bash scripts/ci/verify_dsh_install.sh dsh-opendirector@next "$PLUGIN_VERSION"
+
+  promote:
+    needs: [package, verify-next]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: ${{ needs.package.outputs.node-version }}
+          package-manager-cache: false
+      - name: Install the npm release CLI
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: dsh-npm-release
+          path: ${{ runner.temp }}/dsh-npm-release
+      - name: Promote the verified npm release to latest
+        working-directory: ${{ runner.temp }}/dsh-npm-release
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          package=dsh-opendirector
+          tarball="$package-$VERSION.tgz"
+          sha256sum --check "$tarball.sha256"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          if [[ "$(npm view "$package@$VERSION" dist.integrity --prefer-online)" != "$integrity" ]]; then
+            echo "::error::$package@$VERSION does not match the release tarball on npm."
+            exit 1
+          fi
+          tags=$(npm view "$package" dist-tags --json --prefer-online)
+          latest=$(jq -r '.latest // empty' <<< "$tags")
+          if [[ "$latest" == "$VERSION" ]]; then
+            echo "$package@$VERSION is already latest."
             exit 0
           fi
-          npm stage publish "./$tarball" --tag next --ignore-scripts --json
+          if [[ "$(jq -r '.next' <<< "$tags")" != "$VERSION" ]]; then
+            echo "::error::$package@$VERSION must be published to next before promotion."
+            exit 1
+          fi
+          if [[ -n "$latest" && "$latest" != '0.0.0-stage' ]]; then
+            if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
+                  "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]]; then
+              echo "::error::Refusing to replace npm latest ($latest) with $VERSION."
+              exit 1
+            fi
+          fi
+          npm dist-tag add "$package@$VERSION" latest

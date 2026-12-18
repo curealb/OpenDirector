@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "opendirector"
-version = "0.1.7"
+version = "0.1.8"
 description = "Local video creation workspace and agent CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,7 +14,8 @@ dependencies = [
   "pydantic>=2.12,<3", "typer>=0.27.3,<0.28", "Pillow>=12,<14", "pillow-heif>=1.8.1,<2",
   "fonttools==4.68.0", "fastapi>=0.115,<1", "opentelemetry-api<1.46", "uvicorn>=0.30,<1", "numpy>=2,<3",
   "starlette>=1.8,<2", "python-multipart>=0.0.33,<1", "yt-dlp>=2026.11.23",
-  "distlib>=0.4,<1; sys_platform == 'win32'",
+  "distlib>=0.4,<1; sys_platform == 'win32'", "uv==0.11.16",
+  "webrtcvad-wheels>=2.0.14.post1,<3",
 ]
 
 [project.optional-dependencies]
@@ -24,6 +25,21 @@ test = ["pytest>=8,<10", "distlib>=0.4,<1", "import-linter>=2.1,<3"]
 opendirector = "opendirector.cli:main"
 
 [tool.pytest.ini_options]
+pythonpath = [
+  "tests/support",
+  "tests/python/agent",
+  "tests/python/assets",
+  "tests/python/canvas",
+  "tests/python/ci",
+  "tests/python/core",
+  "tests/python/creation",
+  "tests/python/desktop",
+  "tests/python/docs",
+  "tests/python/media_tools",
+  "tests/python/motion",
+  "tests/python/providers",
+  "tests/python/timeline",
+]
 markers = [
   "cpu: CPU-only tests; default during hardware migration",
   "gpu: reserved generic GPU platform",

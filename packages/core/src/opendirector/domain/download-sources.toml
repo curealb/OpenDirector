@@ -1,0 +1,49 @@
+version = 1
+
+[policy]
+mode = "auto"
+probe_timeout_ms = 3000
+cooldown_seconds = 600
+
+[sources.pypi]
+official = "https://files.pythonhosted.org/packages/"
+mirrors = [
+    "https://pypi.tuna.tsinghua.edu.cn/packages/",
+    "https://mirrors.ustc.edu.cn/pypi/packages/",
+    "https://mirrors.aliyun.com/pypi/packages/",
+]
+
+[sources.torch-mac]
+official = "https://download-r2.pytorch.org/whl/nightly/cpu/"
+mirrors = ["https://mirrors.aliyun.com/pytorch-wheels/nightly/cpu/"]
+
+[sources.github]
+official = "https://github.com/"
+mirrors = []
+
+[sources.huggingface]
+official = "https://huggingface.co"
+mirrors = []
+
+[sources.modelscope]
+official = "https://modelscope.cn"
+mirrors = []
+
+[sources.comfyui]
+official = "https://github.com/comfyanonymous/ComfyUI.git"
+mirrors = [
+    "https://gitcode.com/gh_mirrors/co/ComfyUI.git",
+    "https://gitee.com/mirrors/ComfyUI.git",
+]
+
+[sources.pip]
+official = "https://pypi.org/simple"
+mirrors = []
+
+[sources.torch-cu130]
+official = "https://download.pytorch.org/whl/cu130"
+mirrors = []
+
+[sources.python]
+official = "https://releases.astral.sh/github/python-build-standalone/releases/download"
+mirrors = []

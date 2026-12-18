@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "runtime": {
+    "id": "omni-metal-035-main-bd7b9d8-uv-3",
+    "python": "3.12",
+    "uvVersion": "0.11.16",
+    "versions": {
+      "httpx": "0.29.0",
+      "vllm": "0.35.0+cpu",
+      "vllm-omni": "0.35.0.dev0+gbd7b9d8.cpu",
+      "vllm-metal": "0.35.0",
+      "torch": "2.16.0.dev20261130",
+      "torchvision": "0.30.0.dev20261130",
+      "torchaudio": "2.11.0.dev20261130",
+      "mlx": "0.32.5",
+      "transformers": "5.22.2",
+      "diffusers": "0.42.1",
+      "huggingface-hub": "2.4.0"
+    },
+    "projectSha256": "7381be3fc6104458348ba9faf6ead13e572bff40b5b6af1bf237aeeeba6d7cc5",
+    "lockSha256": "8b1ed5eec815e4c787c85731f7db76252ae8fd21b425a5952b70449ae1f042bc"
+  },
+  "models": [
+    {
+      "id": "moss-image-sft",
+      "name": "MOSS-Image-SFT",
+      "optionalAdapter": {
+        "id": "lvladikov-4step-r64",
+        "modelId": "lvladikov/MOSS-SFT-Distill-4step-LoRA",
+        "revision": "a4d7d0e0fdb301ff373ef5db0dc3a51294d6a18c",
+        "file": "moss_sft_4step_rank_64_lora.safetensors",
+        "bytes": 594633632,
+        "projectionCount": 252,
+        "sha256": "ee75c67bccdb11343e419b8434e904dbcaec8e7f443b3b722cc4924a69424767",
+        "sampling": {"num_inference_steps": 4, "guidance_scale": 1.0, "flow_shift": 5.0}
+      },
+      "modelId": "OpenMOSS-Team/MOSS-Image-SFT",
+      "kind": "image",
+      "operation": "image",
+      "revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+      "downloadBytes": 27229060886,
+      "experimental": true,
+      "referenceAudio": false,
+      "args": [
+        "--omni",
+        "--dtype",
+        "bfloat16",
+        "--enforce-eager",
+        "--max-num-seqs",
+        "1"
+      ]
+    },
+    {
+      "id": "moss-image-base",
+      "name": "MOSS-Image-Base",
+      "optionalAdapter": {
+        "id": "lvladikov-base-4step-r64",
+        "modelId": "lvladikov/MOSS-Base-Distill-4step-LoRA",
+        "revision": "a46e7c37af41c46a28bb19cc982de7edca2290d8",
+        "file": "moss_base_4step_rank_64_lora.safetensors",
+        "bytes": 594633632,
+        "projectionCount": 252,
+        "sha256": "db014c27ca4fe0d63c7bed56d3dcd69a91bae07d83aeb34f5286483272502fe4",
+        "sampling": {"num_inference_steps": 4, "guidance_scale": 1.0, "flow_shift": 5.0}
+      },
+      "modelId": "OpenMOSS-Team/MOSS-Image-Base",
+      "kind": "image",
+      "operation": "image",
+      "revision": "85975793d8b3d432f1b6e27f352abaa4c2a4c0d3",
+      "downloadBytes": 27229010543,
+      "experimental": true,
+      "referenceAudio": false,
+      "args": [
+        "--omni",
+        "--dtype",
+        "bfloat16",
+        "--enforce-eager",
+        "--max-num-seqs",
+        "1"
+      ]
+    },
+    {
+      "id": "moss-tts-nano",
+      "name": "MOSS-TTS-Nano",
+      "modelId": "OpenMOSS-Team/MOSS-TTS-Nano",
+      "kind": "audio",
+      "operation": "tts",
+      "revision": "06763950eac213fec40672af7aed85b025716a59",
+      "downloadBytes": 325944791,
+      "experimental": true,
+      "referenceAudio": true,
+      "args": [
+        "--omni",
+        "--enforce-eager",
+        "--max-num-seqs",
+        "1",
+        "--trust-remote-code",
+        "--dtype",
+        "bfloat16",
+        "--hf-overrides",
+        "{\"head_dim\":64,\"num_attention_heads\":12,\"num_hidden_layers\":12,\"intermediate_size\":3072}"
+      ],
+      "dependencies": [
+        {
+          "modelId": "OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano",
+          "configKey": "audio_tokenizer_pretrained_name_or_path",
+          "revision": "6aa02b01e445cc585582cf0ba480bc3ea6c8dd68",
+          "downloadBytes": 88136424
+        }
+      ]
+    },
+    {
+      "id": "moss-transcribe-diarize",
+      "name": "MOSS-Transcribe-Diarize",
+      "modelId": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
+      "kind": "audio",
+      "operation": "asr",
+      "revision": "10304d926740cf5a5cee05a268086e3265197910",
+      "downloadBytes": 1833165385,
+      "experimental": true,
+      "referenceAudio": false,
+      "args": [
+        "--enforce-eager",
+        "--max-num-seqs",
+        "1",
+        "--max-model-len",
+        "16384",
+        "--kv-cache-memory-bytes",
+        "2147483648",
+        "--no-async-scheduling",
+        "--no-enable-prefix-caching",
+        "--trust-remote-code"
+      ]
+    },
+    {
+      "id": "breeze-tts-2",
+      "name": "Breeze-TTS-2",
+      "modelId": "BreezeBlue/Breeze-TTS-2",
+      "kind": "audio",
+      "operation": "tts",
+      "revision": "3e28c5151381a722f1d8661b4118c298caa77aa4",
+      "downloadBytes": 7683635994,
+      "experimental": true,
+      "referenceAudio": false,
+      "args": ["--omni"]
+    },
+    {
+      "id": "qwen3-asr-0.6b",
+      "name": "Qwen3-ASR-0.6B",
+      "modelId": "Qwen/Qwen3-ASR-0.6B",
+      "kind": "audio",
+      "operation": "asr",
+      "revision": "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+      "downloadBytes": 1880619678,
+      "experimental": true,
+      "referenceAudio": false,
+      "args": [
+        "--enforce-eager",
+        "--max-num-seqs",
+        "1"
+      ]
+    },
+    {
+      "id": "yue2-3b",
+      "name": "YuE2-3B",
+      "modelId": "m-a-p/YuE2-3B",
+      "kind": "audio",
+      "operation": "music",
+      "metalDeploy": "yue2_mps.yaml",
+      "revision": "8f24312f187763b9854adeec87e437e2b03bbff1",
+      "requiredFiles": ["config.json", "model.safetensors", "qwen.tiktoken"],
+      "downloadBytes": 7791954360,
+      "experimental": true,
+      "referenceAudio": false,
+      "dependencies": [
+        {
+          "modelId": "m-a-p/YuE2-Vae",
+          "revision": "152733a19ad43aa67e367f9b5503ef8075bb5126",
+          "configKey": "yue2_vae_path",
+          "requiredFiles": ["config.json", "model.safetensors"]
+        }
+      ],
+      "args": ["--omni"]
+    }
+  ]
+}

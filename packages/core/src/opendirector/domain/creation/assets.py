@@ -4,7 +4,8 @@ from uuid import UUID
 
 from pydantic import Field, model_serializer, model_validator
 
-from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
+from opendirector.domain.projects import ProjectError
+from opendirector.domain.rule_facts import VIDEO_PROMPT_MAX_LENGTH
 from .base import Contract, Fingerprint, MediaKind, NonNegative, Positive, PositiveInt, ProjectEntity, Revision
 from .models import ModelSnapshot
 
@@ -17,6 +18,10 @@ ASSET_DOWNLOAD_ENGLISH = {
     'asset_download_version_unconfirmed': 'The server did not confirm the requested asset revision. Update the OpenDirector server and try again.',
     'asset_download_workdir_required': 'Asset download requires the current turn’s execution directory.',
 }
+
+
+class AssetInputError(ProjectError):
+    pass
 
 
 class AssetRef(Contract):
@@ -105,9 +110,9 @@ class AssetProvenance(Contract):
     sources: tuple[AssetRef, ...] = Field(default=(), description='Ordered source asset versions.')
     inputFingerprint: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$', description='Fingerprint of the fixed execution input.')
     agentRunId: UUID | None = Field(default=None, description='Agent turn ID.')
-    agentRuntime: Literal['opencode', 'codex', 'claude', 'jiuwenswarm', 'deepseek', 'pi', 'antigravity'] | None = Field(default=None, description='Native Agent runtime that produced this asset.')
+    agentRuntime: Literal['opencode', 'codex', 'claude', 'jiuwenswarm', 'deepseek', 'pi', 'antigravity', 'workbuddy'] | None = Field(default=None, description='Native Agent runtime that produced this asset.')
     modelSnapshot: ModelSnapshot | None = Field(default=None, description='Fixed model connection recorded for provenance.')
-    prompt: str | None = Field(default=None, max_length=PROMPT_MAX_LENGTH, description='Generation prompt text.')
+    prompt: str | None = Field(default=None, max_length=VIDEO_PROMPT_MAX_LENGTH, description='Generation prompt text.')
     importedFrom: Literal['generated', 'edited'] | None = Field(default=None, description='Original source recorded by a canvas archive this asset was imported from.')
 
     @model_validator(mode='after')

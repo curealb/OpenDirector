@@ -84,7 +84,10 @@ def fetch(request, yt_dlp):
     sizes = {}
 
     def watch(state):
-        sizes[state.get('tmpfilename') or state.get('filename')] = state.get('downloaded_bytes') or 0
+        name = state.get('filename') or state.get('tmpfilename')
+        if not name:
+            return
+        sizes[name] = state.get('downloaded_bytes') or 0
         if sum(sizes.values()) > max_bytes:
             raise yt_dlp.utils.DownloadCancelled(TOO_LARGE)
 

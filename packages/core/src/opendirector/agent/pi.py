@@ -1,6 +1,10 @@
 """pi coding agent: one `pi --mode json` process per turn over its JSONL event stream."""
 import asyncio
+import json
 import logging
+import os
+from pathlib import Path
+from uuid import UUID
 
 from opendirector.agent.process import terminate
 from opendirector.domain.projects import ProjectError
@@ -21,13 +25,37 @@ APPENDIX = (
 )
 
 
-def command(binary: str, *, session_dir, system: str, model: str | None = None) -> list[str]:
+def has_session(work: Path, session_id: str) -> bool:
+    try:
+        identifier = UUID(session_id)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    directory = work.parent / 'pi-sessions'
+    if directory.resolve() != directory:
+        return False
+    for file in directory.glob(f'*_{identifier}.jsonl'):
+        if file.is_file() and not file.is_symlink():
+            with file.open('rb') as stream:
+                try:
+                    header = json.loads(stream.readline(16384))
+                except ValueError:
+                    continue
+            if (isinstance(header, dict) and header.get('type') == 'session'
+                    and header.get('id') == session_id and header.get('cwd') == str(work)):
+                return True
+    return False
+
+
+def command(binary: str, *, session_dir, system: str, model: str | None = None, bundled: bool = False) -> list[str]:
     session_dir.mkdir(parents=True, exist_ok=True)
-    # print/json/rpc modes never ask for trust, so without --approve the project
-    # skills and .pi settings are silently skipped.
-    args = [binary, '--mode', 'json', '--print', '--approve', '--tools', TOOLS,
-            '--session-dir', str(session_dir),
-            '--append-system-prompt', system + '\n\n' + APPENDIX]
+    args = [binary, '--mode', 'json', '--print']
+    if bundled:
+        args += ['--no-approve', '--no-extensions', '--no-mcp', '--no-skills',
+                 '--no-context-files', '--no-prompt-templates', '--no-themes',
+                 '--tools', 'read,powershell' if os.name == 'nt' else 'read,bash']
+    else:
+        args += ['--approve', '--tools', TOOLS]
+    args += ['--session-dir', str(session_dir), '--append-system-prompt', system + '\n\n' + APPENDIX]
     if model:
         args += ['--model', model]
     return args

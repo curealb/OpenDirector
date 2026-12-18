@@ -1,14 +1,24 @@
 """Volcengine Ark Seed Audio 1.5 content generation."""
 
+import re
 from urllib.parse import urlsplit
 
 from opendirector.domain.rule_facts import SEED_AUDIO_MODEL_PREFIX as MODEL_PREFIX
 
 AUDIO_SUFFIXES = frozenset({'mp3', 'wav', 'm4a', 'ogg', 'flac'})
 TEXT_SUFFIXES = frozenset({'srt', 'jsonl'})
+SPEECH_QUOTES = re.compile(r'[“"]([^“”"\n]+)[”"]')
 
 def is_seed_audio(model_id):
     return isinstance(model_id, str) and model_id.startswith(MODEL_PREFIX)
+
+
+def quoted_speech(prompt):
+    if not isinstance(prompt, str):
+        return None
+    lines = [match.group(1).strip() for match in SPEECH_QUOTES.finditer(prompt)]
+    lines = [line for line in lines if line]
+    return '\n'.join(lines) if lines else None
 
 
 def voice_uri(voice):
@@ -41,12 +51,14 @@ def dubbing_body(config, video_url, parameters, subtitle_url=None):
         config_body['source_language'] = parameters['source_language']
     if subtitle_url:
         config_body['custom_subtitle'] = {'url': subtitle_url, 'format': 'srt'}
+    include = ['video_url']
+    if parameters.get('generate_subtitles', True):
+        include += ['subtitles.srt', 'subtitles.jsonl']
     body = {'model': config['modelId'],
             'content': [{'type': 'video_url', 'role': 'dubbing_video',
                          'video_url': {'url': video_url}}],
             'dubbing_config': config_body,
-            'include': ['video_url', 'subtitles.srt', 'subtitles.jsonl',
-                        'subtitles_source.srt', 'subtitles_source.jsonl']}
+            'include': include}
     return body
 
 

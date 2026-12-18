@@ -14,19 +14,19 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from opendirector.application.creation_assets import CreationAssets
-from opendirector.application.creation_media_publication import (
+from opendirector.application.library.creation_assets import CreationAssets
+from opendirector.application.creation.creation_media_publication import (
     prepare_motion_publication,
     publish_rendered_motion_mp4,
 )
-from opendirector.application.motion_director_agent import stream_motion_director_chat
-from opendirector.application.motion_composition import MotionEditInput, edit_motion_document
-from opendirector.application.motion_generation import MotionGeneration
-from opendirector.application.motion_skills import (
+from opendirector.application.motion.motion_director_agent import stream_motion_director_chat
+from opendirector.application.motion.motion_composition import MotionEditInput, edit_motion_document
+from opendirector.application.motion.motion_generation import MotionGeneration
+from opendirector.application.motion.motion_skills import (
     get_motion_skill_or_raise,
     motion_skills_catalog,
 )
-from opendirector.application.motion_web_render import (
+from opendirector.application.motion.motion_web_render import (
     inspect_web_motion_frames,
     motion_web_render_manager,
     resolve_bundled_static_file,

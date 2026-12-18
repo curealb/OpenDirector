@@ -1,0 +1,74 @@
+[
+  {
+    "org": "vllm-project",
+    "file": "vllm-color.svg",
+    "sha256": "a0eb0666703cb646ce3b5df0fe8c9afa312e724ed5bba5843ab5fa5595beced6",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/vllm-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify vLLM local runtimes alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "MiniMaxAI",
+    "file": "minimax-color.svg",
+    "sha256": "d066ca12e8cfb12c0027be49ea22e06bb62d382f5b3836ff01b9f18af01154ba",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/minimax-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify MiniMax services alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "deepseek-ai",
+    "file": "deepseek-color.svg",
+    "sha256": "0a47d55e6449ef97fb2185020f8118d75ad1ffe5cd711bef6862699f50d5217b",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/deepseek-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify DeepSeek models and agent alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "Qwen",
+    "file": "qwen-color.svg",
+    "sha256": "4f42f475db371eb2b641f9535dfbe9d1378da127dfe1be52f1b3cc3f47265e04",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/qwen-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify Qwen models on Bailian alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "moonshotai",
+    "file": "kimi-color.svg",
+    "sha256": "abfdabd5e15924ec40d919005b1bc4b0099a9bfa71eb721672966c0b082690dc",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/kimi-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify Kimi services alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "ByteDance-Seed",
+    "file": "bytedance-color.svg",
+    "sha256": "5b0a7a020754be307160c35a6f91c8a077275a3aefd85680ce45bf1a658479d0",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/bytedance-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify ByteDance Seed models on Ark alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "zai-org",
+    "file": "zhipu-color.svg",
+    "sha256": "3a0e993946e43e227f10414df38c29b9eae247218dd750815595583485d1beb1",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/zhipu-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify Zhipu GLM services alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "KlingAI",
+    "file": "kling-color.svg",
+    "sha256": "5806ea011f722d2195c58cbc4e78cf4c7fd86067af53608e0734721838fd49ba",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/kling-color.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify Kling video models alongside the name in the integration UI only. No endorsement."
+  }
+]

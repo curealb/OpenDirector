@@ -6,7 +6,7 @@ storage-backed services.
 """
 from pathlib import Path
 
-from opendirector.application.creation_commands import register_creation_commands
+from opendirector.application.creation.creation_commands import register_creation_commands
 from opendirector.infrastructure.app_settings import AppSettings
 from opendirector.infrastructure.creation_files import file_identity as read_file_identity
 from opendirector.infrastructure.directories import directory as ensure_directory, sync_directory
@@ -72,8 +72,10 @@ class InfrastructureGateway:
     def settings(self, repository: Path):
         return AppSettings(repository)
 
-    def results(self, directory, task_id):
-        return GenerationResults(directory, task_id)
+    def results(self, directory, task_id, *, video_limit_mib=None):
+        if video_limit_mib is None:
+            return GenerationResults(directory, task_id)
+        return GenerationResults(directory, task_id, video_limit_mib=video_limit_mib)
 
     def library(self, state_dir: Path):
         return LibraryStore(state_dir)

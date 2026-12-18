@@ -10,13 +10,13 @@ import subprocess
 ROOT_DOCUMENTS = {'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md', 'CHANGELOG.md'}
 DOCUMENT_SUFFIXES = {'.md', '.png', '.jpg', '.jpeg', '.gif', '.webp'}
 DESKTOP_INPUT_DIRS = (
-    'apps/', 'packages/', 'src/', 'public/', 'scripts/', '.github/actions/',
+    'apps/', 'packages/', 'scripts/', '.github/actions/',
     'tests/fixtures/timeline-text/',
 )
 DESKTOP_INPUT_FILES = {
     '.github/workflows/ci.yml', '.github/workflows/release-checks.yml',
     '.github/workflows/desktop-release.yml', '.github/workflows/desktop-installers.yml',
-    '.nvmrc', '.npmrc', 'MANIFEST.in', 'build_backend.py', 'index.html',
+    '.nvmrc', '.npmrc', 'MANIFEST.in', 'build_backend.py',
     'package.json', 'package-lock.json', 'pyproject.toml', 'requirements.txt',
     'setup.py', 'vite.config.ts', 'tsconfig.json',
 }

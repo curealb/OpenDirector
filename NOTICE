@@ -10,12 +10,36 @@ Third-party components distributed with this application:
   @xyflow/react             MIT
   react, react-dom          MIT
   three                     MIT
+  Lobe Icons 1.102.0        MIT       https://github.com/lobehub/lobe-icons
 
 The MPL-2.0 components are consumed unmodified from npm; this repository does
 not vendor or patch them. Their corresponding source is available from the
 upstream projects above and from the exact versions pinned in package-lock.json.
 A copy of the MPL-2.0 text is available at https://mozilla.org/MPL/2.0/.
 
-Artwork under src/assets (the OpenDirector logo and README artwork) was
-contributed to this repository by its contributors and is distributed under the
-same license as the rest of this repository.
+Web distributions include THIRD_PARTY_LICENSES.txt with the license texts
+and attribution notices for bundled JavaScript dependencies and icons. Font licenses
+are shipped under fonts/. The standalone Three.js bundle also includes its
+license in assets/motion-templates/.
+
+The OpenDirector logo, header artwork and text badge implementation are
+contributed under Apache-2.0. The badges use plain letters to distinguish
+integrations when an image is unavailable.
+
+Selected SVGs with a final newline added from @lobehub/icons-static-svg 1.102.0 identify
+vLLM, MiniMax, DeepSeek, Qwen, Kimi, ByteDance, Zhipu and Kling.
+The agent runtime menu uses the pinned Lobe Icons package and the local
+JiuwenSwarm and Pi glyphs documented in apps/web/src/assets/harness-logos/.
+Copyright (c) 2023 LobeHub. See apps/web/src/assets/provider-logos/
+for the MIT license and source URLs, or THIRD_PARTY_LICENSES.txt in builds.
+Third-party names and marks belong to their respective owners. References
+identify compatible services and do not imply affiliation or endorsement.
+No third-party trademarks are licensed under this project's Apache license.
+
+The local model library includes Hugging Face publisher avatars from
+OpenMOSS-Team, BreezeBlue, Qwen, MiniMaxAI and m-a-p for identification.
+See apps/web/src/assets/huggingface/avatars.json for sources and digests.
+The MOSS integration shares the OpenMOSS-Team avatar. MiniMax H3 Lite
+uses the MiniMaxAI publisher avatar from Hugging Face.
+The HappyWan integration uses the Wan-AI publisher avatar from Hugging Face
+for identification.

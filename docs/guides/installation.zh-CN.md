@@ -18,6 +18,57 @@
 
 如果 macOS 提示 **App** 已损坏、识别到恶意软件，或提示 App 会损坏电脑，请停止并反馈原始提示。
 
+## 安装桌面端终端命令
+
+在 macOS 或 Linux 的 OpenDirector 应用菜单中选择「管理终端命令」，也可在 macOS 或 Windows 的工作台「更多」菜单中打开。点击「安装」，打开新终端，运行 `opendirector --help`。
+
+引导会显示桌面端命令的位置、PATH 中找到的命令以及启动器目标。如果 PATH 缺少命令目录，或另一套安装优先，请按引导中的提示操作。确认启动器目标后，选择「修复」更新入口，或选择「移除」删除入口。应用仅支持识别 macOS 和 Windows 的旧安装路径。如果无法识别入口，引导只提供「关闭」。
+
+## 从旧版桌面应用升级
+
+桌面版、从桌面版安装的终端命令和 pip 安装版默认共用 `~/.opendirector/`。工程保存在 `~/.opendirector/projects/`。
+
+桌面版发现旧工程后，选择「立即迁移」即可复制和校验。选择「稍后再说」会把工程留在旧目录。macOS 和 Linux 可从应用菜单选择「迁移旧版工程」，macOS 和 Windows 也可从工作台的「更多」菜单打开。暂停或意外退出后可从剩余工程继续。如果只剩旧版设置，重新打开向导后选择「迁移设置」。已迁移工程及其后续编辑会保留。同一工程 ID 存在不同版本时，目标版本仍可使用，原始工程留在旧目录。
+
+向导会显示源路径、目标路径、文件总大小和可用空间。迁移会保留原始目录。两处均有同一项模型配置或偏好时，以统一目录中的值为准。首次确认迁移时会补齐缺少的模型配置和凭据。桌面日志与语言偏好继续保存在 Electron 用户数据目录。
+
+也可以在用户终端运行 `opendirector migration detect` 查看盘点结果，再执行 `opendirector migration run --yes` 确认复制。复制前请先退出旧版。需要访问旧工作区时，可以重新打开旧版应用，或使用 `OPENDIRECTOR_ROOT` 显式选择旧目录。
+
+## 检查桌面版更新
+
+在「设置 → 关于」中点击「检查更新」。也可以从 macOS 的 OpenDirector 菜单或 Windows 的「更多」菜单检查。关于页显示当前版本、平台和上次检查成功时间。
+
+打包版默认每天检查 GitHub 公开发布的正式版。启动一分钟后首次判断，此后每小时判断一次，距上次成功检查满 24 小时才再次自动请求。在关于页关闭「自动检查更新」后，仍可手动检查。开发模式只支持手动检查。偏好和发布缓存保存在工程之外。检查请求不携带工程数据或账号凭据。
+
+当 macOS arm64 或 Windows x64 有适用的新版安装包时，点击提醒标记即可查看按 Markdown 排版的更新说明。应用隐藏远程图片，正文链接只显示文字。要访问链接，请打开官方发布页。若最新正式版缺少当前平台的安装包，应用会提供仍比当前版本新的可用安装包。没有适用升级时，关于页提供发布页链接，隐藏下载按钮。
+
+- 「下载新版」用系统浏览器打开官方安装包链接。由你决定何时安装和重启。Mac 应用使用临时签名，Windows 安装包未签名。
+- 「稍后提醒」关闭详情并保留标记。
+- 「跳过此版本」在重启后仍有效。手动检查时仍能查看该版本。更高版本的适用安装包发布后会再次提醒。
+
+检查失败时，请检查网络后重试。若 GitHub 限流，请等到界面提示的时间再试，或访问[官方发布页](https://github.com/ThinkFlowLab/OpenDirector/releases)。
+
+## 在浏览器和终端检查更新
+
+在浏览器中打开「设置 → 关于」。页面显示所连接服务的版本、平台和安装方式。连接桌面应用时，浏览器共用该应用的检查结果、自动检查设置和跳过记录。通过 `opendirector serve` 独立启动时，服务默认按上面的周期检查，所有标签页共用结果。使用 `opendirector dev` 时请手动检查。
+
+若服务通过源码、pip 或 uv 安装，提醒表示官方发布了新版本。请让服务维护者按照「如何升级服务器」中的指引操作。新版 wheel 是否可用需在原安装来源确认。源码安装请先保存本地修改，再更新源码并重新构建。
+
+在终端运行以下命令。默认检查当前命令所属的安装，无需启动服务或打开工程。
+
+```sh
+opendirector version
+opendirector update
+opendirector update --check
+opendirector update --dry-run
+opendirector update --check --json
+opendirector --url http://127.0.0.1:18005 update
+```
+
+`version` 查看当前版本。`update` 检查更新并显示可用新版的说明和升级指引。`--check` 只显示摘要，`--dry-run` 预览升级步骤。加上 `--json` 可读取结构化结果。检查失败时退出码为 1。要查询指定服务，请将 `--url` 放在子命令前，并替换示例地址。
+
+这些命令不会安装软件、修改源码或重启服务。桌面应用附带的命令会引导你更新所属应用。不要使用 pip 修改内置运行时。
+
 <a name="source-installation"></a>
 
 ## 通过源码或 wheel 安装
@@ -114,6 +165,12 @@ Windows 示例使用 Python 3.12；如果安装了其他受支持版本，请将
 
 新开终端后，先进入仓库目录并重新激活虚拟环境：macOS/Linux 执行 `source .venv/bin/activate`，Windows PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，然后运行 `opendirector serve`。已有虚拟环境无需每次重新创建。
 
-源码安装默认将 `projects/` 和 `.opendirector/` 保存在源码目录；wheel 安装默认使用用户主目录下的 `.opendirector/`。可通过 `OPENDIRECTOR_ROOT` 指定数据目录；安装目录只用于读取应用资源。
+源码安装和 wheel 安装默认使用 `~/.opendirector/`。可通过 `OPENDIRECTOR_ROOT` 指定其他数据目录，例如已保存源码版工程的检出目录。应用资源仍从安装位置读取。
+
+抽帧默认使用软件解码。通过源码或 wheel 安装时，在 Apple Silicon Mac 上可以用 `OPENDIRECTOR_HWACCEL=auto` 启动 `opendirector serve` 来试用硬件解码；不设置或设为 `off` 即恢复软件解码。目前仅适用于只含一条视频流、格式为有限范围 8-bit 4:2:0（`yuv420p`）H.264、且不带旋转等流附加数据的素材，且要求 `PATH` 中的 FFmpeg 在 `ffmpeg -hwaccels` 里列出 `videotoolbox`；其他平台、格式和构建仍走软件解码。在已验证的样片（B 帧、变帧率）中，FFmpeg 6.1 和 9.1 抽出的帧都与软件结果逐像素一致；带旋转的素材仍走软件解码。VideoToolbox 不可用时，由 FFmpeg 自身回退，操作照常完成；硬解报错或解码格式在中途变化时，在原时限内用软件重试一次并替换其结果。服务日志会记录 FFmpeg 路径和版本、请求的解码器、实际确认的后端（`videotoolbox`、`software` 或 `unknown`）以及回退原因。
 
 更新源码后重新运行 `python -m pip install -e .`，再启动服务。修改 Python 源码即时生效；修改前端时使用 `opendirector dev`，或重新安装以构建供 `serve` 使用的产物。开发检查见[验证指南](../development/validation.md)。
+
+### 保存大尺寸生成视频
+
+在 **设置 → 通用 → 生成视频保存上限** 调整 vLLM-Omni 和 FastH3-Omni 的 MP4 成片上限。默认 256 MiB，最高 1 GiB。超限后可从生成历史打开限额设置，修改后恢复原任务，不必重新生成。其他供应商和媒体的限制不变。下载缓存、入库暂存和最终文件可能短暂并存，建议预留约三倍文件大小。自托管管理员可在 Host 上设置 `OPENDIRECTOR_GENERATED_VIDEO_MAX_MIB`（1–1024 的整数），作为未保存用户偏好时的默认值。

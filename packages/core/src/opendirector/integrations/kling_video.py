@@ -1,4 +1,4 @@
-"""Kling 4.0 submission routes sharing durable project jobs and result recovery."""
+"""Kling submission routes sharing durable project jobs and result recovery."""
 import asyncio
 import base64
 from io import BytesIO
@@ -9,9 +9,11 @@ from urllib.parse import urlsplit
 import httpx
 from PIL import Image, UnidentifiedImageError
 
+from opendirector.integrations.downloads import PendingDownload, download_client
+from opendirector.domain.creation.generation import KlingDraftOutput
 from opendirector.domain.generation import GenerationError
 from opendirector.domain.input_rules import input_rules
-from opendirector.domain.kling_models import kling_capabilities, kling_operation, kling_parameters, validate_kling_prompt
+from opendirector.domain.providers.kling_models import DRAFT_ROUTE, PREVIEW, kling_capabilities, kling_operation, kling_parameters, validate_kling_prompt
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.generation_errors import protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
@@ -96,7 +98,7 @@ class KlingVideoGeneration:
         # A blank prompt is implicitly the connected text reference itself.
         prompt = (prompt + ''.join('\n' + text for text in text_context)) if prompt.strip() else '\n'.join(text_context)
         if complete:
-            validate_kling_prompt(prompt)
+            validate_kling_prompt(prompt, config['modelId'] == PREVIEW)
         if operation == 'frames':
             images.sort(key=lambda item: item['type'] == 'last_frame')
         prepared = dict(operation=operation, prompt=prompt, contents=[dict(type='prompt', text=prompt), *images], references=manifest)
@@ -164,8 +166,16 @@ class KlingVideoGeneration:
                     trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
                 external_id = task.get('externalTaskId')
                 if not external_id:
-                    prepared = await asyncio.to_thread(self.prepare_inputs, task['projectId'], task, config)
-                    route, payload = self.payload(config, task, prepared)
+                    parameters = task['parameters']
+                    if parameters.get('operation') == 'draft-to-video':
+                        if (config['modelId'] != PREVIEW or parameters.get('route') != DRAFT_ROUTE
+                                or not parameters.get('draftId') or parameters.get('resolution') != '1080P'):
+                            raise protocol_failure('prepare')
+                        route = DRAFT_ROUTE
+                        payload = {'draft_id': parameters['draftId'], 'options': {'external_task_id': task['id']}}
+                    else:
+                        prepared = await asyncio.to_thread(self.prepare_inputs, task['projectId'], task, config)
+                        route, payload = self.payload(config, task, prepared)
                     value, _ = await self._json(client, config, 'POST', route, stage, json=payload)
                     remote = value['data']
                     external_id = remote['id']
@@ -191,8 +201,15 @@ class KlingVideoGeneration:
                             raise protocol_failure(stage)
                         url = outputs[0]['url']
                         self._result_url(url)
+                        if config['modelId'] == PREVIEW and task['parameters'].get('resolution') == '480P':
+                            draft = KlingDraftOutput(id=outputs[0]['id'], expiresAt=outputs[0]['expires_at'])
+                            if config.get('apiKey') and config['apiKey'] in draft.id:
+                                raise protocol_failure(stage)
+                            task['klingDraftOutput'] = draft.model_dump()
                         if result_ready:
-                            await result_ready('mp4', url)
+                            pending = await result_ready('mp4', url)
+                            if isinstance(pending, PendingDownload):
+                                return 'mp4', pending
                         stage = 'download'
                         return await self.resume_result(config, 'mp4', url)
                     if remote['status'] not in {'submitted', 'processing'}:
@@ -215,7 +232,7 @@ class KlingVideoGeneration:
             self._result_url(url)
             pinned, headers, extensions = await _public_result_url(url)
             extensions['model_secrets'] = (config.get('apiKey', ''),)
-            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+            async with download_client(pinned=True, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
                     trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
                 async with client.stream('GET', pinned, headers=headers, extensions=extensions) as response:
                     return suffix, await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))

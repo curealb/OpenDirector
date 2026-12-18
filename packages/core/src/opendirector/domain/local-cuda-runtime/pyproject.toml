@@ -1,0 +1,19 @@
+[project]
+name = "opendirector-local-cuda-runtime"
+version = "1.0.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "httpx==0.29.0",
+    "vllm==0.35.0",
+    "vllm-omni==0.35.0rc1",
+    "torch==2.14.0",
+    "torchvision==0.29.2",
+    "torchaudio==2.11.1",
+    "transformers==5.22.2",
+    "diffusers==0.42.1",
+    "huggingface-hub==2.4.0",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

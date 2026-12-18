@@ -1,0 +1,114 @@
+{
+  "baseSha": "bf9eedf60789bde54ed701dfde267c328943370b",
+  "codeBlobs": {
+    "packages/core/src/opendirector/integrations/volcengine.py": "7e6c95a5009935189ad94168214e8e4e970bfb8d",
+    "packages/core/src/opendirector/application/model_availability.py": "3c2e80f35bb623bbc24b2133232cba26388b9512",
+    "src/canvas/providerPresets.ts": "c77601f30bca0a17146b794be02a48509e86ce1f",
+    "src/canvas/ModelServiceForm.tsx": "3192e67546930c8992d20ef9f8876ba9de1fcfba",
+    "src/i18n/messages/en-US/models.ts": "07134d63ccaed67cc2dff7e73dd25b588ce5cf18",
+    "src/i18n/messages/zh-CN/models.ts": "cc9eaecc5ca9806df5b719cc4a5bd0243c5b7b5c"
+  },
+  "fixture": true,
+  "realProviderCalls": false,
+  "realObjectStorageCalls": false,
+  "job": {
+    "status": "succeeded",
+    "inputReferences": [
+      {
+        "kind": "video",
+        "transmission": "content",
+        "fingerprint": "sha256:46343ef7499f669379bb1e13dbf4a2762ed79e8befee16b82bceb374e7283032"
+      }
+    ],
+    "adopted": true
+  },
+  "events": [
+    {
+      "type": "storage-upload",
+      "sha256": "46343ef7499f669379bb1e13dbf4a2762ed79e8befee16b82bceb374e7283032",
+      "mime": "video/mp4"
+    },
+    {
+      "type": "model-post",
+      "payload": {
+        "model": "doubao-seedance-2.5",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow the movement in the reference video.\n参考1：reference.mp4，对应 <Video 1>。"
+          },
+          {
+            "type": "video_url",
+            "video_url": {
+              "url": "https://fixture-bucket.tos-cn-beijing.volces.com/od/9ce38059-d79c-5cc6-a8f8-8244ff9e4d06/0ab6ed35-f628-48a4-8279-670b4decd7ce.mp4"
+            },
+            "role": "reference_video"
+          }
+        ],
+        "duration": 5,
+        "ratio": "16:9",
+        "generate_audio": true,
+        "resolution": "720p",
+        "watermark": false
+      }
+    }
+  ],
+  "output": {
+    "sha256": "46343ef7499f669379bb1e13dbf4a2762ed79e8befee16b82bceb374e7283032",
+    "metadata": {
+      "mimeType": "video/mp4",
+      "size": 4001,
+      "width": 640,
+      "height": 360,
+      "durationSeconds": 3.0,
+      "frameRate": 24.0,
+      "hasAudio": false,
+      "sampleRate": null,
+      "channels": null,
+      "videoCodec": "h264",
+      "audioCodecs": []
+    }
+  },
+  "browserChecks": [
+    "missing storage rejected before accepted job",
+    "saved connection storage through zh-CN UI",
+    "en-US storage setup note",
+    "completed fixture and reference after reload"
+  ],
+  "workflowFollowup": {
+    "jobCount": 5,
+    "allSucceeded": true,
+    "events": [
+      {
+        "type": "storage-upload",
+        "sha256": "46343ef7499f669379bb1e13dbf4a2762ed79e8befee16b82bceb374e7283032",
+        "mime": "video/mp4"
+      },
+      {
+        "type": "model-post",
+        "payload": {
+          "model": "doubao-seedance-2.5",
+          "content": [
+            {
+              "type": "text",
+              "text": "Follow the movement in the reference video.\n参考1：reference.mp4，对应 <Video 1>。"
+            },
+            {
+              "type": "video_url",
+              "video_url": {
+                "url": "https://fixture-bucket.tos-cn-beijing.volces.com/od/d6c94c45-1ee1-5475-8d50-0c21c69ce016/20b69203-eb83-484b-ad18-6df222184989.mp4"
+              },
+              "role": "reference_video"
+            }
+          ],
+          "duration": 5,
+          "ratio": "16:9",
+          "generate_audio": true,
+          "resolution": "720p",
+          "watermark": false
+        }
+      }
+    ],
+    "recording": "storage-and-video-reference-workflow.mp4"
+  }
+}

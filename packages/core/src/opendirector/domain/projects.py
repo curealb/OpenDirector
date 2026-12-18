@@ -3,9 +3,10 @@ from uuid import UUID
 
 
 class ProjectError(Exception):
-    def __init__(self, message: str, status: int = 400, *, code: str | None = None):
+    def __init__(self, message: str, status: int = 400, *, code: str | None = None, details: dict | None = None):
         super().__init__(message)
         self.status = status
+        self.details = details
         self.code = code or {400: 'invalid_input', 404: 'not_found', 413: 'invalid_input', 422: 'invalid_input'}.get(status, 'operation_rejected')
 
 

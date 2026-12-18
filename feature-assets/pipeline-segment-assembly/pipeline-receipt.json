@@ -1,0 +1,154 @@
+{
+  "first": {
+    "executionId": "3712a018-c9a7-4bd6-8753-6c938c52021b",
+    "projectId": "8f4b32ec-ead1-403a-b23d-6fe188b5cc2d",
+    "scope": {
+      "kind": "group",
+      "groupId": "8afc9f40-fea3-403b-8653-0d19d768f129"
+    },
+    "cachePolicy": "reuse",
+    "status": "succeeded",
+    "steps": [
+      {
+        "itemId": "37b6021d-64a4-43be-9b70-2974275b0ca6",
+        "kind": "generation",
+        "upstreamItemIds": [],
+        "inputFingerprint": "f000479c3aad1b78d23841a08f861b2e3b682b7e2f7869b30020a92be1525798",
+        "status": "succeeded",
+        "jobId": "db2715bb-8d23-5005-bd62-0bbf4f138cc7",
+        "assetId": "fea96f50-1755-55e1-8ec6-eedd40c74ba7",
+        "issue": null
+      },
+      {
+        "itemId": "1ca3666b-4b06-453f-beeb-de50dbbfa349",
+        "kind": "generation",
+        "upstreamItemIds": [],
+        "inputFingerprint": "eb2c7bfb1c22b3e32ac9dc499bbe2c3429dcde5c4649cd3556632596f8a701a2",
+        "status": "succeeded",
+        "jobId": "90d987b9-587e-56f9-b8a9-f1074d7c12a0",
+        "assetId": "063c6745-05df-5280-90e8-2ffbf1608ee0",
+        "issue": null
+      },
+      {
+        "itemId": "a3eb950e-b410-43e3-ad30-235363b8d9ac",
+        "kind": "assembly",
+        "upstreamItemIds": [
+          "37b6021d-64a4-43be-9b70-2974275b0ca6",
+          "1ca3666b-4b06-453f-beeb-de50dbbfa349"
+        ],
+        "inputFingerprint": "0362b10870627ff870e04fe12f2282630a4b4dbd6d2cc72924309352216d8e9c",
+        "status": "succeeded",
+        "jobId": null,
+        "assetId": null,
+        "issue": null
+      }
+    ],
+    "issue": null,
+    "createdAt": 1796839078673802000,
+    "updatedAt": 1796839081694282000
+  },
+  "second": {
+    "executionId": "dd4c7dca-7de0-4183-946e-ca4452c2446c",
+    "projectId": "8f4b32ec-ead1-403a-b23d-6fe188b5cc2d",
+    "scope": {
+      "kind": "group",
+      "groupId": "8afc9f40-fea3-403b-8653-0d19d768f129"
+    },
+    "cachePolicy": "reuse",
+    "status": "succeeded",
+    "steps": [
+      {
+        "itemId": "37b6021d-64a4-43be-9b70-2974275b0ca6",
+        "kind": "generation",
+        "upstreamItemIds": [],
+        "inputFingerprint": "faec34f2e633b35318f10c1546a40a0e06a703d624cd3a7ab7c1bb965bf51d91",
+        "status": "succeeded",
+        "jobId": "ddbec9bc-6c72-5d1c-b736-36f6f57a7354",
+        "assetId": "57eed9f4-c05b-5194-a45b-d82b94ab8b2e",
+        "issue": null
+      },
+      {
+        "itemId": "1ca3666b-4b06-453f-beeb-de50dbbfa349",
+        "kind": "generation",
+        "upstreamItemIds": [],
+        "inputFingerprint": "eb2c7bfb1c22b3e32ac9dc499bbe2c3429dcde5c4649cd3556632596f8a701a2",
+        "status": "cached",
+        "jobId": "90d987b9-587e-56f9-b8a9-f1074d7c12a0",
+        "assetId": "063c6745-05df-5280-90e8-2ffbf1608ee0",
+        "issue": null
+      },
+      {
+        "itemId": "a3eb950e-b410-43e3-ad30-235363b8d9ac",
+        "kind": "assembly",
+        "upstreamItemIds": [
+          "37b6021d-64a4-43be-9b70-2974275b0ca6",
+          "1ca3666b-4b06-453f-beeb-de50dbbfa349"
+        ],
+        "inputFingerprint": "1534ca78b76b16b3ef2db3782799fab7e5b7714deb614d4446ab751dfca93131",
+        "status": "succeeded",
+        "jobId": null,
+        "assetId": null,
+        "issue": null
+      }
+    ],
+    "issue": null,
+    "createdAt": 1796839082425945000,
+    "updatedAt": 1796839084284961000
+  },
+  "reopened": {
+    "executionId": "dd4c7dca-7de0-4183-946e-ca4452c2446c",
+    "projectId": "8f4b32ec-ead1-403a-b23d-6fe188b5cc2d",
+    "scope": {
+      "kind": "group",
+      "groupId": "8afc9f40-fea3-403b-8653-0d19d768f129"
+    },
+    "cachePolicy": "reuse",
+    "status": "succeeded",
+    "steps": [
+      {
+        "itemId": "37b6021d-64a4-43be-9b70-2974275b0ca6",
+        "kind": "generation",
+        "upstreamItemIds": [],
+        "inputFingerprint": "faec34f2e633b35318f10c1546a40a0e06a703d624cd3a7ab7c1bb965bf51d91",
+        "status": "succeeded",
+        "jobId": "ddbec9bc-6c72-5d1c-b736-36f6f57a7354",
+        "assetId": "57eed9f4-c05b-5194-a45b-d82b94ab8b2e",
+        "issue": null
+      },
+      {
+        "itemId": "1ca3666b-4b06-453f-beeb-de50dbbfa349",
+        "kind": "generation",
+        "upstreamItemIds": [],
+        "inputFingerprint": "eb2c7bfb1c22b3e32ac9dc499bbe2c3429dcde5c4649cd3556632596f8a701a2",
+        "status": "cached",
+        "jobId": "90d987b9-587e-56f9-b8a9-f1074d7c12a0",
+        "assetId": "063c6745-05df-5280-90e8-2ffbf1608ee0",
+        "issue": null
+      },
+      {
+        "itemId": "a3eb950e-b410-43e3-ad30-235363b8d9ac",
+        "kind": "assembly",
+        "upstreamItemIds": [
+          "37b6021d-64a4-43be-9b70-2974275b0ca6",
+          "1ca3666b-4b06-453f-beeb-de50dbbfa349"
+        ],
+        "inputFingerprint": "1534ca78b76b16b3ef2db3782799fab7e5b7714deb614d4446ab751dfca93131",
+        "status": "succeeded",
+        "jobId": null,
+        "assetId": null,
+        "issue": null
+      }
+    ],
+    "issue": null,
+    "createdAt": 1796839082425945000,
+    "updatedAt": 1796839084284961000
+  },
+  "outputAsset": "b0c78546-34b3-53d3-9e9f-96f4879815e6",
+  "synthetic": true,
+  "provider": "in-process double",
+  "originalSoundtrack": "523 Hz AAC, 2 seconds",
+  "testedCodeCommit": "12f34446e165ad357f823a370ab782802df42bc7",
+  "decodedAudioSha256": "44881eafaa50737cc35feee5b8b89b20797f4a7bdec02aabf75ba963b22b3cb3",
+  "decodedAudioEqual": true,
+  "expectedFrames": 48
+}

@@ -1,0 +1,342 @@
+export const workshop = {
+  "workshop.retrySave": "Retry save",
+  "workshop.cancelCurrent": "Cancel generation",
+  "workshop.cancelBatch": "Cancel bound segment generation",
+  "workshop.cancelling": "Cancelling…",
+  "workshop.preparing": "Preparing generation…",
+  "workshop.status.cancelled": "Cancelled",
+  "workshop.keyframeReuseTitle": "Reuse keyframe references",
+  "workshop.keyframeReuseSelectAll": "Select all",
+  "workshop.keyframeReuseAt": "Segment {index} · {time}",
+  "workshop.keyframeReuseHint": "The previous generation produced keyframe references. Select the images to reuse. Unselected keyframes will be regenerated.",
+
+  "workshop.addFromLibrary": "Add from asset library",
+  "workshop.pickImages": "Add canvas images",
+  "workshop.pickImagesEmpty":
+    "No images on the canvas yet — upload one with “Upload reference images” first.",
+  "workshop.pickImagesAdd": "Add",
+  "workshop.localUpload": "Upload locally",
+  "workshop.uploadViews": "Upload reference images",
+  "workshop.libraryKind":
+    "Choose matching media: a video for the source or images for character references.",
+  "workshop.previewOnly":
+    "Replaced frame candidates are appearance previews and are never used as video first frames.",
+  "workshop.cancel": "Request job cancellation",
+  "workshop.railLabel": "Cast swap",
+  "workshop.title": "Character Replacement Workshop",
+  "workshop.subtitle":
+    "Import a video · Select people · Bind characters · Generate and compare",
+  "workshop.overview":
+    "{segments} segments · {bound} bound · {done} completed candidates",
+  "workshop.open": "Open workshop",
+  "workshop.loading": "Loading workshop…",
+  "workshop.working": "Working…",
+  "workshop.saved": "Changes saved to project",
+  "workshop.importVideo": "Import source video",
+  "workshop.detect": "Detect scenes",
+  "workshop.detecting": "Detecting scenes…",
+  "workshop.sensitivity": "Scene detection sensitivity",
+  "workshop.importHint":
+    "Import a video, or connect a video node to the workshop",
+  "workshop.characters": "Character references",
+  "workshop.addCharacter": "Add character card (multiple images)",
+  "workshop.addView": "Add reference views",
+  "workshop.fromProject": "Choose project asset",
+  "workshop.characterName": "Character name",
+  "workshop.primary": "Set primary reference",
+  "workshop.removeImage": "Remove this reference image",
+  "workshop.removeCharacter": "Delete this character card",
+  "workshop.source": "Source video",
+  "workshop.result": "Replacement result",
+  "workshop.resultTimeline": "Replacement result timeline",
+  "workshop.selectPerson": "Select person",
+  "workshop.selectionHint": "Drag to select a person · Right-click before dragging to cancel",
+  "workshop.selectReplacement": "Choose character",
+  "workshop.savingBinding": "Saving character binding",
+  "workshop.bindingInProgress": "Binding…",
+  "workshop.boxMaterial": "Replacement character ({label})",
+  "workshop.selectionName": "Selection name",
+  "workshop.selectionNameHint": "Use the same name for selections of one person in this segment",
+  "workshop.closeBox": "Close selection ({label})",
+  "workshop.candidates": "Result candidate",
+  "workshop.deleteCandidate": "Delete this candidate",
+  "workshop.dragPlayhead": "Drag playhead; Left/Right moves one frame",
+  "workshop.play": "Play / Pause",
+  "workshop.seek": "Source playhead",
+  "workshop.previousFrame": "Previous frame",
+  "workshop.nextFrame": "Next frame",
+  "workshop.timeline": "Segments / seconds",
+  "workshop.noCandidate": "No candidate",
+  "workshop.resultHint":
+    "Select a person in the source video and bind a character, then generate the current segment.",
+  "workshop.keyframeResultHint":
+    "Keyframe references are optional. Replacement previews guide identity and relative placement. Action, framing, and lighting follow the source video.",
+  "workshop.keepHint": "If no character needs replacing in this segment, you can click “Keep source segment” below.",
+  "workshop.useKeyframePreviews": "Keyframe references",
+  "workshop.tip.useKeyframePreviews": "Generate or reuse previews for identity and relative placement. Action, framing, and lighting follow the source video.",
+  "workshop.framePreviewAt": "Keyframe replacement preview at {time}",
+  "workshop.tip.keyframePreview": "Current keyframe replacement preview",
+  "workshop.redoKeyframe": "Regenerate this image",
+  "workshop.deleteKeyframe": "Delete this keyframe reference",
+  "workshop.tip.redoKeyframe": "Regenerate the replacement preview at this marker. You can add replacement rules below before regenerating.",
+  "workshop.generatingKeyframeAt": "Generating the keyframe preview at {time}",
+  "workshop.keyframePreviewUnavailable": "The preview could not be opened",
+  "workshop.keyframeRetryFailed": "The preview at {time} could not be regenerated. The previous image was kept.",
+  "workshop.keyframePaused": "Some keyframe previews are missing",
+  "workshop.keyframePromptFailed": "Could not write the keyframe image prompt",
+  "workshop.writingKeyframePrompt": "Writing the keyframe image prompt",
+  "workshop.keyframeConnectionFailed": "Could not connect to the keyframe image service",
+  "workshop.error.keyframeConnectionFailed": "Some keyframe previews are missing because a connection could not be established before sending the image request. Retry the missing previews when the service is reachable, or continue generating the video.",
+  "workshop.failed.promptWrite": "Prompt writing failed",
+  "workshop.error.workshop_prompt_write": "The multimodal model did not return usable editing directions. Try again.",
+  "workshop.error.workshop_keyframe_prompt_write": "Could not write the keyframe prompts. Retry the missing images or generate the video with the previews that are ready.",
+  "workshop.error.workshop_keyframe_failed": "Some keyframe previews failed. Retry the missing images or generate the video with the previews that are ready.",
+  "workshop.retryKeyframes": "Retry missing previews",
+  "workshop.continueWithKeyframes": "Continue video generation",
+  "workshop.addingKeyframeReference": "Adding the keyframe preview to the video references",
+  "workshop.frame": "Preview",
+  "workshop.imageAndVideo": "Preview + video",
+  "workshop.retrySubmission": "Retry submission",
+  "workshop.confirmUnconfirmedTitle": "Confirm new generation",
+  "workshop.confirmUnconfirmedRetry": "The video model did not return a task ID, so the original submission could not be confirmed. Generating again creates a new task and could duplicate work or charges if the first submission was accepted. Continue?",
+  "workshop.failed.submissionUnknown": "Video submission unconfirmed",
+  "workshop.error.workshop_submission_unknown": "The video service did not return a task ID, so acceptance is unknown. With the same settings, retrying uses the prepared prompt and references.",
+  "workshop.confirmDiscardTitle": "Confirm candidate removal",
+  "workshop.confirmDetectTitle": "Confirm automatic shot detection",
+  "workshop.confirmDetectLimit": "The workshop can process up to {seconds} seconds per clip with {model}. Source clips longer than {seconds} seconds will also be split automatically. Detecting shots again resets the current clips, character markers, and adopted results.",
+  "workshop.confirmDetectWithoutLimit": "No video model duration limit is available. The workshop will split at shot boundaries. Detecting shots again resets the current clips, character markers, and adopted results.",
+  "workshop.skipDetectReminder": "Do not show this again",
+  "workshop.confirmGenerationDiscard": "Starting a new generation will remove {candidates}.",
+  "workshop.confirmAdoptDiscard": "Adopting this video will remove the other video candidates for this segment.",
+  "workshop.skipDiscardReminder": "Do not ask again",
+  "workshop.segmentCandidate": "segment {index}, {name} {number}",
+  "workshop.video": "Video",
+  "workshop.adopt": "Adopt video candidate",
+  "workshop.adopted": "Adopted",
+  "workshop.resume": "Continue this task",
+  "workshop.resuming": "Resuming this task…",
+  "workshop.binding": "Target character binding",
+  "workshop.bindingFor": "Target character binding ({label})",
+  "workshop.removeBinding": "Remove binding",
+  "workshop.keep": "Keep source segment",
+  "workshop.unkeep": "Stop keeping source segment",
+  "workshop.replacementScope": "Replacement scope",
+  "workshop.replacementScope.whole": "Whole character",
+  "workshop.replacementScope.head": "Head only",
+  "workshop.replacementScope.face": "Face only",
+  "workshop.generate": "Generate current segment",
+  "workshop.generateAll": "Generate all segments ({count})",
+  "workshop.export": "Export video",
+  "workshop.exportTimeline": "Export to timeline",
+  "workshop.replaceSource": "Replace source video",
+  "workshop.replaceFromLibrary": "Replace from library",
+  "workshop.replaceFromLocal": "Upload replacement video",
+  "workshop.tip.addCharacter":
+    "Choose one or more views of the same character from the canvas asset library to create a card.",
+  "workshop.tip.selectPerson":
+    "Pause and draw a person selection, then choose or drop replacement material into it.",
+  "workshop.tip.replaceFromLibrary": "Choose a video from the asset library. Replacing it clears the old selections and detects shots again.",
+  "workshop.tip.replaceFromLocal": "Upload a video from your device. Replacing it clears the old selections and detects shots again.",
+  "workshop.tip.detect":
+    "Redetect shot boundaries; resets segments, anchors and adoption.",
+  "workshop.tip.sensitivity":
+    "Scene-change threshold; lower values detect cuts more easily.",
+  "workshop.tip.keep":
+    "Use this segment's original footage as the output and skip replacement generation.",
+  "workshop.tip.generate":
+    "Generate a new video candidate using this segment, its bindings and prompt.",
+  "workshop.tip.generateAll":
+    "Generate replacement candidates for every segment with a bound character; segments whose result is already adopted are not regenerated.",
+  "workshop.tip.replacementScope":
+    "Choose which part of the character to replace.",
+  "workshop.tip.export":
+    "Publish a new editable result timeline, render it in this browser with the source audio, and add the exported video to the canvas. Keep the browser open until rendering finishes. Use original footage where no result is available.",
+  "workshop.tip.exportTimeline":
+    "Create a new timeline node with editable source and result clips in source order, the shot splits, and the original audio. Existing timelines are never replaced.",
+  "workshop.tip.download":
+    "Render the current result timeline in this browser with the source audio and download it. Keep the browser open until rendering finishes.",
+  "workshop.browserRenderHint":
+    "Browser render · keep open",
+  "workshop.prompt": "Video generation prompt",
+  "workshop.generateEnglishPrompt": "Generate English prompt",
+  "workshop.generateChinesePrompt": "Generate Chinese prompt",
+  "workshop.savePrompt": "Save prompt",
+  "workshop.tip.resume":
+    "Continue this task from the work it already has (prepared clips, prompt and any submitted remote job) to finish the remaining steps. No new generation is submitted.",
+  "workshop.tip.preparePrompt":
+    "Analyze this segment and generate a prompt in the selected language, replacing the draft without submitting video generation.",
+  "workshop.split": "Split at playhead",
+  "workshop.splitHelp":
+    "Split source and result together at the playhead.",
+  "workshop.merge": "Merge selected segments",
+  "workshop.mergeHelp":
+    "Ctrl-click adjacent source segments to merge both tracks while retaining their results.",
+  "workshop.keepToResult": "Keep segment in result",
+  "workshop.replaceWithSource": "Use original video segment",
+  "workshop.changeCandidate": "Switch candidate clip",
+  "workshop.adoptCurrentClip": "Adopt current clip",
+  "workshop.selectWholeTrack": "Click to select the whole track",
+  "workshop.adoptSelectedClips": "Adopt the {count} selected clips",
+  "workshop.changeCandidateSingleOnly": "Pick only one clip to change its candidate",
+  "workshop.confirmReplace":
+    "The result track already contains a clip. Replace it with the corresponding source segment?",
+  "workshop.zoomHint": "Ctrl + wheel to zoom",
+  "workshop.partialResult": "Partial result",
+  "workshop.expandRules": "Expand replacement requirements",
+  "workshop.expandAnalysis": "Expand person analysis",
+  "workshop.expandPrompt": "Expand video generation prompt",
+  "workshop.error.workshop_edit_range":
+    "Split inside a segment or select adjacent segments to merge.",
+  "workshop.error.workshop_replace_confirmation":
+    "The result track already contains a clip. Confirm replacement first.",
+  "workshop.lockPrompt": "Lock prompt",
+  "workshop.tip.lockPrompt": "Lock the prompt to reuse it when you click Generate segment.",
+  "workshop.unlockPrompt": "Unlock prompt",
+  "workshop.promptLockedHelp": "Locked · Generate with the current prompt.",
+  "workshop.promptHelp":
+    "Editable · The next analysis uses your edits as instructions when writing a fresh video prompt.",
+  "workshop.manualPromptHint":
+    "No multimodal model is configured. Write the prompt here and lock it to generate without automatic character analysis.",
+  "workshop.promptPlaceholder":
+    "Generate a prompt to edit, or write one directly. Leave empty to compile automatically from this segment.",
+  "workshop.analysisRecord": "Person analysis record",
+  "workshop.dialogueTitle": "Dialogue times (reference clip seconds)",
+  "workshop.dialogueUnassigned": "Needs review",
+  "workshop.dialoguePreserveSource": "Follow the original lip movements and reactions",
+  "workshop.dialogueQuietReaction": "Quiet on-screen reactions",
+  "workshop.dialogueOffscreen": "Off-screen speech",
+  "workshop.dialogueUnknownSpeaker": "Speech, speaker unconfirmed",
+  "workshop.analysisHelp":
+    "Read-only · View character matches, appearance and motion in this clip.",
+  "workshop.rulesHelp":
+    "Additional constraints for automatic prompt writing; does not change selections or character bindings.",
+  "workshop.rulesExample":
+    "For example: add a black mole to the person's right cheek or remove the watermark in the upper-right corner.",
+  "workshop.boundaryHelp":
+    "Correct a shot boundary, for example from 5 to 4.8 seconds. Clears anchors, prompt drafts and adoption for this and the next segment. Both clips must retain at least one frame.",
+  "workshop.download": "Download video",
+  "workshop.toTimeline": "Add to timeline",
+  "workshop.sourceTrack": "Source track",
+  "workshop.resultTrack": "Result track",
+  "workshop.unbound": "Awaiting binding",
+  "workshop.readyToGenerate": "Ready to generate",
+  "workshop.details": "Execution details",
+  "workshop.goToAnchor": "View {label}'s anchor at {time}",
+  "workshop.sourceCharacter": "Source character {label}",
+  "workshop.analysisModel": "Multimodal analysis model",
+  "workshop.followHarness": "Follow Harness model",
+  "workshop.followHarnessHint": "Uses the model selected in the Agent panel to analyze the current segment. Codex and Claude Code can inspect its frames with a read-only tool. Video-capable models receive the segment video, and image-only models receive timestamped frames from that segment.",
+  "workshop.videoModel": "Joint reference video model",
+  "workshop.imageModel": "Image editing model",
+  "workshop.chooseModel": "Choose a model",
+  "workshop.resolution": "Output resolution",
+  "workshop.auto": "Auto",
+  "workshop.rules": "Additional replacement rules (optional)",
+  "workshop.originalAudio":
+    "Exports use the original audio. Character references apply to selected people in this segment; confirm bindings separately for each segment.",
+  "workshop.boundary": "Segment end (seconds; clears adjacent anchors)",
+  "workshop.boundaryError":
+    "Keep at least one frame in each adjacent segment.",
+  "workshop.durationPlan":
+    "Source {source}s → Generate {generated}s → Restore at {ratio}× speed",
+  "workshop.status.queued": "Queued",
+  "workshop.status.analyzing": "Analyzing people",
+  "workshop.status.needs_anchor": "Needs another anchor",
+  "workshop.status.generating": "Generating",
+  "workshop.status.restoring": "Restoring duration",
+  "workshop.status.succeeded": "Candidate ready",
+  "workshop.status.failed": "Failed",
+  "workshop.status.binding_warning": "Person analysis warning",
+  "workshop.bindingWarningDescription": "Selections identified as the same person are bound to different replacement characters. Choose the same target and generate again. If you continue this task, the result may differ from what you expect.",
+  "workshop.failed.referenceFrame": "Candidate contains a reference photo",
+  "workshop.error.workshop_reference_frame": "An earlier check found a reference photo in the video. Resume this task to preview the retained result.",
+  "workshop.failed.analysis": "Character analysis failed",
+  "workshop.error.workshop_analysis_connect": "Could not connect to the analysis model. Test the connection in model settings. If the endpoint uses a local tunnel, restore it, or select another connected model and generate again.",
+  "workshop.error.workshop_analysis_timeout": "The analysis model did not respond in time. Retry later or select another analysis model and generate again.",
+  "workshop.failed.analysisTimeout": "Character analysis timed out",
+  "workshop.error.workshop_analysis_auth": "The analysis service denied access. Check the model API key, account, or permissions and retry.",
+  "workshop.error.workshop_analysis_incomplete": "The analysis model did not return a complete response. Resume this task or try another analysis model. You can keep the existing selections.",
+  "workshop.error.workshop_analysis_response": "The analysis service returned an error or dropped the connection. Test the model in settings and retry.",
+  "workshop.error.workshop_analysis_budget": "Character analysis exceeds the model server’s multimodal encoder budget. Check the server configuration or adjust the references.",
+  "workshop.error.workshop_analysis_harness": "The harness could not complete character analysis. Check its CLI login and confirm the selected model accepts images.",
+  "workshop.error.workshop_analysis_harness_model": "The current Codex sign-in does not support this task’s model. Switch to an available Codex model in the Agent panel, then resume this task.",
+  "workshop.error.workshop_harness_unavailable": "The selected harness model is unavailable. Check that the CLI is installed and select a model in the Agent panel.",
+  "workshop.error.workshop_prompt_harness": "The harness could not write the prompt. Check its CLI login and model selection, then resume this task.",
+  "workshop.failed.analysisIncomplete": "Incomplete analysis response",
+  "workshop.failed.analysisAnchor": "Character analysis needs more anchors",
+  "workshop.failed.generation": "Video generation failed",
+  "workshop.failed.videoSubmissionNotSent": "Could not connect to the video service",
+  "workshop.error.workshop_video_not_sent":
+    "The generation request was not sent. Check the video model connection, then resume this task to reuse the prompt and references.",
+  "workshop.failed.imageGeneration": "Replacement preview generation failed",
+  "workshop.error.workshop_image_generation": "The image editing model did not finish. Check the model service or try again.",
+  "workshop.error.workshop_image_geometry": "The model returned an unexpected aspect ratio. The original result is retained. Retry or choose another image model.",
+  "workshop.error.workshop_image_reference": "The image model rejected its inputs. Check the source keyframe and character reference images.",
+  "workshop.error.workshop_image_moderation": "The image service rejected an input during content review. Check the keyframe and character reference images, then retry with images that meet the service’s requirements.",
+  "workshop.failed.duration": "Duration restore failed",
+  "workshop.failed.videoReferenceImageRejected": "Possible copyright restrictions on a reference image",
+  "workshop.error.providerCode": "Ark error code",
+  "workshop.error.workshop_video_image_moderation": "Ark rejected a reference image and did not identify which image. For authorized media, enter the registered asset IDs under Authorized Ark assets, then generate the segment again.",
+  "workshop.ark.title": "Authorized Ark assets",
+  "workshop.ark.instructions": "Register the prepared clip and authorized character images in Ark, then enter their asset IDs. Use the downloaded clip to match the input timing and audio.",
+  "workshop.ark.download": "Download prepared clip",
+  "workshop.ark.video": "Current segment asset ID",
+  "workshop.ark.image": "{character} · Reference image {number}",
+  "workshop.ark.save": "Save Ark assets",
+  "workshop.failed.interrupted": "Processing was interrupted",
+  "workshop.failed.storageBusy": "Project storage is busy",
+  "workshop.failed.cancelled": "Cancelled",
+  "workshop.status.interrupted": "Awaiting recovery",
+  "workshop.error.workshop_short":
+    "The effective video is shorter than 0.5 seconds.",
+  "workshop.error.workshop_media":
+    "Media processing failed. Check FFmpeg and the video file.",
+  "workshop.error.workshop_duration":
+    "The generated clip length does not match the segment. The raw result is retained; continue the task to restore the duration.",
+  "workshop.error.workshop_binding":
+    "Select a person and bind character references.",
+  "workshop.error.workshop_model":
+    "Configure an image understanding model and a video model supporting joint video and image references with declared output specifications.",
+  "workshop.error.workshop_budget":
+    "References or segment duration exceed model limits. Adjust the inputs.",
+  "workshop.error.workshop_analysis":
+    "Person analysis could not be verified. Add an anchor and retry.",
+  "workshop.error.workshop_binding_conflict":
+    "Selections of the same person are bound to different replacements. Choose the same replacement and retry.",
+  "workshop.error.workshop_anchor_limit":
+    "Each segment supports up to 26 source characters, with up to 20 selections per character.",
+  "workshop.error.workshop_incomplete":
+    "The current clips could not be read. Check that the source and result media are still available.",
+  "workshop.error.workshop_no_segments":
+    "There are no clips to export. Import and segment the source video first.",
+  "workshop.error.workshop_conflict":
+    "The workshop changed. Refresh and retry.",
+  "workshop.error.workshop_active":
+    "This segment already has a running task. Wait for it, or continue the task.",
+  "workshop.error.workshop_service":
+    "The model service cannot be reached — it may not be running, the address may be wrong, or the network is down. Check the multimodal understanding model in the toolbar, or pick another one.",
+  "workshop.error.workshop_generation":
+    "The model service failed or timed out, so this generation did not finish. Continue the task to keep working on the submitted job, or choose to generate again.",
+  "workshop.error.workshop_storage_busy":
+    "Saving to the local project timed out. Select Resume task to continue from the saved progress.",
+  "workshop.error.workshop_interrupted":
+    "Processing was interrupted (for example the page closed or the service restarted). The submitted job may still be running; continue the task to finish it.",
+  "workshop.error.workshop_cancelled":
+    "This task was cancelled. Continue the task to keep working on the part already submitted.",
+  "workshop.error.workshop_ark_source_required":
+    "Seedance requires this segment’s registered Ark asset ID. Download the prepared reference clip under Authorized Ark assets, register it, and enter its ID.",
+  "workshop.error.workshop_discard_confirmation":
+    "The candidate list changed. Review the candidates to remove and try again.",
+  "workshop.error.workshop_harness_selection":
+    "Select an image-capable model in the Agent panel or choose a configured multimodal model in the workshop.",
+  "workshop.error.workshop_harness_unsupported":
+    "This harness does not support standalone image analysis in the workshop. Select Codex or Claude Code in the Agent panel, or choose a configured multimodal model.",
+  "workshop.error.workshop_image_model":
+    "Select an image editing model that accepts reference images and a multimodal analysis model.",
+  "workshop.error.workshop_prompt_missing":
+    "The prompt is locked for this segment. Enter a video generation prompt or unlock it before generating.",
+  "workshop.error.workshop_prompt_too_long":
+    "The prompt is too long after adding the replacement boundary. Shorten the prompt and try again.",
+  "workshop.error.workshop_run_missing":
+    "This candidate no longer exists. Refresh and retry.",
+} as const;

@@ -1,13 +1,18 @@
 import { z } from 'zod';
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, nativeTheme } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, powerMonitor, protocol, session, shell, nativeTheme } from 'electron';
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
-import { Host, ownedURL, proxyRequest } from './host.mjs';
+import { migrationWizard } from './migration-wizard.mjs';
+import { migrationMessages } from './migration-locale.mjs';
+import { createUpdates } from './updates.mjs';
+import { Host, ownedURL, proxyRequest, videoPlayback } from './host.mjs';
 import { resolveHostEnv } from './environment.mjs';
 import { messages, localeFor } from './locale.mjs';
-import { registerCommand, commandPath } from './command.mjs';
+import { commandPath } from './command.mjs';
+import { showCommandGuide } from './command-guide.mjs';
+import { permissionGranted } from './permissions.mjs';
 
 app.setName('OpenDirector');
 const desktopChrome = ['darwin', 'win32'].includes(process.platform);
@@ -20,7 +25,12 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'opendirector', privileges: {
   standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true,
 } }]);
 let host;
+const playback = videoPlayback();
 let window;
+let migration;
+let workspace;
+let preferredLegacyProject;
+let managingCommand = false;
 let exporting = false;
 let quitting = false;
 let quitPending = false;
@@ -28,27 +38,56 @@ let locale = localeFor(app.getLocale());
 const text = () => messages[locale];
 const userData = app.getPath('userData');
 const logs = join(userData, 'logs');
-const workspace = join(userData, 'workspace');
+const deferredMigration = join(userData, 'legacy-migration-deferred');
+let migrationDeferred = false;
 mkdirSync(logs, { recursive: true });
-mkdirSync(workspace, { recursive: true });
 const logFile = join(logs, 'desktop.log');
 const log = createWriteStream(logFile, { flags: 'a', mode: 0o600 });
 try { locale = localeFor(readFileSync(join(userData, 'locale'), 'utf8')); }
 catch (error) { if (error.code !== 'ENOENT') log.write(`Locale read failed: ${error.message}\n`); }
 
+try { migrationDeferred = readFileSync(deferredMigration, 'utf8') === 'true'; }
+catch (error) { if (error.code !== 'ENOENT') log.write('Legacy migration preference could not be read\n'); }
+
+const updates = createUpdates({
+  directory: userData, packaged: app.isPackaged, current: app.getVersion(),
+  log: message => log.write(`Updates: ${message}\n`),
+  notify: snapshot => {
+    if (window && !window.isDestroyed()) window.webContents.send('updates:changed', snapshot);
+  },
+});
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { window?.show(); window?.focus(); });
+  app.on('second-instance', showMainWindow);
+  app.on('activate', showMainWindow);
   app.whenReady().then(start).catch(fatal);
 }
 
+function liveWindow() {
+  return window && !window.isDestroyed() ? window : null;
+}
+
+function showMainWindow() {
+  if (quitting) return;
+  const current = liveWindow();
+  current?.show();
+  current?.focus();
+}
+
+function destroyMainWindow() {
+  liveWindow()?.destroy();
+}
+
 function trusted(event) {
-  return event.sender === window?.webContents && event.senderFrame === window.webContents.mainFrame && ownedURL(event.senderFrame.url);
+  const current = liveWindow();
+  return !!current && event.sender === current.webContents && event.senderFrame === current.webContents.mainFrame && ownedURL(event.senderFrame.url);
 }
 ipcMain.on('desktop:locale', (event, value) => {
   if (!trusted(event) || !['en-US', 'zh-CN'].includes(value)) return;
   locale = value;
   writeFileSync(join(userData, 'locale'), value, { mode: 0o600 });
+  migration?.localize();
   menu();
 });
 ipcMain.on('desktop:theme', (event, value) => {
@@ -60,13 +99,58 @@ ipcMain.on('desktop:session', (event, value) => {
   const parsed = z.uuid().safeParse(value);
   if (trusted(event) && parsed.success) host.registerSession(parsed.data);
 });
+ipcMain.handle('desktop:video-playback', (event, project, asset, revision) => {
+  if (trusted(event)) return playback.issue(project, asset, revision);
+});
+ipcMain.on('desktop:legacy-project', (event, value) => {
+  const parsed = z.uuid().safeParse(value);
+  if (trusted(event) && parsed.success) preferredLegacyProject ??= parsed.data;
+});
 ipcMain.on('desktop:exporting', (event, value) => {
   if (trusted(event) && typeof value === 'boolean') exporting = value;
 });
 
+function migrationAction() {
+  return { label: migrationMessages[locale].title, click: () => migration?.open(),
+    enabled: !!migration && !isolated && !process.env.OPENDIRECTOR_ROOT };
+}
+
+ipcMain.handle('updates:snapshot', event => trusted(event) && updates.snapshot());
+ipcMain.handle('updates:check', event => trusted(event) && updates.check());
+ipcMain.handle('updates:automatic', (event, value) =>
+  trusted(event) && typeof value === 'boolean' && updates.setAutomatic(value));
+ipcMain.handle('updates:skip', (event, version) =>
+  trusted(event) && typeof version === 'string' && updates.skip(version));
+ipcMain.handle('updates:open', async (event, kind, version) => {
+  if (!trusted(event) || !['download', 'release', 'releases'].includes(kind)) return false;
+  const url = updates.target(kind, version);
+  if (!url) return false;
+  try {
+    await shell.openExternal(url);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+function checkUpdatesItem() {
+  return { id: 'check-updates', label: text().checkUpdates, click: () => {
+    if (!window || window.isDestroyed()) return;
+    window.show();
+    window.webContents.send('updates:menu');
+    void updates.check();
+  } };
+}
+
+function commandAction() {
+  return { label: text().command, click: manageCommand };
+}
+
 function desktopActions() {
   return [
-    { label: text().command, click: manageCommand },
+    checkUpdatesItem(),
+    migrationAction(),
+    commandAction(),
     { label: text().data, click: () => shell.openPath(workspace) },
     { label: text().logs, click: () => shell.openPath(logs) },
   ];
@@ -95,7 +179,7 @@ function menu() {
   }
   const about = { role: 'about', label: text().app };
   Menu.setApplicationMenu(Menu.buildFromTemplate(process.platform === 'darwin' ? [
-    { label: text().app, submenu: [about, quit, ...shortcuts.slice(0, -1)] },
+    { label: text().app, submenu: [about, checkUpdatesItem(), migrationAction(), commandAction(), quit, ...shortcuts.slice(0, -1)] },
   ] : [
     { label: text().app, submenu: [about, ...desktopActions(), quit] },
     { label: text().edit, submenu: editing },
@@ -104,40 +188,44 @@ function menu() {
 }
 
 async function manageCommand() {
-  const destination = commandPath(homedir());
-  const { response } = await dialog.showMessageBox(window, { message: text().command, detail: destination,
-    buttons: [text().install, text().remove, text().cancel], cancelId: 2 });
-  if (response === 2) return;
-  if (response === 1) {
-    await dialog.showMessageBox(window, { message: text().commandRemoveHelp, detail: destination });
-    return;
-  }
+  if (managingCommand) return;
+  managingCommand = true;
   try {
-    const launcher = join(runtime, 'bin', process.platform === 'win32' ? 'opendirector.cmd' : 'opendirector');
-    const result = await registerCommand({ destination, launcher });
-    await dialog.showMessageBox(window, { message: text()[result === 'installed' ? 'commandDone' : 'commandAlreadyInstalled'], detail: destination });
-  } catch (error) {
-    await dialog.showMessageBox(window, { type: 'error', message: text().failed,
-      detail: error.message === 'command_collision' ? [text().collision, destination].join('\n') : error.message });
+    await showCommandGuide({
+      show: options => dialog.showMessageBox(window, options),
+      text: text(),
+      destination: commandPath(homedir()),
+      launcher: join(runtime, 'bin', process.platform === 'win32' ? 'opendirector.cmd' : 'opendirector'),
+      log,
+    });
+  } finally {
+    managingCommand = false;
   }
 }
 
 async function start() {
+  void updates.start();
+  powerMonitor.on('resume', updates.resume);
+  app.once('will-quit', updates.stop);
   menu();
   const manifest = JSON.parse(readFileSync(join(runtime, 'manifest.json'), 'utf8'));
   if (typeof manifest.python !== 'string' || manifest.python.startsWith('/') || manifest.python.split(/[\\/]/).includes('..')) throw new Error('Invalid runtime Python path');
   if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
-  const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), workspace, log });
-  host = new Host({ python: join(runtime, manifest.python), directory: workspace, log,
-    env: hostEnv,
+  const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
+  hostEnv.OPENDIRECTOR_LOCAL_MODELS_ROOT ||= join(userData, 'local-inference');
+  host = new Host({ python: join(runtime, manifest.python), log,
+    env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,
     onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
   });
-  await host.ready;
+  ({ workspace } = await host.ready);
   const ownedSession = session.fromPartition('persist:opendirector');
-  ownedSession.setPermissionCheckHandler(() => false);
+  ownedSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+    permissionGranted(permission, requestingOrigin));
   ownedSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(permission === 'fullscreen' && contents === window?.webContents &&
-      details.isMainFrame && ownedURL(details.requestingUrl));
+    const live = liveWindow();
+    const renderer = live !== null && contents === live.webContents && details.isMainFrame;
+    callback(renderer && (permission === 'fullscreen' ?
+      ownedURL(details.requestingUrl) : permissionGranted(permission, details.requestingUrl)));
   });
   let projectSubscription;
   ownedSession.protocol.handle('opendirector', request => proxyRequest(request, host, async (url, options) => {
@@ -154,7 +242,7 @@ async function start() {
     const assetMedia = options.method === 'GET' &&
       /^\/api\/creation\/projects\/[^/]+\/assets\/[^/]+\/content$/.test(pathname);
     return options.duplex || assetMedia ? fetch(url, options) : net.fetch(url, options);
-  }));
+  }, playback));
   ownedSession.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: text().save }));
   window = new BrowserWindow({ width: 1440, height: 960, minWidth: 800, minHeight: 600, show: false, title: 'OpenDirector',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 },
@@ -163,12 +251,16 @@ async function start() {
     webPreferences: { session: ownedSession, preload: join(here, 'preload.cjs'), nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true },
   });
+  window.on('closed', () => {
+    projectSubscription?.abort();
+    window = undefined;
+  });
   if (process.platform === 'win32') window.setMenuBarVisibility(false);
   if (desktopChrome) {
-    const fullscreen = value => window.webContents.send('desktop:fullscreen', value);
+    const fullscreen = value => liveWindow()?.webContents.send('desktop:fullscreen', value);
     window.on('enter-full-screen', () => fullscreen(true));
     window.on('leave-full-screen', () => fullscreen(false));
-    window.webContents.on('did-finish-load', () => fullscreen(window.isFullScreen()));
+    window.webContents.on('did-finish-load', () => { if (liveWindow()) fullscreen(window.isFullScreen()); });
     if (process.platform === 'darwin') {
       for (const event of ['minimize', 'hide', 'restore', 'show']) window.on(event, applyBackdrop);
     }
@@ -204,25 +296,51 @@ async function start() {
     log.write(`Renderer exited: reason=${reason} exitCode=${exitCode}\n`);
   });
   window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
-  app.on('activate', () => { window?.show(); window?.focus(); });
+  migration = migrationWizard({
+    parent: window, host, getLocale: () => locale, log,
+    preferredProject: () => preferredLegacyProject,
+    deferred: () => migrationDeferred,
+    setDeferred: value => {
+      if (value === migrationDeferred) return;
+      migrationDeferred = value;
+      try { writeFileSync(deferredMigration, String(value), { mode: 0o600 }); }
+      catch { log.write('Legacy migration preference could not be saved\n'); }
+    },
+    onPublished: () => setImmediate(() => {
+      liveWindow()?.webContents.send('desktop:migration-done');
+    }),
+    onClose: () => { if (!quitting) liveWindow()?.focus(); },
+  });
+  menu();
   await window.loadURL('opendirector://app/');
-  window.show();
+  if (quitting || !liveWindow()) return;
+  showMainWindow();
+  if (!isolated && !process.env.OPENDIRECTOR_ROOT && !process.argv.includes('--smoke')) {
+    void migration.open({ automatic: true });
+  }
   if (process.argv.includes('--smoke')) {
     try {
       const { smokeWindow } = await import('../scripts/smoke-window.mjs');
       const result = await smokeWindow({ window, host, getLocale: () => locale });
+      for (const event of ['activate', 'second-instance']) {
+        window.hide();
+        app.emit(event);
+        if (!window.isVisible()) throw new Error('Live window did not reopen on ' + event);
+      }
       quitting = true;
-      window.destroy();
+      destroyMainWindow();
+      app.emit('activate');
+      app.emit('second-instance');
+      result.reactivationDuringShutdown = true;
       if (!(await host.stop())) throw new Error('Host exited without confirming session cleanup');
-      log.write(`smoke ${JSON.stringify(result)}\n`);
-      app.exit(0);
+      log.write(`smoke ${JSON.stringify(result)}\n`, error => app.exit(error ? 1 : 0));
     } catch (error) {
       log.write('Desktop smoke test failed\n');
       // CI receives assertion details on stderr. The persistent log contains
       // only a fixed message because errors can include Host response data.
       console.error(error);
       quitting = true;
-      window?.destroy();
+      destroyMainWindow();
       await host.stop();
       app.exit(1);
     }
@@ -241,7 +359,9 @@ function applyBackdrop() {
 }
 
 async function fatal(error) {
+  if (quitting) return;
   log.write(`Host failure: ${error.message}\n`);
+  migration?.destroy();
   await host?.stop();
   if (process.argv.includes('--smoke')) { app.exit(1); return; }
   await dialog.showMessageBox({ type: 'error', message: text().startup, detail: `${error.message}\n${logFile}`, buttons: [text().close] });
@@ -266,7 +386,8 @@ app.on('before-quit', event => {
         if (response !== 1) return;
       }
       quitting = true;
-      window?.destroy();
+      migration?.destroy();
+      destroyMainWindow();
       await host?.stop();
       app.quit();
     } finally { quitPending = false; }

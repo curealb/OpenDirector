@@ -7,6 +7,13 @@ from pathlib import Path
 import platform
 
 from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.directories import sync_directory
+
+
+def replace_file_atomic(source: Path, target: Path) -> None:
+    os.replace(source, target)
+    sync_directory(target.parent)
+
 
 
 def rename_path(source: Path, target: Path) -> None:

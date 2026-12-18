@@ -1,0 +1,11 @@
+{
+  "name": "opendirector-native-harness",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.220",
+    "@deepseek-ai/dsh": "0.2.2-rc.1",
+    "@openai/codex": "0.166.0",
+    "@tencent-ai/codebuddy-code": "2.191.3",
+    "opencode-ai": "1.19.5"
+  }
+}

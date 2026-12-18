@@ -1,0 +1,18 @@
+{
+  "id": "omni-cuda-035-rc1-uv-1",
+  "python": "3.12",
+  "uvVersion": "0.11.16",
+  "versions": {
+    "httpx": "0.29.0",
+    "vllm": "0.35.0",
+    "vllm-omni": "0.35.0rc1",
+    "torch": "2.14.0",
+    "torchvision": "0.29.2",
+    "torchaudio": "2.11.1",
+    "transformers": "5.22.2",
+    "diffusers": "0.42.1",
+    "huggingface-hub": "2.4.0"
+  },
+  "projectSha256": "eeae37d2ab0b18db82d3ab4421c6d1a0fefa9b71572dbe7c640979fd68a3c98e",
+  "lockSha256": "04aec8f8aa78ed4cbe34894b0abcfa8e362818630e1d87d79ba665cce68845dc"
+}

@@ -1,10 +1,11 @@
 """Shared HTTP/Agent command and query schemas. No operation is executed here."""
 import json
 import shlex
+from hashlib import sha256
 from typing import Annotated, Literal, Union
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, TypeAdapter, create_model, model_validator
+from pydantic import ConfigDict, Field, TypeAdapter, create_model, field_serializer, model_validator
 from pydantic_core import PydanticCustomError
 
 from .assets import AssetRef, MediaMetadata
@@ -14,8 +15,8 @@ from .canvas import GroupAssembly, CanvasItem
 from .contract_messages import contract_error, contract_text, kebab
 from .editors import EditorDocument, TimelineDocument
 from .pipeline import PipelineCachePolicy, PipelineScope
-from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
-from .generation import GenerationSpec, Job, PromptPart, Reference
+from opendirector.domain.rule_facts import VIDEO_PROMPT_MAX_LENGTH
+from .generation import GenerationSpec, Job, VideoPromptPart, Reference
 
 
 class ProjectCreate(Contract):
@@ -117,7 +118,7 @@ PositionSpace = Literal['parent', 'canvas']
 
 class CanvasPlacement(Contract):
     positionSpace: PositionSpace | None = Field(default=None, exclude_if=lambda value: value is None,
-        description='Use parent-relative coordinates by default, or canvas for absolute coordinates.')
+        description='Use canvas for absolute coordinates or parent for group-relative coordinates. An explicit choice is required when creating a child item in a group.')
 
 
 class CanvasShow(CanvasPlacement):
@@ -128,6 +129,24 @@ class CanvasCreateGeneration(CanvasPlacement):
     spec: GenerationSpec = Field(description='New configuration with purpose=generation.')
     item: CanvasItem = Field(description='Visible item bound to spec.id with role=generation.')
     references: tuple[Reference, ...] = Field(default=(), description='Input references. Every canvas-derived reference must retain its source node: source.id for follow_current, sourceVersion for pinned. Never replace a canvas reference with an asset-only binding.')
+
+    def ordered_references(self) -> tuple[Reference, ...]:
+        return tuple(
+            reference if 'order' in reference.model_fields_set else reference.model_copy(update={'order': position})
+            for position, reference in enumerate(self.references)
+        )
+
+    @field_serializer('references', mode='wrap', when_used='json')
+    def serialize_reference_orders(self, references, serialize, info):
+        order_rule = (info.context or {}).get('reference_order')
+        if order_rule == 'position':
+            return serialize(self.ordered_references())
+        values = serialize(references)
+        if order_rule != 'legacy':
+            for reference, value in zip(references, values):
+                if 'order' not in reference.model_fields_set:
+                    value.pop('order', None)
+        return values
 
     @model_validator(mode='after')
     def bindings(self):
@@ -249,6 +268,24 @@ class CanvasApplyEdit(Contract):
     editorId: UUID = Field(description='Editable document ID.')
 
 
+class GroupConfigureAssembly(Contract):
+    groupId: UUID = Field(description='Canvas group receiving the assembly configuration.')
+    assembly: GroupAssembly | None = Field(description='Saved assembly recipe, or null to remove it. Edits keep confirmed guide requirements and step identities.', examples=[{
+        'timelineItemId': '00000000-0000-0000-0000-000000000001',
+        'outputItemId': '00000000-0000-0000-0000-000000000002',
+        'clips': [{'itemId': '00000000-0000-0000-0000-000000000003', 'inFrame': 18, 'outFrame': 118,
+                   'reverse': True, 'frameLimit': 118}],
+    }])
+
+
+class GroupAssemble(Contract):
+    groupId: UUID = Field(description='Canvas group with a saved assembly recipe. Include the timeline node, its editor document, and any existing output node in expectedVersions.')
+    jobIds: tuple[UUID, ...] = Field(min_length=1, max_length=50, description='Completed jobs selected for this run.')
+
+    @model_validator(mode='after')
+    def unique_jobs(self):
+        unique(self.jobIds, 'workflow job IDs')
+        return self
 class PipelineStart(Contract):
     scope: PipelineScope = Field(description='Target canvas scope to compile and execute.')
     cachePolicy: PipelineCachePolicy = Field(default='reuse', description='Cache reuse strategy for unchanged nodes.')
@@ -344,8 +381,8 @@ class NodeVersionApply(Contract):
 
 class SpecPromptWrite(Contract):
     specId: UUID = Field(description='Generation configuration ID.')
-    prompt: str = Field(max_length=PROMPT_MAX_LENGTH, description='Generation prompt text.')
-    promptContent: tuple[PromptPart, ...] | None = Field(default=None, description='Structured prompt text and reference tokens.')
+    prompt: str = Field(max_length=VIDEO_PROMPT_MAX_LENGTH, description='Generation prompt text.')
+    promptContent: tuple[VideoPromptPart, ...] | None = Field(default=None, description='Structured prompt text and reference tokens.')
 
 
 class NodeVersionExport(Contract):
@@ -374,6 +411,10 @@ class GenerationSubmit(Contract):
     originItemId: UUID | None = Field(default=None,
         description='When set, include its current canvas_item revision in expectedVersions.',
         json_schema_extra={'x-version-object-type': 'canvas_item'})
+    sourceDraftJobId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Finalize a successful Kling 4.5 Preview 480P job of this spec on its original account (Kling Open Platform before the output deadline, RunningHub within 14 days, Higgsfield until provider expiry). Separate charge. Returns a 1080P candidate with the original inputs.')
+    confirmedUnknownJobId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Reserved for the canvas confirmation endpoint. Agent and ordinary command submissions cannot authorize a new charge. Ask the user to check the provider and confirm in generation history.')
     previousJobId: UUID | None = Field(default=None, description='Previous generation attempt ID.')
     adoptionPolicy: Literal['if_current', 'candidate_only'] = Field(default='if_current', description='Policy for adopting the completed result.')
     batchId: UUID | None = Field(default=None, description='Generation batch ID.')
@@ -381,6 +422,8 @@ class GenerationSubmit(Contract):
 
     @model_validator(mode='after')
     def presentation(self):
+        if self.confirmedUnknownJobId and (not self.sourceDraftJobId or self.previousJobId):
+            raise ValueError('Confirm a specific unknown draft finalization without a separate previousJobId')
         if self.showAdditionalResult and (self.originItemId is None or self.adoptionPolicy != 'candidate_only'):
             raise ValueError('Additional result display requires an origin and candidate-only adoption')
         return self
@@ -461,6 +504,8 @@ class CommandBase(Contract):
                 required.append(('canvas_item', payload.outputId))
         elif self.type in {'canvas.update', 'canvas.hide', 'canvas.materialize', 'canvas.applyEdit', 'canvas.configure', 'canvas.attachEditor', 'canvas.detachEditor', 'canvas.applyVersion'}:
             required = [('canvas_item', payload.itemId)]
+        elif self.type in {'group.configureAssembly', 'group.assemble'}:
+            required = [('canvas_item', payload.groupId)]
         elif self.type == 'canvas.exportVersion':
             required = [('canvas_item', payload.itemId), ('asset', payload.asset.assetId)]
         elif self.type == 'canvas.move':
@@ -532,6 +577,8 @@ _COMMANDS = (
     ('CanvasPublishMediaCommand', 'canvas.publishMedia', CanvasPublishMedia, 'Publish edited media outputs with their editor snapshot.'),
     ('TimelineCreateCommand', 'timeline.create', TimelineCreate, 'Create an editable timeline and its visible canvas node in one command.'),
     ('TimelinePublishRenderCommand', 'timeline.publishRender', TimelinePublishRender, 'Publish a rendered timeline result.'),
+    ('GroupConfigureAssemblyCommand', 'group.configureAssembly', GroupConfigureAssembly, 'Save a canvas assembly plan for adopted segments and their timeline.'),
+    ('GroupAssembleCommand', 'group.assemble', GroupAssemble, 'Assemble and publish the completed jobs from a canvas group.'),
     ('PipelineStartCommand', 'pipeline.start', PipelineStart, 'Compile and start a durable concurrent Pipeline execution in the background.'),
     ('PipelinePauseCommand', 'pipeline.pause', PipelineControl, 'Pause an active Pipeline execution after its in-flight steps finish.'),
     ('PipelineResumeCommand', 'pipeline.resume', PipelineControl, 'Resume a paused Pipeline execution.'),
@@ -596,20 +643,43 @@ def parse_command(value) -> Command:
     return COMMAND_ADAPTER.validate_python(value)
 
 
-def command_fingerprint(command: Command) -> str:
-    return digest(command)
+def has_ambiguous_reference_orders(command: Command) -> bool:
+    operations = command.payload.operations if command.type == 'creation.batch' else (command,)
+    return any(
+        operation.type == 'canvas.createGeneration'
+        and any(reference.order == 0 for reference in operation.payload.references[1:])
+        for operation in operations
+    )
+
+
+def materialize_reference_orders(command: Command) -> Command:
+    return parse_command(command.model_dump(mode='json', context={'reference_order': 'position'}))
+
+
+def command_fingerprint(command: Command, *, order_rule: Literal['legacy', 'position'] | None = None) -> str:
+    if order_rule is None:
+        order_rule = 'position' if has_ambiguous_reference_orders(command) else 'legacy'
+    fingerprint = digest(command, context={'reference_order': order_rule})
+    if order_rule == 'position':
+        return sha256(f'reference-order-by-position:{fingerprint}'.encode()).hexdigest()
+    return fingerprint
 
 
 from opendirector.domain.timeline_errors import TimelineIssueCode
 
-IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'revision_conflict', 'version_required', 'role_restricted', 'canvas_run_layout_group', 'canvas_run_layout_conflict', 'canvas_run_layout_extent', 'canvas_run_layout_shared_object', 'missing_object', 'reference_invalid', 'result_not_adoptable', 'image_quality_unsupported',
-                    'keyframe_unsupported', 'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
+IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_required', 'revision_conflict', 'version_required', 'role_restricted', 'canvas_run_layout_group', 'canvas_run_layout_conflict', 'canvas_run_layout_extent', 'canvas_run_layout_shared_object', 'missing_object', 'reference_invalid', 'result_not_adoptable', 'image_quality_unsupported',
+                    'h3_timeline_guides_source_limit', 'keyframe_unsupported', 'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
                     'bigmodel_video_model', 'bigmodel_video_output', 'bigmodel_video_image',
                     'bigmodel_video_frames', 'bigmodel_video_prompt', 'bigmodel_video_cancel',
-                    'kling_model', 'kling_mode', 'kling_image', 'kling_frames', 'kling_prompt', 'kling_aspect', 'kling_output', 'kling_cancel',
+                    'runninghub_model', 'runninghub_prompt', 'runninghub_aspect', 'runninghub_output', 'runninghub_frames',
+                    'draft_expired', 'draft_final_exists', 'higgsfield_draft_account', 'runninghub_cancel', 'runninghub_draft', 'runninghub_expired', 'runninghub_account',
+                    'kling_preview_mode', 'kling_preview_prompt', 'kling_draft_account', 'kling_model', 'kling_mode', 'kling_image', 'kling_frames', 'kling_prompt', 'kling_aspect', 'kling_output', 'kling_cancel',
+                    'higgsfield_kling_output', 'higgsfield_kling_mode', 'higgsfield_kling_parameters', 'higgsfield_kling_prompt',
                     'higgsfield_model', 'higgsfield_key', 'higgsfield_output', 'higgsfield_parameters', 'higgsfield_mode',
                     'higgsfield_image', 'higgsfield_format', 'higgsfield_media_size', 'higgsfield_duration',
                     'higgsfield_reference_count', 'higgsfield_reference_changed', 'higgsfield_frames', 'higgsfield_references', 'higgsfield_prompt',
+                    'opendev_magi_model', 'opendev_magi_key', 'opendev_magi_prompt', 'opendev_magi_url',
+                    'opendev_magi_reference_count', 'opendev_magi_local_reference', 'opendev_magi_reference_model',
                     'capability_unavailable', 'capability_paused', 'capability_connection_changed',
                     'capability_unsupported', 'preview_expired', 'storage_unavailable', 'submission_unknown', 'provider_error',
                     'audio_music_unsupported', 'audio_mode_required', 'audio_task_unsupported', 'seed_audio_base_url',
@@ -617,6 +687,7 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'revision_conflict', 've
                     'audio_reference_video', 'audio_dubbing_video', 'audio_dubbing_source', 'audio_separation_video',
                     'audio_subtitle_scope', 'audio_subtitle_asset', 'audio_subtitle_transport',
                     'audio_subtitle_encoding', 'audio_subtitle_format', 'audio_subtitle_order', 'audio_subtitle_range',
+                    'audio_subtitle_source', 'audio_video_source',
                     'audio_voice_scope', 'audio_output_video_scope',
                     'seed_audio_storage', 'seed_audio_storage_rejected', 'seed_audio_storage_timeout',
                     'seed_audio_storage_unreachable',

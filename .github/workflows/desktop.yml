@@ -4,7 +4,7 @@ on:
     paths:
       - 'apps/desktop/**'
       - 'apps/api/src/opendirector_api/desktop.py'
-      - 'tests/test_desktop_host.py'
+      - 'tests/python/desktop/test_desktop_host.py'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
 permissions:

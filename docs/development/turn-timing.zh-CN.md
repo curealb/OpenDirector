@@ -8,7 +8,7 @@ Issue #468。本文记录 Assistant“轮次耗时”的含义（Slice A，已�
 
 ### 字段
 
-`agent-runs/conversation.json` 中的每条 assistant 消息可包含：
+`agent-runs/conversations/<conversation_id>.json` 中的每条 assistant 消息可包含：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -20,7 +20,7 @@ Issue #468。本文记录 Assistant“轮次耗时”的含义（Slice A，已�
 
 ### 测量边界
 
-- **起点：**在 `Conversations.update` 的 `begin` 事务内，`durable_json` 成功持久化 begin 之后立即取得。不包含 begin 写入，因此首次持久化的延迟（磁盘慢、等锁、2 秒写入）不会计入 `durationMs`。只有已持久化的轮次才算被接受，且该时刻不依赖写入耗时。写入抛出异常时不记录起点，该轮次也不被接受。重复 begin 会在触碰任何时钟之前以 409 拒绝，因此不会重置运行中轮次的起点。
+- **起点：**在 `Conversations.update` 的 `begin` 事务内，`ConversationIndex.save` 成功持久化 begin 之后立即取得。不包含 begin 写入，因此首次持久化的延迟（磁盘慢、等锁、2 秒写入）不会计入 `durationMs`。只有已持久化的轮次才算被接受，且该时刻不依赖写入耗时。写入抛出异常时不记录起点，该轮次也不被接受。重复 begin 会在触碰任何时钟之前以 409 拒绝，因此不会重置运行中轮次的起点。
 - **终点：**进入 `finish` 更新时，在 finish 写入之前。不包含 finish 写入。finish 写入失败时保留起点，重试仍可记录时长。
 - Job 完成不会延长该窗口。轮次启动的生成 Job 可以比轮次存活更久。
 - 浏览器时钟从不作为依据，界面只格式化后端保存的值。
@@ -99,7 +99,7 @@ PR #469（issue #449）记录一个轮次的时间花在哪里。两项功能度
 | 起点 | `produce()` 入口，早于轮次被接受 | 接受轮次时，位于 `Conversations.update` 的 `begin` 事务内 |
 | 终点 | `produce()` 的 `finally` 开头，发出 finish 更新之前 | 进入 `finish` 更新时 |
 | 单位与命名 | 秒，`turnSeconds` | 整数毫秒，`durationMs` |
-| 存放位置 | `agent-runs/timing/<turn>.json`（不进入对话历史） | `agent-runs/conversation.json` 中的助手消息 |
+| 存放位置 | `agent-runs/timing/<turn>.json`（不进入对话历史） | `agent-runs/conversations/<conversation_id>.json` 中的助手消息 |
 | 读取方 | `scripts/bench_turn_timing.py` | Trace API、Chat 与 Trace 界面 |
 
 两个窗口的终点几乎相同，起点相差 `produce()` 中接受前的工作（校验、模型可用性检查、`begin` 写入），通常为毫秒级，数值不要求完全一致，也不互相推导。各自保留单调时钟：#469 的时钟在 `produce()` 和工具事件账本中，本工作的时钟在 `Conversations.update`，那里是唯一同时看到接受与 finish 写入的位置。持久化不冲突：#469 写独立文件，本工作写消息。UI 不展示 `turnSeconds`，账本不读取 `durationMs`。

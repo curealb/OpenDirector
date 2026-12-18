@@ -1,0 +1,26 @@
+{
+  "OpenMOSS-Team": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/61457b8deff2c9fdb4de4988/N5b9663zQ4uq5_OTNlnmw.png",
+    "sha256": "e2f548796275380e800f1d45b6de0233fea2d694eb1a31b7ca9913d4b46dce34"
+  },
+  "Qwen": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/6215ca5692c0ecfba9186921/hrRM50-6XcdWgg2AKpENG.jpeg",
+    "sha256": "0c74f4f564ec24d5fd552b63efd43a9a85214ab4f6c7951e53c0d4328e5967d0"
+  },
+  "BreezeBlue": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/633dd8032e3612be1bff7216/72keMlFzwbL_RZwV560JD.png",
+    "sha256": "8b81d4091d8d4008eb9f679f3f80b1623e70899260f01a954de7dd3b95e5035b"
+  },
+  "m-a-p": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/6382252f54421460665ec501/oNH4MDqpSiMWJpxbaSLOv.png",
+    "sha256": "dabae2bb22675230a6b0a77ef0c4c520bb43c699645c7656e2d1669eca8a7901"
+  },
+  "MiniMaxAI": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/676e38ad04af5bec20bc9faf/dUd-LsZEX0H_d4qefO_g6.jpeg",
+    "sha256": "4620fb75bcb082cf052911e3e89cb956178a9ad05509539adb8e3b46d3cf0a96"
+  },
+  "Wan-AI": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/67b610677ea7952def8b29c6/N6jQbbeaa_FcUY-wI1dgG.png",
+    "sha256": "38da3343b1b10f639a94db5818f3713973abdbbb20ad29ade5762c68c3d5af10"
+  }
+}

@@ -1,0 +1,36 @@
+[project]
+name = "opendirector-local-omni-runtime"
+version = "1.0.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "httpx==0.29.0",
+    "vllm==0.35.0+cpu",
+    "vllm-metal==0.35.0",
+    "vllm-omni==0.35.0.dev0+gbd7b9d8.cpu",
+    "torch==2.16.0.dev20261130",
+    "torchvision==0.30.0.dev20261130",
+    "torchaudio==2.11.0.dev20261130",
+    "transformers==5.22.2",
+    "diffusers==0.42.1",
+    "huggingface-hub==2.4.0",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+override-dependencies = [
+    "torch==2.16.0.dev20261130",
+    "mlx-lm @ https://github.com/ml-explore/mlx-lm/archive/4cfc6478473b0668ede3eb0cc93f2a9181a15052.zip",
+]
+
+[tool.uv.sources]
+vllm-omni = { url = "https://github.com/vllm-project/vllm-omni/archive/bd7b9d822abb74bca2c407d983368967762521e7.zip" }
+vllm = { url = "https://github.com/vllm-project/vllm/releases/download/v0.35.0/vllm-0.35.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl" }
+vllm-metal = { url = "https://github.com/vllm-project/vllm-metal/releases/download/v0.35.0/vllm_metal-0.35.0-cp312-cp312-macosx_15_0_arm64.whl" }
+torch = { url = "https://download-r2.pytorch.org/whl/nightly/cpu/torch-2.16.0.dev20261130-cp312-cp312-macosx_14_0_arm64.whl" }
+torchvision = { url = "https://download-r2.pytorch.org/whl/nightly/cpu/torchvision-0.30.0.dev20261130-py3-none-macosx_14_0_arm64.whl" }
+torchaudio = { url = "https://download-r2.pytorch.org/whl/nightly/cpu/torchaudio-2.11.0.dev20261130-py3-none-macosx_14_0_arm64.whl" }
+
+[tool.uv.extra-build-variables]
+vllm-omni = { VLLM_OMNI_TARGET_DEVICE = "cpu", VLLM_OMNI_VERSION_OVERRIDE = "0.35.0.dev0+gbd7b9d8.cpu" }
+mlx-lm = { SETUPTOOLS_SCM_PRETEND_VERSION = "0.32.3.dev12+g4cfc64784" }

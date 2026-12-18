@@ -11,9 +11,9 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from opendirector.application.library import Library
-from opendirector.application.subject_library import SubjectLibrary
-from opendirector.application.canvas_sources import CanvasSources
+from opendirector.application.library.library import Library
+from opendirector.application.library.subject_library import SubjectLibrary
+from opendirector.application.creation.canvas_sources import CanvasSources
 from opendirector.media import thumbnails
 
 # Node revisions cover the asset fingerprint, so a revision-addressed URL never

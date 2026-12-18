@@ -1,0 +1,167 @@
+.od-logs {
+  grid-column: 1/-1;
+  min-width: 0;
+  flex: none;
+  font-size: 12px;
+  color: var(--settings-muted);
+}
+.od-logs button,
+.od-logs input,
+.od-logs select {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  padding: 6px 8px;
+  min-width: 0;
+  width: auto;
+  height: auto;
+}
+.od-logs button,
+.od-logs select {
+  cursor: pointer;
+}
+.od-logs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.od-logs button:hover:not(:disabled),
+.od-logs button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: var(--settings-text);
+}
+.od-logs button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.od-logs .od-logs-toggle {
+  margin-right: auto;
+  padding-left: 0;
+  color: var(--settings-text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.od-log-view :is(header, footer, .od-log-tools, .od-log-hint) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 7px;
+}
+.od-log-tools {
+  width: 100%;
+  padding-top: 6px;
+}
+.od-log-view select,
+.od-log-view input[type="search"] {
+  max-width: 100%;
+  background: var(--settings-surface);
+  border: 1px solid var(--settings-border);
+  color: var(--settings-text);
+}
+.od-log-view input[type="search"] {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 8px;
+}
+.od-log-note {
+  line-height: 1.55;
+  padding-block: 5px;
+  font-size: 11px;
+}
+.od-log-hint {
+  line-height: 1.6;
+  color: var(--settings-text);
+}
+.od-log-hint button {
+  color: #ba9fe3;
+}
+.od-log-body {
+  position: relative;
+  padding-block: 11px;
+  border-radius: 9px;
+  background: #1c1c1e;
+}
+.od-log-screen {
+  position: relative;
+  height: calc(7 * 21px);
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: #c5c5ca;
+  font:
+    12.5px/21px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  padding: 0 16px;
+  scrollbar-width: thin;
+}
+.od-log-view[data-large="true"] .od-log-screen {
+  height: 52vh;
+  font-size: 13px;
+  line-height: 1.75;
+}
+.od-log-screen b {
+  display: block;
+  color: #c5b7dc;
+  padding: 6px 0;
+  font-weight: 500;
+}
+.od-log-row {
+  display: flex;
+  min-width: 0;
+}
+.od-log-row span:not(.od-log-text) {
+  width: 4em;
+  text-align: right;
+  padding-right: 1.2em;
+  user-select: none;
+  color: #8a8c98;
+  flex: none;
+}
+.od-log-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.od-log-screen [data-level="error"] .od-log-row {
+  color: #ffaba9;
+}
+.od-log-screen [data-level="warn"] .od-log-row {
+  color: #e7bd85;
+}
+.od-log-row mark {
+  color: #15141a;
+  background: #ffda7d;
+}
+.od-log-empty {
+  padding: 24px;
+  text-align: center;
+  color: #a7a7b0;
+}
+.od-log-body .od-log-resume {
+  position: absolute;
+  bottom: 8px;
+  right: 14px;
+  background: #404046;
+  color: white;
+  border-radius: 20px;
+  box-shadow: 0 2px 8px #0004;
+  padding: 5px 12px;
+}
+.od-log-body .od-log-resume:hover:not(:disabled) {
+  background: #515156;
+  color: white;
+}
+.od-log-view footer {
+  padding-top: 6px;
+}
+.od-log-view footer span:last-of-type {
+  margin-right: auto;
+}

@@ -1,0 +1,143 @@
+name: Mirror release to AtomGit
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to mirror, for example v0.1.8
+        required: true
+        type: string
+      dry_run:
+        description: Print the planned AtomGit release without writing anything
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atomgit-release-${{ github.event.inputs.tag || github.event.release.tag_name || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: >-
+      github.repository == 'ThinkFlowLab/OpenDirector' &&
+      vars.GITCODE_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+      GITCODE_OWNER: ${{ vars.GITCODE_OWNER || 'Allen23333' }}
+      GITCODE_REPO: ${{ vars.GITCODE_REPO || 'OpenDirector' }}
+      GITCODE_API_URL: ${{ vars.GITCODE_API_URL || 'https://api.gitcode.com/api/v5' }}
+      DRY_RUN: ${{ github.event.inputs.dry_run == 'true' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Resolve the published GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unsupported release tag: $TAG" >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          echo "LATEST_TAG=$latest" >> "$GITHUB_ENV"
+          peeled=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG^{}" | cut -f1)
+          direct=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" | cut -f1)
+          sha=${peeled:-$direct}
+          if [ -z "$sha" ]; then
+            echo "Cannot resolve commit for tag $TAG" >&2
+            exit 1
+          fi
+          echo "TAG_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Ensure the AtomGit tag exists
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: skipping the AtomGit tag push."
+            exit 0
+          fi
+          remote="https://atomgit.com/${GITCODE_OWNER}/${GITCODE_REPO}.git"
+          existing=$(git ls-remote "$remote" "refs/tags/$TAG^{}" "refs/tags/$TAG" | cut -f1)
+          if [ -n "$existing" ]; then
+            echo "AtomGit already has tag $TAG."
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+            git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+          fi
+          actual=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if [ "$actual" != "$TAG_SHA" ]; then
+            echo "GitHub tag $TAG points to $actual, expected $TAG_SHA." >&2
+            exit 1
+          fi
+          username=$(curl --fail --silent --show-error --retry 3 \
+            -H "Authorization: Bearer $GITCODE_TOKEN" \
+            "$GITCODE_API_URL/user" | jq -er '.login | strings | select(length > 0)')
+          basic=$(printf '%s' "$username:$GITCODE_TOKEN" | base64 -w0)
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0=http.extraHeader \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+          GIT_TERMINAL_PROMPT=0 \
+            git push "$remote" "refs/tags/$TAG:refs/tags/$TAG"
+          echo "Pushed tag $TAG to AtomGit."
+      - name: Download the GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: skipping asset download."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          if [ "$(jq '.assets | length' "$RUNNER_TEMP/release.json")" -gt 0 ]; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release-assets" --clobber
+          fi
+      - name: Mirror release assets to AtomGit
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(--tag "$TAG" --tag-sha "$TAG_SHA" --release-file "$RUNNER_TEMP/release.json" --latest-tag "${LATEST_TAG:-}")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          else
+            args+=(--assets-dir "$RUNNER_TEMP/release-assets")
+          fi
+          python scripts/release/mirror_to_atomgit.py "${args[@]}"
+      - name: Refresh the website after the mirror
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            exit 0
+          fi
+          if [ "$(jq -r '.prerelease' "$RUNNER_TEMP/release.json")" = "true" ]; then
+            echo "Skipping website refresh for a prerelease."
+            exit 0
+          fi
+          if [ "$TAG" != "${LATEST_TAG:-}" ]; then
+            echo "Skipping website refresh: $TAG is not the latest GitHub release."
+            exit 0
+          fi
+          gh workflow run website.yml --ref main

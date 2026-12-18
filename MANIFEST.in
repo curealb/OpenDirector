@@ -1,8 +1,13 @@
+include LICENSE NOTICE scripts/check-brand-assets.ts apps/web/brandAssets.ts apps/web/artwork.json apps/web/webNotices.ts
 include build_backend.py setup.py pyproject.toml README.md README.zh-CN.md
-include package.json package-lock.json index.html tsconfig.json vite.config.ts .nvmrc
-recursive-include src *
+include package.json package-lock.json apps/web/index.html tsconfig.json vite.config.ts .nvmrc
+recursive-include apps/web/src *
 recursive-include packages/core/src *.py
-recursive-include packages/core/src/opendirector/application/motion_runtime *
+include packages/core/src/opendirector/domain/local-model-recipes.json
+include packages/core/src/opendirector/domain/download-sources.toml
+recursive-include packages/core/src/opendirector/domain/local-omni-runtime *.toml *.lock *.yaml
+recursive-include packages/core/src/opendirector/domain/local-cuda-runtime *.toml *.lock runtime.json
+recursive-include packages/core/src/opendirector/application/motion/motion_runtime *
 recursive-include apps/api/src *.py
 include apps/api/src/opendirector_api/example-canvases.json
 recursive-include packages/agent/skills *
@@ -12,4 +17,4 @@ prune node_modules
 prune dist
 prune build
 
-recursive-include public/fonts *
+recursive-include apps/web/public/fonts *

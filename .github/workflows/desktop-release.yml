@@ -9,8 +9,12 @@ on:
         description: Existing release tag (for example, v0.1.4)
         required: true
         type: string
+      source-run-id:
+        description: Original tag-push release run ID for installer and wheel recovery
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -22,38 +26,71 @@ env:
 
 jobs:
   installers:
+    if: inputs.source-run-id == ''
     uses: ./.github/workflows/desktop-installers.yml
     with:
       release-tag: ${{ inputs.tag || github.ref_name }}
 
   wheels:
-    if: github.repository == 'ThinkFlowLab/OpenDirector' && github.event_name == 'push' && !github.event.deleted
+    if: >-
+      inputs.source-run-id != '' ||
+      (github.repository == 'ThinkFlowLab/OpenDirector' && github.event_name == 'push' && !github.event.deleted)
     uses: ./.github/workflows/pypi-wheels.yml
+    with:
+      release-tag: ${{ inputs.tag || github.ref_name }}
+      source-run-id: ${{ inputs.source-run-id || '' }}
     secrets:
       TEST_PYPI_API_TOKEN: ${{ secrets.TEST_PYPI_API_TOKEN }}
 
   attach-installers:
     name: Attach release artifacts
     needs: [installers, wheels]
-    if: ${{ !cancelled() && needs.installers.result == 'success' && (needs.wheels.result == 'success' || needs.wheels.result == 'skipped') }}
+    if: >-
+      !cancelled() &&
+      ((inputs.source-run-id != '' && needs.wheels.result == 'success') ||
+      (inputs.source-run-id == '' && needs.installers.result == 'success' &&
+      (needs.wheels.result == 'success' || needs.wheels.result == 'skipped')))
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: needs.wheels.result == 'success'
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: desktop-dmg
           path: release-assets
+          run-id: ${{ inputs.source-run-id || github.run_id }}
+          github-token: ${{ inputs.source-run-id && github.token || '' }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: desktop-windows
           path: release-assets
+          run-id: ${{ inputs.source-run-id || github.run_id }}
+          github-token: ${{ inputs.source-run-id && github.token || '' }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: needs.wheels.result == 'success'
         with:
           pattern: pypi-wheel-*
           path: release-assets
           merge-multiple: true
+          run-id: ${{ inputs.source-run-id || github.run_id }}
+          github-token: ${{ inputs.source-run-id && github.token || '' }}
+      - name: Verify release asset checksums
+        working-directory: release-assets
+        run: |
+          for installer in ./*.dmg ./*.exe; do
+            test -s "$installer.sha256"
+          done
+          sha256sum --check --strict ./*.sha256
+      - name: Verify the wheel set before attaching it
+        if: needs.wheels.result == 'success'
+        env:
+          VERIFIED_WHEEL_HASHES: ${{ needs.wheels.outputs.wheel-hashes }}
+        run: python3 -m scripts.ci.release_wheel_hashes release-assets
       - name: Attach the verified artifacts to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,10 +125,13 @@ jobs:
           pattern: pypi-wheel-*
           path: release-wheels
           merge-multiple: true
+          run-id: ${{ inputs.source-run-id || github.run_id }}
+          github-token: ${{ inputs.source-run-id && github.token || '' }}
       - run: python -m pip install twine
       - name: Upload the verified wheels to PyPI
         shell: bash
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: python scripts/ci/pypi_release.py pypi "$VERSION" release-wheels
+          VERIFIED_WHEEL_HASHES: ${{ needs.wheels.outputs.wheel-hashes }}
+        run: python -m scripts.ci.pypi_release pypi "$VERSION" release-wheels

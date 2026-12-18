@@ -16,7 +16,7 @@ import msvcrt
 import os
 from pathlib import PureWindowsPath
 
-from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.execution_files import ExecutionFileInputError
 
 
 class UnicodeString(c.Structure):
@@ -103,7 +103,7 @@ def validate_path(path):
             _validate_component(part)
 
 
-def _open_relative(parent, name, *, directory=False, create=False):
+def _open_relative(parent, name, *, directory=False, create=False, execution_path=False):
     length = _validate_component(name)
     buffer = c.create_unicode_buffer(name)
     text = UnicodeString(length, length + 2, c.cast(buffer, w.LPWSTR))
@@ -114,7 +114,10 @@ def _open_relative(parent, name, *, directory=False, create=False):
         c.byref(status), None, 0, SHARE_READ, 2 if create else 1,
         OPEN_REPARSE_POINT | SYNCHRONOUS_IO | (1 if directory else 0), None, 0)
     if result < 0:
-        raise c.WinError(native.RtlNtStatusToDosError(result))
+        failure = c.WinError(native.RtlNtStatusToDosError(result))
+        if execution_path and isinstance(failure, FileNotFoundError):
+            failure.missing_execution_path = True
+        raise failure
     return handle.value
 
 
@@ -156,14 +159,14 @@ def open_file(work, parts, create):
         # during normal asset registration; no sharing protections are relaxed.
         parent = root.value
         for part in parts[:-1]:
-            parent = _open_relative(parent, part, directory=True)
+            parent = _open_relative(parent, part, directory=True, execution_path=True)
             stack.callback(kernel.CloseHandle, parent)
             _attributes(parent)
-        handle = _open_relative(parent, parts[-1], create=create)
+        handle = _open_relative(parent, parts[-1], create=create, execution_path=True)
         stack.callback(kernel.CloseHandle, handle)
         try:
             if _attributes(handle) & DIRECTORY or kernel.GetFileType(handle) != 1:
-                raise ProjectError('发布产物必须是非空普通文件。')
+                raise ExecutionFileInputError('发布产物必须是非空普通文件。')
             duplicate = w.HANDLE()
             process = kernel.GetCurrentProcess()
             if not kernel.DuplicateHandle(process, handle, process, c.byref(duplicate), 0, False, 2):

@@ -64,7 +64,7 @@ try {
     await page.goto(base + "/" + mode);
     const fixture = await page.evaluate(async (unified) => {
       const { createDocument, createNode } =
-        await import("/src/canvas/model.ts");
+        await import("/src/features/providers/model.ts");
       const { importWorkspaceDocument } =
         await import("/src/backend/workspace.ts");
       const { releaseBackendProject } =

@@ -5,8 +5,9 @@ import hashlib
 import json
 import re
 from typing import Annotated, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
@@ -117,7 +118,7 @@ class PlanStepInput(BaseModel):
     _non_blank = field_validator('content')(_require_non_blank)
 
 
-PlanStep = PlanStepInput | Annotated[str, Field(min_length=1, max_length=1000)]
+PlanStep = PlanStepInput | Annotated[str, Field(min_length=1, max_length=1000), AfterValidator(_require_non_blank)]
 
 
 class PlanDraftInput(BaseModel):
@@ -135,6 +136,13 @@ class AskUserInput(BaseModel):
     questions: list[QuestionItemModel] = Field(min_length=1, max_length=4, description='1 to 4 questions in this decision group.')
     stage: str = Field(default='planning', min_length=1, max_length=80, description='Logical task stage.')
     plan: PlanDraftInput | str | None = Field(default=None, description='Optional current plan summary or structured plan draft.')
+
+    _non_blank = field_validator('stage')(_require_non_blank)
+
+    @field_validator('plan')
+    @classmethod
+    def _non_blank_plan(cls, value: PlanDraftInput | str | None) -> PlanDraftInput | str | None:
+        return _require_non_blank(value) if isinstance(value, str) else value
 
     @model_validator(mode='after')
     def _unique_question_ids(self) -> AskUserInput:
@@ -160,6 +168,8 @@ class CompleteStepInput(BaseModel):
     stepId: str = Field(min_length=1, max_length=120, description='Plan step ID such as step-1.')
     summary: str = Field(min_length=1, max_length=2000, description='Concise verified outcome of this read or inspection step.')
 
+    _non_blank = field_validator('stepId', 'summary')(_require_non_blank)
+
 
 class AnswerItemInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -182,7 +192,20 @@ class PlanConfirmInput(BaseModel):
 class PlanAdjustInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     planRevision: int = Field(ge=1)
+    expectedTurnId: UUID | None = Field(
+        default=None, description='Current planning or answer continuation turn for an explicit step selection.',
+    )
     prompt: str | None = Field(default=None, max_length=PROMPT_MAX_LENGTH)
+    steps: list[PlanStep] | None = Field(
+        default=None, max_length=50, description='Ordered steps. A string denotes a write step.',
+    )
+    retainStepIds: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, max_length=50,
+        description='IDs of unaffected executed steps in planRevision. An empty list starts fresh.',
+    )
+
+
+_PLAN_STEP_LINE = re.compile(r'(?P<marker>[-*+]|\d+[.)、])(?P<gap>\s+)(?P<content>.+)')
 
 
 def extract_plan_steps(text: str) -> list[str]:
@@ -191,9 +214,9 @@ def extract_plan_steps(text: str) -> list[str]:
         line = raw_line.strip()
         if not line or line == '[opendirector-replies]: #':
             continue
-        match = re.match(r'^(?:[-*+]|\d+[.)、])\s+(.+)$', line)
+        match = _PLAN_STEP_LINE.fullmatch(line)
         if match:
-            step = match.group(1).strip()
+            step = match['content'].strip()
             if step and len(step) <= 500:
                 steps.append(step)
         if len(steps) >= 20:
@@ -301,7 +324,7 @@ def normalize_answers(questions: list[dict], submitted: list[AnswerItemInput]) -
 
 
 def capture_related_versions(snapshot_dict: dict, task: dict) -> list[dict]:
-    """Capture explicit plan and referenced-asset versions without binding unrelated canvas moves."""
+    """Capture explicit plan and asset versions. Every referenced asset must be available."""
     versions: list[dict] = [{
         'objectType': 'plan',
         'id': str(task['taskId']),
@@ -309,18 +332,16 @@ def capture_related_versions(snapshot_dict: dict, task: dict) -> list[dict]:
         'fingerprint': None,
     }]
     assets_by_id = {str(item['id']): item for item in snapshot_dict.get('assets', [])}
-    seen_assets: set[str] = set()
-    for asset_id in task.get('referencedAssetIds', []):
-        aid = str(asset_id)
-        asset = assets_by_id.get(aid)
-        if asset is not None and aid not in seen_assets:
-            seen_assets.add(aid)
-            versions.append({
-                'objectType': 'asset',
-                'id': aid,
-                'revision': int(asset['revision']),
-                'fingerprint': asset.get('fingerprint'),
-            })
+    for asset_id in dict.fromkeys(map(str, task.get('referencedAssetIds', []))):
+        asset = assets_by_id.get(asset_id)
+        if asset is None or asset.get('trashedAt'):
+            raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+        versions.append({
+            'objectType': 'asset',
+            'id': asset_id,
+            'revision': int(asset['revision']),
+            'fingerprint': asset.get('fingerprint'),
+        })
     return versions
 
 
@@ -333,6 +354,7 @@ def related_versions_valid(snapshot_dict: dict, task: dict | None, decision: dic
         for item in snapshot_dict.get('assets', [])
         if not item.get('trashedAt')
     }
+    unversioned_asset_ids = set(map(str, task.get('referencedAssetIds', [])))
     for entry in decision.get('relatedVersions', []):
         kind = entry['objectType']
         expected_rev = entry.get('revision')
@@ -340,14 +362,16 @@ def related_versions_valid(snapshot_dict: dict, task: dict | None, decision: dic
             if str(task['taskId']) != str(entry['id']) or int(task.get('planRevision', 0)) != int(expected_rev or 0):
                 return False
         elif kind == 'asset':
-            target = assets_by_id.get(str(entry['id']))
+            asset_id = str(entry['id'])
+            target = assets_by_id.get(asset_id)
             if target is None:
                 return False
             if expected_rev is not None and int(target['revision']) != int(expected_rev):
                 return False
             if entry.get('fingerprint') and target.get('fingerprint') != entry['fingerprint']:
                 return False
-    return True
+            unversioned_asset_ids.discard(asset_id)
+    return not unversioned_asset_ids
 
 
 def build_continuation_prompt_block(task: dict, decision: dict) -> str:
@@ -405,7 +429,7 @@ def build_continuation_prompt_block(task: dict, decision: dict) -> str:
 
 
 def build_execution_prompt_block(task: dict) -> str:
-    """Render S2's approved execution checkpoint, including its stored operation IDs.
+    """Render the approved execution checkpoint, including any stored step operation IDs.
 
     The caller must claim execution and populate step operation IDs first;
     rendering this context does not grant permission or derive write identity.

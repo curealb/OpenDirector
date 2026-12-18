@@ -1,7 +1,14 @@
+import { webNotices } from "./apps/web/webNotices";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import { build as esbuild } from "esbuild";
+
+const REPO_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const WEB_ROOT = path.join(REPO_ROOT, "apps", "web");
 
 const MOTION_THREE_ASSET_PATH = "assets/motion-templates/three.min.js";
 const MOTION_THREE_LICENSE_PATH = "assets/motion-templates/LICENSE";
@@ -78,6 +85,34 @@ function motionThreeBundlePlugin(): Plugin {
   return {
     name: "opendirector-motion-three-bundle",
     configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url && (req.url.startsWith("/tests/") || req.url.startsWith("/node_modules/.vite/"))) {
+          const [pathname, query = ""] = req.url.split("?", 2);
+          const abs = path.resolve(REPO_ROOT, pathname.slice(1));
+          if (pathname.startsWith("/tests/") && pathname.endsWith(".html") && abs.startsWith(path.join(REPO_ROOT, "tests") + path.sep)) {
+            readFile(abs, "utf8")
+              .then((raw) => server.transformIndexHtml(req.url ?? pathname, raw))
+              .then((html) => {
+                res.statusCode = 200;
+                res.setHeader("Content-Type", "text/html; charset=utf-8");
+                res.end(html);
+              })
+              .catch((err) => {
+                if (err && (err as NodeJS.ErrnoException).code === "ENOENT") {
+                  res.statusCode = 404;
+                  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+                  res.end("Not Found");
+                  return;
+                }
+                next(err);
+              });
+            return;
+          }
+          const posixAbs = abs.replaceAll("\\", "/");
+          req.url = `/@fs/${posixAbs.replace(/^\/+/, "")}${query ? `?${query}` : ""}`;
+        }
+        next();
+      });
       server.middlewares.use(serveBundle);
     },
     configurePreviewServer(server) {
@@ -121,6 +156,7 @@ const api: Record<string, ProxyOptions> = {
 
 // Machine-local toolchains and project data are not frontend source files.
 const ignoredDirectories = [
+  "**/.cache/**",
   "**/.toolchain/**",
   "**/.venv/**",
   "**/projects/**",
@@ -128,10 +164,17 @@ const ignoredDirectories = [
 ];
 
 export default defineConfig({
-  plugins: [react(), motionThreeBundlePlugin()],
+  root: WEB_ROOT,
+  publicDir: "public",
+  plugins: [webNotices(REPO_ROOT), react(), motionThreeBundlePlugin()],
+  build: {
+    outDir: path.join(REPO_ROOT, "dist"),
+    emptyOutDir: true,
+  },
   server: {
     host: "127.0.0.1",
     port: 5173,
+    fs: { allow: [REPO_ROOT] },
     proxy: api,
     watch: { ignored: ignoredDirectories },
   },

@@ -66,6 +66,16 @@ Currently [`ci.yml`](../../.github/workflows/ci.yml) enables static checks on PR
 
 Browser lanes are owned only by [`tests/browser/manifest.json`](../../tests/browser/manifest.json); plugin checks remain path-filtered. Real-engine, provider and GPU lanes are follow-up plans. Human UX smoke, quality samples and manual browser checks stay outside default CI. L5 remains follow-up stability work for weekly or pre-release execution.
 
+<a id="release-checks-contract"></a>
+
+## Release checks 约束 / Release checks contract
+
+| 约束 / Rule | 验收 / Acceptance |
+| --- | --- |
+| **稳定门禁 / Stable required check.** 保留 `checks / checks` 作为 Ruleset 入口。汇总只读取 GitHub `needs` 提供的 job 状态和静态范围判定。 / Keep `checks / checks` as the Ruleset entry point. The aggregate reads upstream job results and the static scope decision through GitHub `needs`. | 任一必跑 job 失败、取消或意外跳过时，汇总失败。只有范围判定或调用方配置明确允许时，才接受跳过。 / Fail the aggregate on failure, cancellation or an unexpected skip. Accept a skip only when the scope decision or caller configuration authorizes it. |
+| **测试分片独立 / Independent test shards.** 每个测试 job 在本 job 内准备输入、执行测试、核对结果。JUnit 和耗时报告供诊断，测试与汇总门禁均不以其他 job 的测试产物为输入。 / Prepare inputs, run tests and verify results within the owning job. JUnit and timing reports support diagnostics. Test jobs and the aggregate consume no test artifacts from other jobs. | 更改重跑逻辑时，用 GitHub Actions 的 `Re-run failed jobs` 验证已通过的 job 状态可复用，重跑通过后汇总也通过。 / When changing retry behavior, verify in GitHub Actions that `Re-run failed jobs` reuses successful job results and the aggregate passes after the failed job succeeds. |
+| **覆盖归属 / Coverage ownership.** 按[分片登记](#python-shard-registration)在同一个 job 内核对完整清单，确保每个测试模块恰好分配一次，代表用例仍在必测范围内。全量执行时，由各分片确认自己的代表用例通过。 / Follow [shard registration](#python-shard-registration) to audit the full inventory in one job. Assign each test module exactly once, keep required representatives in scope, and verify representatives in their owning shards in full runs. | 核对漏文件、重复文件和代表用例。文件归属与代表用例核对只能证明这两个范围；逐用例 ID 一致性需要对照实际分片的收集结果。 / Verify missing and duplicate file assignments and the required representatives. A claim of exact test ID parity requires comparing the actual shard collections. |
+
 ## PR 前轻量静态检查 / Lightweight checks before a PR
 
 静态工具独立安装，不需要安装应用、模型、ffmpeg 或浏览器。使用 Python 3.11+；Windows 可将下方 `python` 替换为 `.venv/Scripts/python.exe`。在仓库根目录执行：
@@ -110,7 +120,11 @@ main push、手动运行和 nightly 保持完整检查；`merge_group` 已接入
 
 Main pushes, manual runs and nightly retain full checks. Merge groups use the same full gate; Python ready selection remains disabled. When heavy checks are required, Python (imports, contracts, full pytest and bundled OpenCode), frontend/build/wheel and browser jobs run in parallel with browser fail-fast disabled; one failure does not cancel other journeys.
 
-最终 `checks` 汇总保留现有必需检查名称并始终执行。只有 static 成功且提供明确的 `docs_only`、正数变更路径数、PR / merge-group 事件和跳过决定时，才接受三条重检查线的 skipped；汇总会报告依据。任何失败、取消、意外跳过、无效决定或缺失回执仍失败。只有调用方显式关闭静态检查时，static 自身才允许 skipped，且此时必须跑重检查。静态失败造成的依赖跳过不能通过汇总。
+`windows-cli` 在 Windows 和 Python 3.14 上安装锁定依赖，运行 `python -m pytest tests/python/desktop/test_launcher.py -q`（限时 15 分钟）。它启动安装后的 `opendirector.exe serve`，检查首页和健康接口，并单独验证父进程管道打开时 API 能启动、管道关闭后能退出。同一任务还用真实子进程模拟 `taskkill` 超时、非零退出和未能终止进程，验证停止后可继续使用会话。该检查独立于桌面安装包的路径筛选。
+
+The `windows-cli` job installs locked dependencies on Windows with Python 3.14 and runs `python -m pytest tests/python/desktop/test_launcher.py -q` with a 15-minute job timeout. It launches the installed `opendirector.exe serve`, checks the home page and health endpoint, and separately verifies API readiness with the parent pipe open and shutdown on EOF. It also starts a real child and simulates a taskkill timeout, a nonzero exit and an ineffective success to verify that the conversation can resume. Desktop installer path filters do not affect this job.
+
+最终 `checks` 汇总保留现有必需检查名称并始终执行。只有 static 成功且提供明确的 `docs_only`、正数变更路径数、PR / merge-group 事件和跳过决定时，才接受重检查线的 skipped；汇总会报告依据。任何失败、取消、意外跳过、无效决定或缺失回执仍失败。只有调用方显式关闭静态检查时，static 自身才允许 skipped，且此时必须跑重检查。静态失败造成的依赖跳过不能通过汇总。
 
 The final `checks` aggregate preserves its required-check name and always runs. Only successful static checks with an explicit `docs_only` decision, a positive changed-path count and a PR or merge-group event can authorize skipped heavy lanes; the summary reports that evidence. Failures, cancellations, unexpected skips, invalid decisions and missing receipts still fail. Only an explicitly disabled static lane may itself be skipped, in which case heavy lanes must run. Dependency skips after static failure cannot pass the aggregate.
 
@@ -171,11 +185,28 @@ Local checks verify workflow syntax, trigger/permission boundaries and rejection
 
 ## Python 分层与迁移 / Python layers and transition
 
+<a id="python-shard-registration"></a>
+
+### Python 分片登记 / Python shard registration
+
+新增、重命名或删除 `tests/test_*.py` 时，检查 [`scripts/ci/python_shards.json`](../../scripts/ci/python_shards.json) 解析后的分片归属。未显式列出的模块自动归入默认 `core` 分片；需要 `agent-cli` 或 `media` 的模块应按依赖和职责显式登记。更新已登记模块的重命名或删除，并保持文件路径按字母排序。在已安装测试依赖的环境中，从仓库根目录运行以下检查；`core` 应替换为实际受影响的分片。
+
+When adding, renaming or deleting `tests/test_*.py`, check the resolved assignments from [`scripts/ci/python_shards.json`](../../scripts/ci/python_shards.json). Unlisted modules are discovered into the default `core` shard. Explicitly list modules requiring `agent-cli` or `media` according to dependencies and responsibility; update listed paths when renaming or deleting them and keep paths alphabetically ordered. Run these checks from the repository root with test dependencies installed; replace `core` with the affected shard.
+
+```sh
+python -m pytest tests/test_ci_layers.py::test_repo_python_shards_manifest_covers_every_test_module_once -q --tb=short
+python scripts/ci/check_test_layers.py --list-shard core
+```
+
+第一条检查解析后的清单是否恰好包含每个模块一次；第二条显示 CI 分片实际选择的文件，需确认目标模块出现在预期分片。继续执行受影响的测试；清单检查通过不代表测试通过，本地测试通过也不代表已登记进 CI。如果完整清单检查失败，对照目标基线区分本次遗漏与已有缺口，修复本次遗漏并为其他缺口附上跟踪记录，保留失败结论。
+
+The first command checks that the resolved inventory contains every module exactly once; the second shows the files selected for a CI shard, which must include the intended modules. Also execute the affected tests: inventory success does not prove test success, and local test success does not prove CI registration. If the inventory fails, compare with the target base, fix omissions introduced by the change, link tracking records for other gaps, and retain the failed result.
+
 ### 耗时证据 / Timing evidence
 
-Python CI 为全量套件和独立 bundled OpenCode 回归分别保存 JUnit XML、`--durations=50` 日志，以及 `--ci-profile` 生成的 JSON/Markdown；从运行的 `python-test-evidence-<attempt>` artifact 下载，保存 14 天。JSON 记录 SHA、系统、Python/pytest 版本、筛选条件、逐用例 setup/call/teardown 耗时、结果、显式层级与未标记默认归属，不记录 stdout、失败正文或局部变量。
+各 Python 分片与独立的原生 CLI 检查分别记录 `--durations=50` 日志，并将 JUnit XML 和 `--ci-profile` 生成的 JSON/Markdown 上传为诊断产物，保留 14 天。产物名为 `python-test-evidence-<shard>-<attempt>` 和 `python-native-evidence-<attempt>`。JSON 记录 SHA、系统、Python/pytest 版本、筛选条件、逐用例 setup/call/teardown 耗时、结果、显式层级与未标记默认归属，不记录 stdout、失败正文或局部变量。
 
-Python CI saves separate JUnit XML, `--durations=50` logs and opt-in `--ci-profile` JSON/Markdown for the main suite and bundled OpenCode regression. Download `python-test-evidence-<attempt>` from the run; retention is 14 days. JSON records SHA, OS, Python/pytest versions, selection, per-test setup/call/teardown timings, outcomes, explicit layers and transitional defaults. It excludes stdout, failure text and local variables.
+Each Python shard and the native CLI job log `--durations=50` and upload JUnit XML and `--ci-profile` JSON/Markdown for diagnostics. The artifacts are named `python-test-evidence-<shard>-<attempt>` and `python-native-evidence-<attempt>` and retained for 14 days. JSON records SHA, OS, Python/pytest versions, selection, per-test setup/call/teardown timings, outcomes, explicit layers and transitional defaults. It excludes stdout, failure text and local variables.
 
 ```sh
 python -m pytest tests -q -ra --durations=50 --junitxml=test-results/python.xml --ci-profile=test-results/python.json
@@ -191,15 +222,15 @@ First identify mandatory PR representatives for each critical capability, then r
 
 ```sh
 # Full collection only: verify selection accounting without claiming execution.
-python -m pytest tests --collect-only -qq --ci-profile=test-results/inventory.json
-python scripts/ci/check_test_layers.py --profile test-results/inventory.json
+python -m pytest tests --collect-only -qq -m cpu --ci-profile=test-results/inventory.json
+python scripts/ci/check_test_layers.py --profile test-results/inventory.json --check-shards
 # After a completed full run: also require all PR representatives to have passed.
 python scripts/ci/check_test_layers.py --profile test-results/python.json --require-executed
 ```
 
-分层核对要求完整、无 `-m` / `-k` 的 `tests/` 清单，校验所有 ID 唯一、三层无重叠且未标记归 ready、每项代表仍存在且属于 ready，并核对导出脚本仍在浏览器 gate。只有要求执行证据时才把代表用例的 skip / 未执行判为失败。当前 CI 对默认全量调用运行该核对；后续切换子集时必须保留独立的完整收集核对，不能拿子集清单证明全量覆盖守恒。
+CI 在 `core` 中用完整 CPU 清单核对用例 ID、层级、代表用例、浏览器 gate 和分片归属。即使调用方指定了运行子集，静态核对仍使用完整清单。全量运行时，各分片还检查本 job 的代表用例是否通过。汇总门禁只读取 job 状态，因此只重跑失败 job 时可以复用先前已通过的分片结果。
 
-The audit requires a full tests/ inventory without `-m` or `-k`, rejects duplicate/missing IDs and overlapping marks, retains unmarked cases in ready, checks each representative and the export browser gate. Requiring execution evidence also rejects skipped/unexecuted representatives. CI audits the current full/default invocation; future subset activation must retain a separate full-collection audit rather than claim whole-suite conservation from a subset.
+The `core` job audits test IDs, layers, representatives, the browser gate and shard assignments against the full CPU inventory, even when the caller selects a subset for execution. In full runs, each shard also verifies that its own representatives passed. The required check reads job results alone, so a failed-job rerun can reuse earlier successful shards.
 
 只用 `complete: true`、`exit_status: 0` 且平台、运行阶段和环境可比的样本分析正常耗时；保留失败和不完整样本作诊断，不把它们当成提速证据。全量和独立 CLI 回归分开分析，不能把同一用例的 skip 与另一次执行混为一条。安装耗时从 CI 步骤读取，不包含在 pytest 的模块累计时间里。被硬超时终止的运行可能只留下 `complete: false` 的初始清单，甚至来不及上传，不能按零耗时计算。
 
@@ -228,6 +259,10 @@ python -m pytest tests -q -ra -m nightly
 
 Initial classification: deterministic CLI discovery is ready; native-runtime subprocess/gateway integration is merge; opt-in installed DeepSeek/JiuwenSwarm engine and media acceptance is nightly, retaining existing environment skips. The dedicated bundled OpenCode regression against a local mock model remains unchanged regardless of marks. Unmarked cases stay in the transitional ready subset and the flake watchlist is unchanged; these initial modules do not establish completed suite-wide classification.
 
+三维白模测试在 `ready` 层保留每种容器和帧率的代表组合、两种时间戳抖动场景及人物帧超限拒绝。其余组合、另外两种抖动场景和内存峰值测试标记为 `nightly`。当前 PR 仍执行全部 CPU 用例。
+
+Video blockout keeps each container and frame rate represented in `ready`, along with two timestamp jitter cases and rejection above the person-frame limit. The other combinations, two more jitter cases, and the peak memory test carry the `nightly` mark. PRs still run the full CPU suite.
+
 ## 输入数量与助手参数 / Input counts and assistant parameters
 
 火山 Seedance 的生成能力查询应使用配置前缀下的 `/contents/generations/tasks`，包含文生视频和图生视频；未检查网关时状态保持 unknown，不能显示为适配器未匹配，也不能宣称真实生成已通过。运行 `python -m pytest tests/test_ark_availability.py tests/test_creation_parameters.py -k 'ark or seedance' -q`，核对 JSON 参数名、首帧用途、路由前缀及实际任务提交。该生成路径不代表独立视频工具已具备 Ark 适配器。
@@ -248,12 +283,29 @@ The image browser workflow covers pinned, followed and mixed references. With an
 
 ## Agent 原生视觉读取 / Agent native visual inspection
 
-发布检查使用真实 Bundled、OpenCode、Codex、Claude Code、JiuwenSwarm 和 DeepSeek Harness CLI 以及本地模型夹具，检查原图和 FFmpeg 抽帧是否以正确顺序作为可解码图片到达模型。Bundled 还检查纯文本模型不会收到图片。CI 安装固定版本的外部 CLI，所需 CLI 缺失即失败。Pi 和 Antigravity 不在此门禁内：它们依赖 release CI 未提供的本机服务商凭证或账号登录。
+发布检查使用真实 Bundled、OpenCode、Codex、Claude Code、JiuwenSwarm、DeepSeek Harness 和 WorkBuddy Code CLI 以及本地模型夹具，检查原图和 FFmpeg 抽帧是否以正确顺序作为可解码图片到达模型。Bundled 还检查纯文本模型不会收到图片。CI 安装固定版本的外部 CLI，所需 CLI 缺失即失败。Pi 和 Antigravity 不在此门禁内：它们依赖 release CI 未提供的本机服务商凭证或账号登录。
 
-Release checks use the real Bundled, OpenCode, Codex, Claude Code, JiuwenSwarm and DeepSeek Harness CLIs with local model fixtures. They verify that decodable pixels from the still and FFmpeg frame reach the model in order. The Bundled check also verifies that a text-only model receives no pixels. CI installs pinned external CLI versions and fails if a required CLI is unavailable. Pi and Antigravity stay out of this gate: they need provider credentials or an account sign-in that release CI does not provision.
+Release checks use the real Bundled, OpenCode, Codex, Claude Code, JiuwenSwarm, DeepSeek Harness and WorkBuddy Code CLIs with local model fixtures. They verify that decodable pixels from the still and FFmpeg frame reach the model in order. The Bundled check also verifies that a text-only model receives no pixels. CI installs pinned external CLI versions and fails if a required CLI is unavailable. Pi and Antigravity stay out of this gate: they need provider credentials or an account sign-in that release CI does not provision.
+
+在 `python-native` 中，只有推送到 `main` 时才写入两份 Harness 缓存。PR 分别恢复 Node CLI 和 JiuwenSwarm 虚拟环境。任一缓存未命中、入口不可执行或文件校验失败时，CI 只重装对应工具。连续校验失败时，请删除对应的 Actions 缓存，让下次主分支推送重建。可在两个 Restore 步骤中查看下载耗时，在 Install 步骤中查看校验或安装耗时。
+
+Only pushes to `main` populate the two Harness caches in `python-native`. PRs restore the Node CLIs and the JiuwenSwarm virtual environment independently. A miss, a missing executable or a failed checksum rebuilds the affected tools. For repeated checksum failures, delete the affected Actions cache so the next main push can repopulate it. The Restore steps show download times. The Install step logs verification or installation times.
+
+升级 CLI 时，在 `scripts/ci/native-harness` 更新相应清单，再运行对应命令生成锁文件。
+
+To upgrade a CLI, edit its manifest in `scripts/ci/native-harness` and run the matching lock command there.
 
 ```bash
-OPENDIRECTOR_HARNESS_CI=1 python -m pytest tests/test_agent_visual_gate.py::test_harness_native_visual_input
+npm install --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org
+uv pip compile requirements.in --python-version 3.12 --python-platform x86_64-manylinux_2_35 --no-annotate --no-header -o requirements.lock
+```
+
+在仓库根目录运行本地模型夹具回归，确保各 CLI 已在 `PATH` 中。
+
+Run the local model fixture regression from the repository root with the CLIs on `PATH`.
+
+```bash
+OPENDIRECTOR_HARNESS_CI=1 python -m pytest tests/python/agent/test_agent_visual_gate.py::test_harness_native_visual_input
 ```
 
 真实模型验收单独执行，使用隔离工程和合成素材。所选运行时的安装、认证或视觉能力不可用时，验收失败。
@@ -261,12 +313,27 @@ OPENDIRECTOR_HARNESS_CI=1 python -m pytest tests/test_agent_visual_gate.py::test
 Run the live model acceptance separately. It uses temporary projects and synthetic media and fails if a requested runtime's installation, authentication or visual input is unavailable.
 
 ```bash
-OPENDIRECTOR_VISUAL_GATE=all python -m pytest tests/test_agent_visual_gate.py -k live_runtime_visual_input
+OPENDIRECTOR_VISUAL_GATE=all python -m pytest tests/python/agent/test_agent_visual_gate.py -k live_runtime_visual_input
 ```
 
 可将 `all` 换成逗号分隔的运行时 ID。Bundled 从环境读取 `OPENDIRECTOR_VISUAL_GATE_URL`、`OPENDIRECTOR_VISUAL_GATE_MODEL` 和可选的 `OPENDIRECTOR_VISUAL_GATE_KEY`。其他运行时使用已配置的原生账户和模型，可用 `OPENDIRECTOR_VISUAL_GATE_<RUNTIME>_MODEL` 指定模型。JiuwenSwarm 的视觉模型可在原生 `model_client_config` 中声明 `supports_vision: true`。
 
 Replace `all` with comma-separated runtime IDs to select a subset. Bundled reads `OPENDIRECTOR_VISUAL_GATE_URL`, `OPENDIRECTOR_VISUAL_GATE_MODEL` and the optional `OPENDIRECTOR_VISUAL_GATE_KEY` from the environment. Other runtimes use their configured native accounts and models, with `OPENDIRECTOR_VISUAL_GATE_<RUNTIME>_MODEL` available as an override. JiuwenSwarm vision models can declare `supports_vision: true` in the native `model_client_config`.
+
+<a id="metal-linux-coverage"></a>
+## Metal 与 Linux 模型覆盖 / Metal and Linux model coverage
+
+默认在同一 PR 内交付新增的 Metal 模型及其 Linux CUDA 实现。按模型 ID、媒体类型、操作和参考音频能力检查单向包含关系。Linux 可以独有模型，配方 ID、权重布局、显存策略和启动参数可以不同。仅在 Linux 显示不可用的 Metal 卡片不算支持。
+
+Ship new Metal models and their Linux CUDA implementations in the same PR by default. Compare model IDs, media kinds, operations and reference audio in one direction. Linux can have additional models and different recipe IDs, storage layouts, memory strategies and launch arguments. A disabled Metal listing on Linux does not count.
+
+```sh
+python -m pytest -q tests/python/providers/test_local_models.py tests/python/providers/test_local_hardware.py
+```
+
+补充与操作对应的请求和输出测试。两端分别记录实际启动、就绪、一次真实请求、可解码媒体或转录结果、停止与重启。记录输入、模型版本和硬件。没有对应硬件时标明验证缺口，模拟启动不能替代真实推理。
+
+Add request and output tests for the operation. On each platform record startup, readiness, a real request, decodable media or transcription, stop and restart. Include the input, model revision and hardware. Disclose unavailable hardware. A mocked launch only checks command construction.
 
 ## 按风险选择验证
 
@@ -281,14 +348,11 @@ Replace `all` with comma-separated runtime IDs to select a subset. Bundled reads
 | 编辑器与时间线 | 结构往返、素材保护、重开续编、真实文件播放及导出 |
 | UI 与 Agent 接入 | 相同意图的业务结果一致，交错编辑和草稿保留 |
 | 交互与同步 | 真实拖动、缩放、焦点、锁定、重复事件和断线恢复 |
+| 桌面壳与原生能力 | 渲染进程权限清单、安装包冒烟中带用户激活的剪贴板写入与读取拒绝、全屏请求；浏览器默认授权不能代表桌面壳行为 |
 | 性能 | 固定素材和手势下比较帧延迟、长任务、内存或 CPU 数据 |
 | 文档 | 链接、命令与文件路径正确，依赖文件随仓库交付 |
 
 ## 隔离浏览器验证
-
-Release 浏览器门禁把原来串行的核心脚本分成 `isolated-a` 和 `isolated-b`，按历史耗时切分。两组各自启动后端和 Vite，并保持组内原有顺序；语音和助手组保持独立。任何一组失败都会使 Release 门禁失败。不指定 `--shard` 的 `npm run test:browser` 仍按原有顺序跑完核心脚本。
-
-The Release browser gate splits its formerly serial core scripts into `isolated-a` and `isolated-b` based on historical timings. Each starts its own backend and Vite server, and retains the original order within the shard. Voice and assistant keep their separate jobs. Any shard failure fails the Release gate. Without `--shard`, `npm run test:browser` still runs all core scripts in the original order.
 
 [`tests/browser/creation_server.py`](../../tests/browser/creation_server.py) 提供临时项目和模型替身，支持 [`scripts/verify_creation_browser.mjs`](../../scripts/verify_creation_browser.mjs) 等浏览器检查。测试必须使用隔离服务，不指向用户工程或真实付费模型。
 
@@ -331,6 +395,18 @@ History preview regression ([#393](https://github.com/ThinkFlowLab/OpenDirector/
 
 每个浏览器脚本都用 `browser.newPage({ locale: "en-US" | "zh-CN" })` 固定页面语言：界面在没有保存偏好时跟随浏览器语言，不固定就会在英文 CI 环境里等中文文案。`npm run check:browser-locale` 检查这条约定，CI 在启动浏览器任务前执行。`npm run test:browser` 按固定顺序运行整套浏览器清单，单个脚本失败也会继续执行其余脚本，最后集中报告失败项。
 
+Release checks 将隔离浏览器用例分为 3 片，每片启动独立的 API、项目存储和 Vite。Nightly 的普通 extended 用例分为 4 片，助手和 HTTP 生成替身分别运行。Release 的语音和助手检查共用一次依赖安装，两项检查各自启动服务。用 `npm run test:browser -- --shard 2/3` 复现指定分片，加 `--list` 只查看分片清单。Nightly 可额外指定 `--lane extended`、`--lane extendedFixture`、`--lane extendedHttpFixture` 或 `--lane production`，使用对应的服务。
+
+Release checks runs the isolated browser workflows in three shards, each with its own API, project storage and Vite. Nightly divides the regular extended lane into four shards and runs the assistant and HTTP generation fixtures in separate jobs. The Release voice and assistant checks share dependency installation and start their own services. Use `npm run test:browser -- --shard 2/3` to reproduce a shard, or add `--list` to print its workflows. For Nightly, specify `--lane extended`, `--lane extendedFixture`, `--lane extendedHttpFixture` or `--lane production` and use the matching services.
+
+每个用例按清单中的零基位置 `p` 分到第 `(p mod n) + 1` 片。对固定的正整数分片数 `n`，余数唯一且落在 `[0, n-1]`，因此完整分片集合中每个位置恰好运行一次。比较性能时记录同一清单的串行墙钟时间和最慢分片时间，另计安装、服务启动及排队时间。
+
+A workflow at zero-based position `p` belongs to shard `(p mod n) + 1`. For any fixed positive shard count `n`, the remainder is unique and lies in `[0, n-1]`, so a complete set of shards runs each position exactly once. Compare serial wall time with the slowest shard for the same list, and measure dependency installation, service startup and queue time separately.
+
+Ubuntu 浏览器任务使用固定版本的 Linux x64 FFmpeg 和 FFprobe 预编译归档。下载后按固定的 SHA-256 校验，只解压所需的两个程序，再检查 `libx264`。统计浏览器阶段墙钟时间和 runner 累计用时，并分开记录媒体工具下载和实际测试耗时。
+
+Ubuntu browser jobs install FFmpeg and FFprobe from a pinned Linux x64 archive. The installer checks the SHA-256 digest, extracts the two tools, and verifies `libx264`. Compare the browser phase wall time and summed runner time, recording media setup and test execution separately.
+
 页面语言也可以用 `addInitScript` 写入 `opendirector.locale.v1` 偏好：应用优先使用已保存的偏好，语言同样确定，`check:browser-locale` 认可这种写法。
 
 等待异步保存时，不要用会改名的按钮判断编辑器是否关闭：保存中的按钮会变成 `Processing…` 或 `Applying…`，locator 匹配不到元素时 `waitFor({ state: "hidden" })` 立即满足，测试会在确认回执到达前继续，随后 reload 恢复未确认的草稿。改为等编辑器对话框 detach 或服务端回执出现；图层编辑器的这一等待封装在 [tests/browser/layerApply.mjs](../../tests/browser/layerApply.mjs)。
@@ -339,7 +415,7 @@ History preview regression ([#393](https://github.com/ThinkFlowLab/OpenDirector/
 
 A saved label can still describe the preceding edit. Wait for the current operation's persisted binding, version or field value before reading its result. `node tests/browser/canvas_selection_history.mjs` checks selection, copy, deletion and undo for all four media kinds, the actual `AB` text asset, autosave coalescing and reuse of the same command when retrying `storage_busy`.
 
-AI 多会话检查使用同一隔离 API，但启动 `creation_server.py` 时额外传入 `--assistant-fixture`，再运行 `node tests/browser/assistant_sessions.mjs`。该检查通过真实 UI、接口与项目文件验证新建、历史搜索、切换、草稿和附件恢复、刷新、失败重试及输入撤销隔离；仅模型回复使用可暂停的替身，不调用真实模型。同一环境下运行 `node tests/browser/assistant_run_navigation.mjs`，验证回复进行中切换项目只断开当前视图：Agent 继续运行，返回后重新接入并收到完整回复，全程不调用停止接口；切走再返回后显式停止仍然有效。
+AI 多会话检查使用同一隔离 API，但启动 `creation_server.py` 时额外传入 `--assistant-fixture`，再运行 `node tests/browser/assistant_sessions.mjs`。该检查通过真实 UI、接口与项目文件验证新建、历史搜索、切换、草稿和附件恢复、刷新、失败重试及输入撤销隔离；会话管理部分验证重命名（自定义标题持久保存、刷新后仍在、清空标题回落到派生标题、取消不发请求）、删除（当前会话删除后按服务端返回切换、promote 失败时保持 composer 禁用并可通过重试恢复、回复生成中直接从列表重命名并删除且该轮记为已停止）与重新打开后的会话状态；仅模型回复使用可暂停的替身，不调用真实模型。同一环境下运行 `node tests/browser/assistant_run_navigation.mjs`，验证回复进行中切换项目只断开当前视图：Agent 继续运行，返回后重新接入并收到完整回复，全程不调用停止接口；切走再返回后显式停止仍然有效。Release checks 的 `browser (assistant)` 阶段会以同一隔离服务运行 `assistant_sessions.mjs`，作为该会话管理流程的持续证据。
 
 聊天与辅助面板共存检查运行 `node tests/browser/assistant_auxiliary_panels.mjs`，同样需要 `--assistant-fixture`。它通过真实界面切换中英文，在宽窄窗口和助手调整宽度后检查资产列表、生成历史的可操作性与聊天展开状态，并验证草稿、对话和执行中的回复／生成任务保持。可设置 `CREATION_SCREENSHOTS` 保存代表性截图。此检查会控制隔离服务的模型替身 gate，应与其他使用同一 gate 的浏览器用例顺序运行。
 
@@ -522,9 +598,9 @@ Local visible-Chrome test: upload `IMG_8066.HEIC` through the system file picker
 
 `browser-image` also supplies the pixel dimensions for cropping, masks and image editing, so this patch does not impose a 2048-pixel limit on that shared route. A bounded display rendition must be separate from editing inputs. The first full-resolution PNG transfer remains about 14 MB. Other platforms, HDR accuracy and the full Python suite were not revalidated.
 
-MAGI-2 protocol checks use `python -m pytest tests/test_higgsfield_open.py -q`. For its bilingual browser workflow, start `python tests/browser/higgsfield_server.py --port 8504`, run Vite with `OPENDIRECTOR_API_URL=http://127.0.0.1:8504 npm run dev -- --port 5504`, and run `node tests/browser/higgsfield_open.mjs`. The fixture creates an isolated temporary project directory and uses the actual upload/generation adapter with mocked HTTP. It checks all three routes, mixed media, output adoption, reload and MP3 rejection. Screenshots and a JSON receipt are written to `output/playwright/higgsfield` or `CREATION_SCREENSHOTS`.
+MAGI-2 and Kling 4.5 Preview protocol checks use `python -m pytest tests/python/providers/test_higgsfield_open.py -q`. For its bilingual browser workflow, start `python tests/browser/higgsfield_server.py --port 8504`, run Vite with `OPENDIRECTOR_API_URL=http://127.0.0.1:8504 npm run dev -- --port 5504`, and run `node tests/browser/providers/higgsfield_open.mjs`. The fixture creates an isolated temporary project directory and uses the actual upload/generation adapter with mocked HTTP. It checks Kling text and frame generation, 480p draft finalization into a separate 1080p candidate, all three MAGI-2 routes, mixed media, output adoption, reload and MP3 rejection. Screenshots and a JSON receipt are written to `output/playwright/higgsfield` or `CREATION_SCREENSHOTS`.
 
-MAGI-2 协议测试命令为 `python -m pytest tests/test_higgsfield_open.py -q`。双语浏览器检查使用上述独立服务和命令，验证真实适配器发送的请求与工程保存结果，供应商 HTTP 由模拟服务代替。检查不调用真实模型，不证明账户权限、计费或生成质量。真实验收需另行记录实际提交、查询、下载、采用和远端任务编号，不保存密钥。
+MAGI-2 和 Kling 4.5 Preview 协议测试命令为 `python -m pytest tests/python/providers/test_higgsfield_open.py -q`。双语浏览器检查使用上述独立服务和命令，覆盖 Kling 文生视频、首尾帧、480p 样片转为独立 1080p 候选和 MAGI-2 三种模式，验证真实适配器发送的请求与工程保存结果，供应商 HTTP 由模拟服务代替。检查不调用真实模型，不证明账户权限、计费或生成质量。真实验收需另行记录实际提交、查询、下载、采用和远端任务编号，不保存密钥。
 
 Kling 4.0 protocol and bilingual workflow checks:
 
@@ -738,3 +814,11 @@ Timing JSON includes per-case hardware and aggregate hardware counts.
 Ark duration normalization is shared by capability admission and the submitted JSON through `normalize_ark_parameters`. Verify actual serialized POST values against admission for integral floats, integers, fractional values, booleans, strings and omitted duration in `tests/test_ark_availability.py`; do not round fractional durations or mutate saved intent.
 
 Ark 能力检查和发送 JSON 共用 `normalize_ark_parameters` 归一化时长。在 `tests/test_ark_availability.py` 中比对实际 POST 序列化参数与检查参数，覆盖整数浮点数、整数、小数、布尔值、字符串及省略时长；不对小数时长取整，不修改原始生成意图。
+
+### OpenDev MAGI-2 local image uploads
+
+Run `python -m pytest tests/test_opendev_magi.py tests/test_nextlabs_upload.py tests/test_model_configs.py -q`. These checks use actual image bytes, persisted commands and mocked provider HTTP, not paid generation. They cover token secrecy, local and linked image limits, upload destination/header validation, completion validation, one submission, adoption and reopening.
+
+For both interface languages, run `python tests/browser/nextlabs_server.py --port 8507`, Vite with `OPENDIRECTOR_API_URL=http://127.0.0.1:8507 npm run dev -- --port 5507`, and `node tests/browser/nextlabs_upload.mjs`. The isolated fixture checks service configuration, file-picker import, followed image references, generation, retained input snapshots and reopening. Screenshots and receipts go to `output/playwright/nextlabs`. No real upload credential or paid model call is used.
+
+上述 Python 测试使用真实图片字节、持久化命令和模拟服务 HTTP，验证令牌保密、混合图片数量限制、上传地址及请求头检查、上传确认、单次提交、结果采用和重开。浏览器夹具在隔离工程中验证中英文服务配置、文件选择器导入、跟随图片参考、生成和重开后的输入快照，截图与回执保存在 `output/playwright/nextlabs`。这些检查不使用真实上传凭据，也不调用付费生成服务。

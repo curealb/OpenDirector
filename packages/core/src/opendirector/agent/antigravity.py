@@ -1,6 +1,7 @@
 """Antigravity CLI: one `agy` print process per turn over its stream-json events."""
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from opendirector.agent.process import terminate
@@ -69,10 +70,112 @@ def _denied(actions) -> str:
     return '、'.join(name for name in names if name) or '工具调用'
 
 
+ARGUMENTS = {
+    'run_command': ('CommandLine',),
+    'read_file': ('Path', 'StartLine', 'EndLine'),
+    'write_file': ('Path',),
+    'edit_file': ('Path',),
+    'search_web': ('query',),
+}
+HIDDEN_TOOLS = {'update_steps'}
+STATUS = {'ACTIVE': 'running', 'DONE': 'complete', 'ERROR': 'failed'}
+RESULT_LIMIT = 65536
+DENIED = 'antigravity_denied_action'
+DENIED_TEXT = '已拒绝：超出 OpenDirector 的放行范围。'
+_EXIT = re.compile(r'^Command exited with code (-?\d+)\.?$', re.MULTILINE)
+
+
+def note_bridge(event: dict, state: dict) -> None:
+    key = event.get('id')
+    if event.get('type') == 'tool' and event.get('status') == 'running' and str(key).startswith('cli:'):
+        state['bridge'] = state.get('bridge', 0) + 1
+        state.setdefault('callIds', set()).add(str(event.get('callId') or key).removeprefix('cli:'))
+
+
+def _exit_code(output: str) -> int | None:
+    match = _EXIT.search(output[:512])
+    return int(match.group(1)) if match else None
+
+
+def _first_output_line(output: str) -> str:
+    _, _, rest = output.partition('Command output:')
+    return next((line.strip() for line in rest.splitlines() if line.strip()), '')
+
+
+def _permission_denied(message: str) -> bool:
+    text = message.lower()
+    return 'denied permission' in text or 'permission check failed' in text
+
+
+def _tool(step: dict, state: dict) -> list[dict]:
+    info = step.get('tool_info') if isinstance(step.get('tool_info'), dict) else {}
+    name = info.get('name') or step.get('tool_name')
+    status = STATUS.get(step.get('state'))
+    index = step.get('step_index')
+    if not isinstance(name, str) or not status or name in HIDDEN_TOOLS:
+        return []
+    clean = state.get('redact') or str
+    parameters = info.get('parameters') if isinstance(info.get('parameters'), dict) else {}
+    command = parameters.get('CommandLine') if name == 'run_command' else None
+    opened = state.setdefault('opened', {})
+    if isinstance(command, str) and 'opendirector' in command:
+        if status == 'running':
+            if opened and index not in opened:
+                state.setdefault('overlapping', set()).update([*opened, index])
+            opened[index] = (state.get('bridge', 0), info.get('callId') or step.get('callId'))
+            return []
+        overlap = index in state.get('overlapping', set())
+        if overlap:
+            state['overlapping'].discard(index)
+        start, saved_id = opened.pop(index, (state.get('bridge', 0), None))
+        call_id = info.get('callId') or step.get('callId') or saved_id
+        if call_id is not None and str(call_id).removeprefix('cli:') in state.get('callIds', set()):
+            return []
+        if call_id is None and not overlap and state.get('bridge', 0) > start:
+            return []
+    output = clean(info.get('output')) if isinstance(info.get('output'), str) else ''
+    event = {'type': 'tool', 'id': f'antigravity:{step.get("conversation_id") or state.get("session", "")}:{index}',
+             'name': name, 'status': status,
+             'arguments': {key: clean(value) if isinstance(value := parameters[key], str) else value
+                           for key in ARGUMENTS.get(name, ()) if key in parameters}}
+    if status != 'running':
+        event['result'] = output[:RESULT_LIMIT]
+        event['resultTruncated'] = len(output) > RESULT_LIMIT
+    error = info.get('error')
+    message = clean(str(error.get('message') or error.get('type') or '') if isinstance(error, dict) else str(error or ''))
+    code = _exit_code(output) if name == 'run_command' and status == 'complete' else None
+    if code:
+        event['status'] = 'failed'
+        line = _first_output_line(output)
+        event['error'] = (f'Command exited with code {code}' + (f': {line}' if line else '.'))[:200]
+    elif status == 'failed' and _permission_denied(message):
+        event['error'], event['code'] = DENIED_TEXT, DENIED
+        state['denied_shown'] = state.get('denied_shown', 0) + 1
+    elif status == 'failed':
+        event['error'] = (message or 'Tool step failed.')[:200]
+    return [event]
+
+
+def _denied_rows(result: dict, state: dict) -> list[dict]:
+    actions = [item for item in result.get('denied_actions') or [] if isinstance(item, dict)]
+    session = result.get('conversation_id') or ''
+    clean = state.get('redact') or str
+    return [{'type': 'tool', 'id': f'antigravity:{session}:denied:{position}',
+             'name': item.get('action') or 'tool', 'status': 'failed',
+             'arguments': {'displayName': clean(str(item['display_name']))} if item.get('display_name') else {},
+             'error': DENIED_TEXT, 'code': DENIED}
+            for position, item in enumerate(actions) if position >= state.get('denied_shown', 0)]
+
+
 def events(raw: dict, state: dict) -> list[dict]:
     kind = raw.get('event')
+    if kind == 'init':
+        state['session'] = raw.get('conversation_id') or ''
+        return []
     if kind == 'step_update':
         step = raw.get('step_update') or {}
+        if step.get('step_type') == 'tool':
+            return _tool(step, state)
         delta = step.get('text_delta')
         if step.get('step_type') != 'agent_response' or not delta:
             return []
@@ -95,12 +198,21 @@ def events(raw: dict, state: dict) -> list[dict]:
             raise ProjectError('Antigravity CLI 未登录或登录已过期，请在终端运行 agy 完成登录后重试。', 401,
                                code='antigravity_login')
         raise ProjectError(f'Antigravity 运行失败（{status}）：{detail}', 502, code='antigravity_failed')
+    denied = _denied_rows(result, state)
     response = result.get('response') or ''
     if not response.strip():
         if result.get('denied_actions'):
-            raise ProjectError(f'Antigravity 请求的{_denied(result["denied_actions"])}超出 OpenDirector 的放行范围，已被拒绝，本轮没有回复。',
-                               502, code='antigravity_denied')
-        raise ProjectError('Antigravity 本轮没有返回回复，请查看原生轨迹。', 502, code='antigravity_empty')
+            state['failure'] = ProjectError(
+                f'Antigravity 请求的{_denied(result["denied_actions"])}超出 OpenDirector 的放行范围，已被拒绝，本轮没有回复。',
+                502, code='antigravity_denied')
+        else:
+            state['failure'] = ProjectError('Antigravity 本轮没有返回回复，请查看原生轨迹。', 502,
+                                            code='antigravity_empty')
+        return denied
+    return denied + _reconcile(response, state)
+
+
+def _reconcile(response: str, state: dict) -> list[dict]:
     shown = state.get('shown', '')
     last = state.get('steps', {}).get(state.get('last'), '')
     if not shown:

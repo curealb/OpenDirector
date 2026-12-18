@@ -113,7 +113,10 @@ typing-inspection==0.4.4
     # via
     #   fastapi
     #   pydantic
+uv==0.11.16
 uvicorn==0.54.0
+    # via opendirector (pyproject.toml)
+webrtcvad-wheels==2.0.14.post1
     # via opendirector (pyproject.toml)
 yt-dlp==2026.11.23
     # via opendirector (pyproject.toml)

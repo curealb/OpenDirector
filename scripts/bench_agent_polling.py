@@ -67,7 +67,7 @@ def _source_argument():
 SOURCE = _source_argument()
 sys.path[:0] = [str(SOURCE / "packages/core/src"), str(SOURCE / "apps/api/src")]
 
-from opendirector.application.creation_canvas import CreationCanvas, asset_ref  # noqa: E402
+from opendirector.application.creation.creation_canvas import CreationCanvas, asset_ref  # noqa: E402
 from pydantic import TypeAdapter  # noqa: E402
 from opendirector.domain.creation.commands import Query, parse_command  # noqa: E402
 from opendirector.domain.creation.generation import (  # noqa: E402

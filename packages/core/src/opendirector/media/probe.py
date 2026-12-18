@@ -16,12 +16,12 @@ def require_ffprobe():
         raise ProjectError("视频和音频需要 FFmpeg：请安装并确保 ffprobe 在 PATH 中，然后重启服务。", 409)
 
 
-def probe(data: bytes, suffix: str, kind: str, *, include_codecs=False):
+def probe(data: bytes, suffix: str, kind: str, *, include_codecs=False, include_container=False):
     require_ffprobe()
     with tempfile.TemporaryDirectory(prefix="opendirector-probe-") as folder:
         file = Path(folder) / ("input" + suffix)
         file.write_bytes(data)
-        return probe_file(file, kind, include_codecs=include_codecs)
+        return probe_file(file, kind, include_codecs=include_codecs, include_container=include_container)
 
 
 def _packet_duration(file: Path) -> float:
@@ -58,16 +58,22 @@ def _packet_duration(file: Path) -> float:
     return last + 0.001 if last is not None else 0
 
 
-def probe_file(file: Path, kind: str, *, include_container=False, include_codecs=False):
+def probe_file(file: Path, kind: str, *, include_container=False, include_codecs=False, verify_packets=False):
     """Inspect an existing staged file without copying it into memory."""
     require_ffprobe()
     try:
-        process = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_streams", "-show_format", "-of", "json", str(file)],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+        options = ["-count_packets"] if verify_packets else []
+        process = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", *options,
+            "-show_streams", "-show_format", "-of", "json", str(file)], stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if verify_packets else subprocess.DEVNULL, timeout=15, check=True)
         if len(process.stdout) > 1024 * 1024:
             raise ValueError()
         value = json.loads(process.stdout)
         stream = next(item for item in value["streams"] if item["codec_type"] == kind)
+        if verify_packets:
+            packets = int(stream.get("nb_read_packets", 0))
+            if packets <= 0 or packets < int(stream.get("nb_frames", 0)):
+                raise ValueError()
         duration = float(value.get("format", {}).get("duration") or stream.get("duration") or 0)
         if not math.isfinite(duration) or duration <= 0:
             duration = _packet_duration(file)

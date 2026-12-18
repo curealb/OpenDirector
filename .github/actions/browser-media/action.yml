@@ -1,0 +1,8 @@
+name: Browser media tools
+description: Install a checksum-pinned Linux x64 FFmpeg and FFprobe build
+runs:
+  using: composite
+  steps:
+    - name: Ensure FFmpeg and FFprobe
+      shell: bash
+      run: bash scripts/ci/ensure-browser-media.sh

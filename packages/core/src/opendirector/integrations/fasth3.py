@@ -4,15 +4,17 @@ import re
 
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.references import project_content
+from opendirector.domain.providers.video_capabilities import FASTH3_LONG_VIDEO_MAX_SECONDS, H3_STANDARD_VIDEO_SECONDS
 
 
 def generation_fields(parameters, *, frame_indices=None, continue_from=None, continue_size=None):
     """Prepare the same FastH3 fields for capability checks and HTTP submission."""
     from opendirector.integrations.vllm_omni import FPS, video_frame_parameters
     fields = {}
+    duration = None
     if any(key in parameters for key in ('duration', 'seconds', 'num_frames')):
-        fields.update(video_frame_parameters(float(parameters.get('duration', parameters.get('seconds', 5))),
-            parameters.get('fps', FPS), parameters.get('num_frames')))
+        duration = float(parameters.get('duration', parameters.get('seconds', 5)))
+        fields.update(video_frame_parameters(duration, parameters.get('fps', FPS), parameters.get('num_frames')))
     extra = {'task': 'ref2va', 'audio_flow_shift': 3}
     steps = 8
     if parameters.get('control_type'):
@@ -21,6 +23,13 @@ def generation_fields(parameters, *, frame_indices=None, continue_from=None, con
         extra[parameters['control_type']] = {'control_context_scale': float(parameters.get('control_scale', 1.0))}
         if int(parameters.get('num_frames', 0)) > CONTROL_WINDOW_FRAMES:
             extra.update(long_video=True, long_video_mode='full')
+    elif frame_indices is None and duration is not None and duration > H3_STANDARD_VIDEO_SECONDS[1]:
+        if duration > FASTH3_LONG_VIDEO_MAX_SECONDS:
+            raise ProjectError('FastH3 长视频时长最多为 30 秒。', 422, code='fasth3_duration')
+        fields.pop('num_frames')
+        fields['quality'] = 'lossless'
+        extra.update(duration=duration, long_video=True, long_video_mode='continuation',
+                     preencode_mp4=True, preencode_batch_frames=17)
     if frame_indices is not None:
         extra.update(task='fl2va', sampler='res_multistep', frame_indices=tuple(frame_indices))
         steps = parameters.get('num_inference_steps', 20)
@@ -42,7 +51,7 @@ def control_parameters(node, records, *, resolution=None):
     """FastH3 structure control follows its control video: the longest 17n+5 length it covers and the H3
     bucket nearest its aspect (768P unless 480P is chosen). The service holds the last control frame if short."""
     from opendirector.domain.rule_facts import CONTROL_VIDEO_SECONDS
-    from opendirector.domain.video_output import _ratio, h3_output_size
+    from opendirector.domain.media.video_output import _ratio, h3_output_size
     control = next(records[key] for key in node['referenceIds'] if records[key]['kind'] == 'video')
     seconds = min(control['durationMs'] / 1000, CONTROL_VIDEO_SECONDS[1])
     frames = 17 * max((int(seconds * 24 + 1e-6) - 5) // 17, 6) + 5
@@ -86,7 +95,7 @@ def native_prompt(task, sources):
     return ''.join(parts)
 
 
-def video_parameters(node, records, *, duration_seconds=None):
+def video_parameters(node, records, *, duration_seconds=None, max_duration=H3_STANDARD_VIDEO_SECONDS[1]):
     visual = [records[key] for key in node['referenceIds'] if records[key]['kind'] in {'video', 'image'}]
     videos = [asset for asset in visual if asset['kind'] == 'video']
     basis = videos[0] if videos else visual[0] if visual else {}
@@ -99,8 +108,10 @@ def video_parameters(node, records, *, duration_seconds=None):
     seconds = float(duration_seconds) if duration_seconds is not None else (
         float(next(group for group in explicit.groups() if group)) if explicit else (
             max(4.0, basis['durationMs'] / 1000) if edit else 5.0))
-    if not 4 <= seconds <= 15:
-        raise ProjectError('当前 FastH3 支持生成 4—15 秒的视频，请调整输出时长；未提交生成。')
+    minimum = H3_STANDARD_VIDEO_SECONDS[0]
+    if not minimum <= seconds <= max_duration:
+        raise ProjectError(f'当前 FastH3 支持生成 {minimum}—{max_duration} 秒的视频，请调整输出时长；未提交生成。',
+                           422, code='fasth3_duration' if max_duration > H3_STANDARD_VIDEO_SECONDS[1] else 'h3_duration')
     requested_frames = round(seconds * 24)
     frames = requested_frames + (5 - requested_frames) % 17
     result = {'seconds': str(math.ceil(seconds)), 'duration': seconds,

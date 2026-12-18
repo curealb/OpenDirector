@@ -20,6 +20,7 @@ from opendirector.integrations.http_settings import (
 )
 
 logger = logging.getLogger(__name__)
+GATEWAY_REQUEST_LIMIT_BYTES = 48 * 1024 * 1024
 MAX_JSON_USAGE_BYTES = 2 * 1024 * 1024
 
 
@@ -234,7 +235,7 @@ class ModelGateway:
                     or path != "/chat/completions"
                     or not authorized
                     or self.closed
-                    or not 0 < length <= 48 * 1024 * 1024
+                    or not 0 < length <= GATEWAY_REQUEST_LIMIT_BYTES
                 ):
                     writer.write(
                         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

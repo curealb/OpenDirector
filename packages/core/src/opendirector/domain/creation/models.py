@@ -5,16 +5,16 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
-from opendirector.domain.capabilities import AgentInputModality, agent_input_modalities
-from opendirector.domain.video_capabilities import VideoCapabilities as ExistingVideoCapabilities
-from opendirector.domain.video_capabilities import VideoAdapter, check_video_config
+from opendirector.domain.providers.capabilities import AgentInputModality, agent_input_modalities
+from opendirector.domain.providers.video_capabilities import VideoCapabilities as ExistingVideoCapabilities
+from opendirector.domain.providers.video_capabilities import VideoAdapter, check_video_config
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import SERVICE_VOICE_PATTERN
 from .base import Contract
 
 ModelKind = Literal['agent', 'image', 'video', 'audio', 'vision']
-Protocol = Literal['openai', 'volcengine', 'higgsfield_open', 'bigmodel_video', 'kling_video', 'minimax_video_v2', 'vllm_omni', 'vllm_omni_segmentation', 'vllm_omni_music', 'vllm_omni_depth', 'vllm_omni_score', 'vllm_omni_bodies']
-VideoMode = Literal['first_frame', 'reference', 'continuation', 'control']
+Protocol = Literal['openai', 'volcengine', 'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'vllm_omni_segmentation', 'vllm_omni_music', 'vllm_omni_depth', 'vllm_omni_score', 'vllm_omni_bodies', 'vllm_omni_asr', 'comfyui']
+VideoMode = Literal['first_frame', 'reference', 'continuation', 'control', 'edit', 'extend']
 ImageQuality = Literal['auto', 'low', 'medium', 'high']
 Count = Annotated[int, Field(strict=True, ge=0)]
 
@@ -31,8 +31,10 @@ class ImageOutput(Contract):
 
 
 class VoiceLibraryCapabilities(Contract):
-    provider: Literal['vllm_omni', 'moss', 'minimax', 'zhipu'] = Field(description='Voice registry protocol.')
+    provider: Literal['vllm_omni', 'moss', 'minimax', 'zhipu', 'seed'] = Field(description='Voice registry protocol.')
     connectionId: str = Field(min_length=1, max_length=200, description='Opaque service, endpoint and account identity.')
+    autoRecordingId: bool = Field(default=False, exclude_if=lambda value: not value,
+        description='Allows an editable local recording ID when consent is omitted.')
     requiresTranscript: bool = Field(description='Registered voice must have a reference transcript.')
     acceptsTranscript: bool = Field(default=False, description='Registry stores an optional reference transcript when one is supplied.')
     requiresReferenceAudio: bool = Field(description='Registered voice must have actual reference audio.')
@@ -44,6 +46,18 @@ class VoiceLibraryCapabilities(Contract):
     formats: tuple[str, ...] = Field(description='Supported recording file extensions.')
     minSeconds: float | None = Field(description='Minimum recording duration, if documented.')
     maxSeconds: float | None = Field(description='Maximum recording duration, if documented.')
+
+
+class ReferenceImageEdges(Contract):
+    """Pixel range a service accepts for each reference image edge."""
+    min: Annotated[int, Field(strict=True, ge=1, le=100000)] = Field(description='Smallest accepted reference image edge in pixels.')
+    max: Annotated[int, Field(strict=True, ge=1, le=100000)] = Field(description='Largest accepted reference image edge in pixels.')
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.min > self.max:
+            raise ValueError('Reference image edge range is inverted')
+        return self
 
 
 class InputRules(Contract):
@@ -80,8 +94,14 @@ class InputRules(Contract):
         description='Supported image rendering qualities; omitted for models without quality control.')
     outputResolutions: tuple[str, ...] = Field(default=(), description='Supported output resolution values.')
     referenceImageResolutions: tuple[str, ...] | None = Field(default=None, description='Supported reference image resolution values.')
+    referenceImageEdges: ReferenceImageEdges | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Accepted reference image edge range; images outside it are scaled down before transmission.')
     videoCapabilities: VideoCapabilities | None = Field(default=None, description='Supported video generation capabilities.')
 
+    aspectRatiosByResolution: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Replaces aspectRatios for the effective resolution. Auto uses the model default.')
+    frameAspectRatiosByResolution: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Overrides aspectRatiosByResolution when a first or last frame is supplied.')
     aspectRatios: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Supported explicit video output aspect ratios; unset uses existing protocol rules.')
     frameRoles: tuple[Literal['first_frame', 'last_frame'], ...] | None = Field(
@@ -114,6 +134,13 @@ class InputRules(Contract):
         if self.referenceImageResolutions is not None and not set(self.referenceImageResolutions) <= set(self.outputResolutions):
             raise ValueError('Reference resolutions must be supported output resolutions')
         return self
+
+
+STORAGE_KEYS = ('accessKey', 'secretKey', 'bucket', 'region')
+
+
+def storage_ready(storage: dict | None) -> bool:
+    return all((storage or {}).get(key) for key in STORAGE_KEYS)
 
 
 class ModelStorage(Contract):
@@ -165,15 +192,15 @@ class ModelConnection(Contract):
 
     @model_validator(mode='after')
     def connection(self):
-        allowed = {'agent': {'openai'}, 'image': {'openai', 'volcengine', 'vllm_omni_segmentation'},
-                   'video': {'higgsfield_open', 'bigmodel_video', 'kling_video', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies'},
+        allowed = {'agent': {'openai'}, 'image': {'openai', 'volcengine', 'vllm_omni_segmentation', 'comfyui'},
+                   'video': {'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui'},
                    'audio': {'openai', 'volcengine', 'vllm_omni_music', 'vllm_omni_score'}, 'vision': {'vllm_omni'}}
         if self.protocol not in allowed[self.kind]:
             raise ValueError('Protocol is incompatible with model category')
         try:
             agent_input_modalities(self.kind, self.inputModalities)
             check_video_config(self.kind, self.protocol, self.videoAdapter,
-                               self.videoCapabilities.model_dump(exclude_none=True) if self.videoCapabilities else None)
+                               self.videoCapabilities.model_dump(exclude_none=True) if self.videoCapabilities else None, self.modelId)
         except ProjectError as error:
             raise ValueError(str(error)) from None
         return self
@@ -248,13 +275,17 @@ class ModelConfigPublic(ModelConnection):
     inputRules: InputRules = Field(description='Verified model input limits and output choices.')
     capabilityAutoCheck: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None,
         description='Service preference; omitted defaults to automatic for self-hosted connections.')
+    storageReady: bool = Field(default=True, description='Whether object-storage credentials are complete for this connection.')
     availability: ModelAvailability | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Ephemeral observation, never persisted in project snapshots.')
 
     @classmethod
     def from_service(cls, config: dict, rules: InputRules) -> 'ModelConfigPublic':
+        fields = set(cls.model_fields)
+        storage = config.get('storage') or {}
         return cls.model_validate({key: value for key, value in config.items()
-                                   if key not in {'apiKey', 'storage'}} | {'inputRules': rules})
+                                   if key not in {'apiKey', 'storage', 'nextLabsToken'} and key in fields}
+                                  | {'inputRules': rules, 'storageReady': storage_ready(storage)})
 
 
 class ModelConfigWrite(ModelConnection):
@@ -263,7 +294,9 @@ class ModelConfigWrite(ModelConnection):
     capabilityAutoCheck: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None,
         description='Service automatic-check override; omission preserves the existing preference.')
 
-    @field_validator('apiKey')
+    nextLabsToken: SecretStr | None = Field(default=None, max_length=8192, description='NextLabs upload token; omission preserves it, an empty string removes it. Never included in public records.')
+
+    @field_validator('apiKey', 'nextLabsToken')
     @classmethod
     def credential(cls, value):
         if value and any(ord(char) < 32 for char in value.get_secret_value()):
@@ -272,6 +305,8 @@ class ModelConfigWrite(ModelConnection):
 
 
 class ModelSnapshot(Contract):
+    localEngine: str | None = Field(description="Local inference engine at acceptance.", default=None, exclude_if=lambda value: value is None, min_length=1, max_length=128)
+    localRecipeId: str | None = Field(description="Local deployment recipe at acceptance.", default=None, exclude_if=lambda value: value is None, min_length=1, max_length=200)
     modelConfigId: UUID = Field(description='Model configuration ID from the model catalog or user model selections.')
     kind: ModelKind = Field(description='Business object or media type.')
     modelId: str = Field(min_length=1, max_length=200, description='Provider-native model identifier.')

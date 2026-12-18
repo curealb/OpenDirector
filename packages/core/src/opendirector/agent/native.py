@@ -18,7 +18,7 @@ from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.context import RunContext
 from opendirector.agent.citations import search_sources
 from opendirector.agent.gateway import ToolGateway
-from opendirector.agent.process import terminate
+from opendirector.agent.process import ProcessCleanupError, terminate
 from opendirector.agent.tools import (
     AUTO_MODE_GUIDANCE,
     CLI_DISCOVERY,
@@ -37,17 +37,51 @@ from opendirector.integrations.chat_completions import ChatCompletions
 
 
 BUNDLED_INSTALL_ERROR = ('内置 Agent 依赖安装不完整或无法运行，请重新执行 pip install --force-reinstall opendirector；源码安装使用 pip install -e .。')
+GIT_DEPENDENCY_ERROR = '内置 Agent 需要 Git：请安装 Git 并确保 git 在 PATH 中，然后重启服务。'
+
+
+def bundled_engine() -> str:
+    return 'pi' if (BUNDLED / 'pi').is_dir() else 'opencode'
+
+
+async def git_available() -> bool:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            'git', '--version', stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+    except OSError:
+        return False
+    try:
+        await asyncio.wait_for(process.communicate(), 5)
+    except (OSError, TimeoutError):
+        await terminate(process, group=True)
+        return False
+    return process.returncode == 0
+
+
+def pi_entry() -> Path:
+    return BUNDLED / 'pi/dist/bundle/cli.js'
+
+
+def version_command(binary: str) -> tuple[list[str], dict[str, str]]:
+    if bundled_engine() == 'pi':
+        return [binary, str(pi_entry()), '--version'], {**os.environ, 'ELECTRON_RUN_AS_NODE': '1', 'PI_OFFLINE': '1'}
+    return [binary, '--version'], dict(os.environ)
 
 
 def executable(runtime: str) -> str | None:
     if runtime == 'default':
+        if bundled_engine() == 'pi':
+            host = os.environ.get('OPENDIRECTOR_DESKTOP_EXECUTABLE') or os.environ.get('OPENDIRECTOR_PI_NODE')
+            return host if host and Path(host).is_absolute() and Path(host).is_file() and pi_entry().is_file() else None
         for name in ('opencode.exe', 'opencode'):
             path = ROOT / 'node_modules/opencode-ai/bin' / name
             if path.is_file():
                 return str(path)
         path = BUNDLED / 'bin' / ('opencode.exe' if os.name == 'nt' else 'opencode')
         return str(path) if path.is_file() else None
-    return cli_executable({'deepseek': 'dsh', 'antigravity': 'agy'}.get(runtime, runtime))
+    return cli_executable({'deepseek': 'dsh', 'antigravity': 'agy', 'workbuddy': 'codebuddy'}.get(runtime, runtime))
 
 
 _CODEX_ISOLATION: dict[tuple[str, ...], tuple[str, ...]] = {}
@@ -105,7 +139,7 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
         raise ProjectError(BUNDLED_INSTALL_ERROR if runtime == 'default' else f'{runtime} CLI 未安装，请先安装。', 503)
     bundled = runtime == 'default'
     if bundled:
-        runtime = 'opencode'
+        runtime = bundled_engine()
     env = cli_transport.environment(work, socket, bridge_env)
     if runtime == 'codex':
         env = codex_environment(env)
@@ -132,12 +166,30 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
         if model:
             args += ['--model', f'opendirector/{model}' if bundled else model]
         return args, env
+    if runtime == 'pi' and bundled:
+        from opendirector.agent.bundled_pi import configure
+        env['ELECTRON_RUN_AS_NODE'] = '1'
+        model_id = configure(Path(socket).parent, env, model=model, model_url=model_url,
+                             token=token, input_modalities=input_modalities or ['text'])
+        args = pi.command(binary, session_dir=work.parent / 'pi-sessions',
+                          system=runtime_instructions(runtime), model=model_id, bundled=True)
+        if catalog:
+            args += ['--skill', str(work / '.agents/skills')]
+        return [binary, str(pi_entry()), *args[1:]], env
     if runtime == 'pi':
         args = pi.command(binary, session_dir=work.parent.parent / 'pi-sessions' / 'native',
                           system=runtime_instructions(runtime), model=model)
         return args, env
     if runtime == 'antigravity':
         return antigravity.command(binary, work, model=model), env
+    entry_prefix: list[str] = []
+    if runtime == 'workbuddy' and sys.platform == 'win32':
+        launcher = Path(binary)
+        if launcher.suffix.lower() in {'.cmd', '.bat'}:
+            entry = launcher.parent / 'node_modules/@tencent-ai/codebuddy-code/bin/codebuddy'
+            node = shutil.which('node')
+            if entry.is_file() and node:
+                binary, entry_prefix = node, [str(entry)]
     if runtime == 'codex':
         settings = ['features.shell_tool=true', 'features.apply_patch_freeform=false', 'web_search="disabled"',
             'sandbox_workspace_write.network_access=true',
@@ -152,18 +204,28 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
     else:
         plugin = work / 'plugin'
         (plugin / '.claude-plugin').mkdir(parents=True, exist_ok=True)
-        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.7'}))
+        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.8'}))
         skill_root = work / '.agents/skills'
         skill_root.mkdir(parents=True, exist_ok=True)
         unlink_directory(plugin / 'skills')
         link_directory(plugin / 'skills', skill_root)
+        shell = 'PowerShell' if runtime == 'workbuddy' and sys.platform == 'win32' else 'Bash'
+        tools = f'Skill,{shell},Read'
+        allowed = ['Skill(opendirector:*)', shell, 'Read']
+        if runtime == 'workbuddy':
+            tools += ',ViewImage'
+            allowed.append('ViewImage')
         args = [binary, '-p', '--verbose', '--system-prompt', SYSTEM,
-            '--output-format', 'stream-json', '--plugin-dir', str(plugin), '--tools', 'Skill,Bash,Read',
+            '--output-format', 'stream-json', '--plugin-dir', str(plugin), '--tools', tools,
             '--strict-mcp-config', '--mcp-config', json.dumps({'mcpServers': {}}),
-            '--allowedTools', 'Skill(opendirector:*)', 'Bash', 'Read',
+            '--allowedTools', *allowed,
             '--permission-mode', 'dontAsk', '--setting-sources', '']
+    if runtime == 'workbuddy':
+        args += ['--input-format', 'stream-json', '--replay-user-messages']
     if model:
         args += ['--model', model]
+    if entry_prefix:
+        args = [args[0], *entry_prefix, *args[1:]]
     return args, env
 
 
@@ -193,18 +255,36 @@ def cli_detail(detail: str | None, config, token: str = '') -> str:
     return f' CLI 输出：{limited(detail, config, token)}' if detail else ''
 
 
+CLAUDE_PROTOCOL = frozenset({'claude', 'workbuddy'})
+
 EVENT_TYPES = {
     'opencode': {'step_start', 'step_finish', 'tool_use', 'text', 'reasoning',
                  'error', 'diagnostic', 'session'},
     'codex': {'thread.started', 'turn.started', 'turn.completed', 'turn.failed',
               'item.started', 'item.updated', 'item.completed', 'error'},
     'claude': {'system', 'assistant', 'user', 'result', 'stream_event', 'error'},
-    'pi': {'session', 'agent_start', 'agent_end', 'turn_start', 'turn_end',
+    'workbuddy': {'system', 'assistant', 'user', 'result', 'stream_event', 'error'},
+    'pi': {'session', 'agent_start', 'agent_end', 'agent_settled', 'turn_start', 'turn_end',
            'message_start', 'message_update', 'message_end', 'tool_execution_start',
            'tool_execution_update', 'tool_execution_end', 'compaction_start',
            'compaction_end', 'auto_retry_start', 'auto_retry_end'},
     'antigravity': {'init', 'step_update', 'result', 'error'},
 }
+
+
+def reported_model(runtime: str, raw: dict) -> str | None:
+    if runtime in CLAUDE_PROTOCOL and raw.get('type') == 'system' and raw.get('subtype') == 'init':
+        model = raw.get('model')
+    elif runtime == 'deepseek' and isinstance(raw.get('result'), dict):
+        options = raw['result'].get('configOptions') or []
+        select = next((item for item in options if isinstance(item, dict) and item.get('id') == 'model'), {})
+        choices = [choice for group in select.get('options') or [] if isinstance(group, dict)
+                   for choice in group.get('options', [group]) if isinstance(choice, dict)]
+        current = select.get('currentValue')
+        model = next((choice.get('name') for choice in choices if current and choice.get('value') == current), None)
+    else:
+        model = None
+    return model if isinstance(model, str) and model else None
 
 
 def event_like(runtime: str, raw: dict) -> bool:
@@ -218,7 +298,7 @@ def event_like(runtime: str, raw: dict) -> bool:
         return False
     if runtime == 'codex' and kind.startswith('item.'):
         return isinstance(raw.get('item'), dict)
-    if runtime == 'claude' and kind == 'assistant':
+    if runtime in CLAUDE_PROTOCOL and kind == 'assistant':
         message = raw.get('message')
         content = message.get('content') if isinstance(message, dict) else None
         return isinstance(content, list) and all(
@@ -239,8 +319,9 @@ def event_like(runtime: str, raw: dict) -> bool:
 
 def text_events(runtime: str, raw: dict) -> list[dict]:
     kind = raw.get('type')
-    if runtime == 'claude' and raw.get('error') == 'authentication_failed':
-        raise ProjectError('Claude Code 登录已过期，请在终端执行 claude auth login 后重试。', 401,
+    if runtime in CLAUDE_PROTOCOL and raw.get('error') == 'authentication_failed':
+        raise ProjectError('Claude Code 登录已过期，请在终端执行 claude auth login 后重试。' if runtime == 'claude'
+                           else 'WorkBuddy 登录已过期，请在终端运行 codebuddy 并执行 /login 后重试。', 401,
                            code='agent_cli_login')
     if runtime == 'codex' and kind == 'error':
         # Codex also emits this event while reconnecting. Wait for turn.failed or process exit.
@@ -255,13 +336,53 @@ def text_events(runtime: str, raw: dict) -> list[dict]:
         return [{'type': 'delta', 'text': (raw.get('item') or {}).get('text', '')}]
     if runtime == 'codex' and (sources := search_sources(raw)):
         return [{'type': 'sources', 'sources': sources}]
-    if runtime == 'claude' and kind == 'assistant':
+    if runtime in CLAUDE_PROTOCOL and kind == 'assistant':
         message = raw.get('message')
         content = message.get('content') if isinstance(message, dict) else None
         return [{'type': 'delta', 'text': part['text']} for part in content or []
                 if isinstance(part, dict) and part.get('type') == 'text'
                 and isinstance(part.get('text'), str)]
     return []
+
+
+class _RunQueue(asyncio.Queue):
+    def __init__(self, maxsize):
+        super().__init__(maxsize)
+        self.closed = False
+        self.space = asyncio.Event()
+
+    async def put(self, item):
+        while not self.closed and self.full():
+            self.space.clear()
+            await self.space.wait()
+        if not self.closed:
+            self.put_nowait(item)
+
+    def get_nowait(self):
+        item = super().get_nowait()
+        self.space.set()
+        return item
+
+    def close(self):
+        self.closed = True
+        while not self.empty():
+            self.get_nowait()
+        self.space.set()
+
+
+async def _close_process(process, pump, stderr_task, pending, primary=None):
+    try:
+        if process is not None:
+            try:
+                await terminate(process, group=True)
+            except ProcessCleanupError:
+                if primary is None or isinstance(primary, (GeneratorExit, asyncio.CancelledError)):
+                    raise
+    finally:
+        readers = [task for task in (pump, stderr_task) if task is not None]
+        for task in readers:
+            task.cancel()
+        await asyncio.gather(*readers, *pending, return_exceptions=True)
 
 
 class NativeRuntime:
@@ -272,8 +393,11 @@ class NativeRuntime:
         project_id, turn_id = run.project_id, run.turn_id
         directory, config, context = run.directory, run.config, run.messages
         selected, thinking = run.selected_skills, run.thinking
-        runtime, runtime_model, catalog = ('opencode' if run.runtime == 'default' else run.runtime), run.runtime_model, run.skills
+        runtime, runtime_model, catalog = (bundled_engine() if run.runtime == 'default' else run.runtime), run.runtime_model, run.skills
         selection = {'model': runtime_model, 'thinking': thinking}
+        embedded_pi = run.runtime == 'default' and runtime == 'pi'
+        if embedded_pi:
+            selection['engine'] = runtime
         if config:
             selection.update(config=config.get('id'), modelId=config['modelId'])
         session_id = run.native_session_id(selection)
@@ -282,24 +406,27 @@ class NativeRuntime:
             # Unverifiable session directories cannot be resumed. Preserve the
             # old session and start with authoritative conversation context.
             session_id = None
+        if embedded_pi and session_id and not pi.has_session(session_directory, session_id):
+            session_id = None
+            session_directory = None
         if session_id and (runtime == 'codex' and not codex_session_available(session_id)
                 or runtime == 'antigravity' and not antigravity.conversation_available(session_id)):
             # Retain the validated workspace while rebuilding a missing native
             # conversation from the full authoritative history.
             session_id = None
-        queue = asyncio.Queue(maxsize=128)
+        queue = _RunQueue(maxsize=128)
         pending = set()
         token = secrets.token_urlsafe(32)
         process = pump = stderr_task = waiting_guard = None
         with TemporaryDirectory(prefix='od-agent-', dir=None if os.name == 'nt' else '/tmp') as temporary:
-            reuse_workspace = session_directory is not None and runtime in {'codex', 'claude', 'deepseek', 'pi', 'antigravity'}
-            candidate_work = (directory / 'agent-runs' / str(turn_id) / 'work').resolve()
+            reuse_workspace = session_directory is not None and runtime in {'codex', 'claude', 'workbuddy', 'deepseek', 'pi', 'antigravity'}
+            candidate_work = run.work_directory()
             if reuse_workspace:
                 work = session_directory
             elif not candidate_work.exists():
                 work = candidate_work
             else:
-                work = (directory / 'agent-runs' / str(uuid4()) / 'work').resolve()
+                work = run.work_directory(uuid4())
             work.mkdir(parents=True, exist_ok=reuse_workspace)
             gateway.execution_directory = work
             # OpenCode emits session events in the session's original instance
@@ -316,13 +443,15 @@ class NativeRuntime:
                     await permissions.enter_async_context(native_owner_access(work,
                         **({'initialized': True} if reuse_workspace else {})))
                 if runtime == 'opencode':
-                    git = await asyncio.create_subprocess_exec(
-                        'git', 'init', '--quiet', '--template=', cwd=work,
-                        # The desktop host is already reading its control pipe.
-                        # Git for Windows can block inspecting that inherited handle.
-                        stdin=asyncio.subprocess.DEVNULL,
-                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-                    )
+                    try:
+                        git = await asyncio.create_subprocess_exec(
+                            'git', 'init', '--quiet', '--template=', cwd=work,
+                            stdin=asyncio.subprocess.DEVNULL,
+                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                        )
+                    except OSError as error:
+                        raise ProjectError(GIT_DEPENDENCY_ERROR, 503,
+                                           code='agent_dependency_unavailable') from error
                     _, error = await git.communicate()
                     if git.returncode:
                         raise ProjectError(f'无法初始化画布执行目录：{error.decode(errors="replace").strip()}', 503)
@@ -351,9 +480,9 @@ class NativeRuntime:
                     await windows_powershell.configure_opencode(args[0], native_work, env, Path(temporary))
                 if thinking != 'auto' and runtime == 'codex':
                     args += ['-c', f'model_reasoning_effort={json.dumps(thinking)}']
-                elif thinking != 'auto' and runtime == 'claude':
+                elif thinking != 'auto' and runtime in CLAUDE_PROTOCOL:
                     args += ['--effort', thinking]
-                elif thinking != 'auto' and runtime == 'pi':
+                elif thinking != 'auto' and runtime == 'pi' and not embedded_pi:
                     args += ['--thinking', thinking]
                 if session_id and runtime != 'deepseek':
                     if runtime == 'antigravity':
@@ -387,7 +516,7 @@ class NativeRuntime:
                     name = selected[0]
                     if runtime == 'codex':
                         prompt = f'${name}\n' + prompt
-                    elif runtime == 'claude':
+                    elif runtime in CLAUDE_PROTOCOL:
                         prompt = f'/opendirector:{name}\n' + prompt
                     elif runtime == 'deepseek':
                         skill_instruction = f'Use the native skill tool to load {name} from {work / ".agents/skills"} before proceeding.'
@@ -431,7 +560,12 @@ class NativeRuntime:
                     await process.stdin.drain()
                     process.stdin.close()
                 elif runtime != 'deepseek':
-                    process.stdin.write(prompt.encode() + b'\n')
+                    if runtime == 'workbuddy':
+                        message = {'type': 'user', 'message': {'role': 'user',
+                            'content': [{'type': 'text', 'text': prompt}]}}
+                        process.stdin.write((json.dumps(message, ensure_ascii=False) + '\n').encode())
+                    else:
+                        process.stdin.write(prompt.encode() + b'\n')
                     await process.stdin.drain()
                     process.stdin.close()
                 async def record_exit():
@@ -498,7 +632,7 @@ class NativeRuntime:
                                     reported_session = raw.get('thread_id')
                                 elif runtime == 'opencode':
                                     reported_session = raw.get('sessionID') or reported_session
-                                elif runtime == 'claude':
+                                elif runtime in CLAUDE_PROTOCOL:
                                     reported_session = raw.get('session_id') or reported_session
                                 elif runtime == 'pi' and raw['type'] == 'session':
                                     reported_session = raw.get('id') or reported_session
@@ -512,7 +646,7 @@ class NativeRuntime:
                                     saw_completion_event = True
                                 elif runtime == 'opencode' and event_type == 'step_finish':
                                     saw_completion_event = raw.get('part', {}).get('reason') == 'stop'
-                                elif runtime == 'claude' and event_type == 'result' and not raw.get('is_error'):
+                                elif runtime in CLAUDE_PROTOCOL and event_type == 'result' and not raw.get('is_error'):
                                     saw_completion_event = True
                                 elif runtime == 'pi' and event_type == 'agent_end':
                                     assistant = [item for item in raw.get('messages') or []
@@ -535,15 +669,12 @@ class NativeRuntime:
                             await record_exit()
                             raise ProjectError(f'{runtime} 进程退出（{process.returncode}），请检查 CLI 登录和配置。'
                                                f'{cli_detail(plain, config, token)}', 502, code='agent_cli_exit')
-                        if not parsed and plain and not terminated_for_waiting:
+                        if runtime != 'deepseek' and not parsed and not terminated_for_waiting:
                             await record_exit()
                             raise ProjectError(f'{runtime} 未返回可识别的输出，请检查 CLI 登录和配置。'
                                                f'{cli_detail(plain, config, token)}', 502,
                                                code='agent_cli_output_invalid')
-                        if reported_session and saw_completion_event and not terminated_for_waiting:
-                            run.save_native_session(reported_session, selection,
-                                engine_directory=native_work,
-                                work_turn_id=UUID(native_work.parent.name))
+                        return reported_session if saw_completion_event and not terminated_for_waiting else None
                     except ProjectError:
                         if runtime == 'deepseek' and process.returncode and not terminated_for_waiting:
                             await record_exit()
@@ -555,61 +686,58 @@ class NativeRuntime:
                 run_dir.mkdir(exist_ok=True)
                 native_calls = {}
                 pi_state = {}
-                antigravity_state = {}
+                antigravity_state = {'redact': lambda text: redacted(text, config, token)}
                 with (run_dir / f'{turn_id}.{runtime}.jsonl').open('a', encoding='utf-8') as trace:
                     while (event := await queue.get()) is not None:
                         trace.write(json.dumps(event, ensure_ascii=False) + '\n')
                         trace.flush()
                         if 'native' in event:
+                            if reported := reported_model(runtime, event['native']):
+                                yield {'type': 'model', 'model': reported}
                             for item in (deepseek.events(event['native'], native_calls) if runtime == 'deepseek'
                                     else pi.events(event['native'], pi_state) if runtime == 'pi'
                                     else antigravity.events(event['native'], antigravity_state) if runtime == 'antigravity'
                                     else text_events(runtime, event['native'])):
                                 yield item
+                            if runtime == 'antigravity' and (failure := antigravity_state.pop('failure', None)):
+                                raise failure
                         else:
+                            if runtime == 'antigravity':
+                                antigravity.note_bridge(event, antigravity_state)
                             yield event
-                    await pump
+                    completed_session = await pump
                     if runtime == 'pi':
                         pi.finish(pi_state)
+                    if completed_session:
+                        run.save_native_session(completed_session, selection,
+                            engine_directory=native_work,
+                            work_turn_id=UUID(native_work.parent.name))
             finally:
+                primary = sys.exc_info()[1]
                 if waiting_guard is not None:
                     waiting_guard.cancel()
                     await asyncio.gather(waiting_guard, return_exceptions=True)
                 try:
+                    queue.close()
                     await gateway.close()
                     if server:
                         server.close()
+                        for task in pending:
+                            task.cancel()
                         await server.wait_closed()
                     if model_server:
                         model.closed = True
                         model_server.close()
-                        await model_server.wait_closed()
                         for task in model.active:
                             task.cancel()
                         await asyncio.gather(*model.active, return_exceptions=True)
+                        await model_server.wait_closed()
                         model.close()
                     if runtime == 'deepseek' and pump and not pump.done():
-                        while not queue.empty():
-                            queue.get_nowait()
                         pump.cancel()
                         await asyncio.gather(pump, return_exceptions=True)
-                    if process is not None:
-                        await terminate(process, group=True)
-                    while not queue.empty():
-                        queue.get_nowait()
-                    if pump:
-                        pump.cancel()
-                        await asyncio.gather(pump, return_exceptions=True)
-                    while not queue.empty():
-                        queue.get_nowait()
-                    if stderr_task:
-                        stderr_task.cancel()
-                        await asyncio.gather(stderr_task, return_exceptions=True)
-                    if pending:
-                        await asyncio.gather(*pending, return_exceptions=True)
                 finally:
                     try:
-                        if process is not None and process.returncode is None:
-                            await terminate(process, group=True)
+                        await _close_process(process, pump, stderr_task, pending, primary)
                     finally:
                         await permissions.__aexit__(*sys.exc_info())

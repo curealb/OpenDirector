@@ -449,6 +449,7 @@
           "video.camera": "unknown",
           "video.body_capture": "unknown",
           "audio.score": "unknown",
+          "audio.transcribe": "unknown",
           "image.cutout": "unknown",
           "audio.separate": "unknown"
         },
@@ -956,6 +957,7 @@
           "video.camera": "unknown",
           "video.body_capture": "unknown",
           "audio.score": "unknown",
+          "audio.transcribe": "unknown",
           "image.cutout": "unknown",
           "audio.separate": "unknown"
         },

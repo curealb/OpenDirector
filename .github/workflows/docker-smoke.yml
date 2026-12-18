@@ -1,0 +1,96 @@
+name: Docker smoke
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - compose.yaml
+      - apps/web/**
+      - apps/api/src/**
+      - apps/desktop/installer/LICENSE.pi
+      - apps/desktop/package*.json
+      - packages/core/src/**
+      - packages/agent/skills/**
+      - packages/agent/motion-skills/**
+      - scripts/check-brand-assets.ts
+      - package*.json
+      - setup.py
+      - build_backend.py
+      - pyproject.toml
+      - MANIFEST.in
+      - README.md
+      - README.zh-CN.md
+      - LICENSE
+      - NOTICE
+      - .nvmrc
+      - tsconfig.json
+      - vite.config.ts
+      - .github/workflows/docker-smoke.yml
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: docker compose build
+      - name: Check isolated startup and persistence
+        run: |
+          if docker compose up -d --no-build; then exit 1; fi
+          if docker run --rm --network none opendirector:local >missing.log 2>&1; then exit 1; fi
+          grep 'Missing workspace volume' missing.log
+          docker volume create opendirector-workspace
+          if docker run --rm --network none -v opendirector-workspace:/data:ro opendirector:local >readonly.log 2>&1; then exit 1; fi
+          grep 'Cannot write workspace' readonly.log
+          docker compose up -d --wait --wait-timeout 120
+          test "$(docker compose port opendirector 8000)" = 127.0.0.1:18080
+          curl -fsS http://127.0.0.1:18080/ | grep '/assets/'
+          for header in 'Host: example.invalid' 'Origin: https://example.invalid'; do
+            test "$(curl -sS -o /dev/null -w '%{http_code}' -H "$header" -H 'X-OpenDirector-Request: 1' http://127.0.0.1:18080/api/health)" = 403
+          done
+          container=$(docker compose ps -q opendirector)
+          test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$container")" = true
+          docker compose exec -T opendirector sh -ec '
+            test "$(id -u)" != 0
+            dd if=/dev/zero of=/tmp/media-probe bs=1M count=300
+            test ! -d /data/projects'
+          backup_workspace() {
+            container=$(docker compose ps -q opendirector)
+            image=$(docker inspect --format '{{.Image}}' "$container")
+            docker compose stop
+            docker run --rm --network none --volumes-from "$container:ro" "$image" \
+              sh -ec 'test -f /data/.opendirector/catalog.sqlite3 && tar -C /data -cf - .' > "$1"
+            tar -tf "$1" | grep -x './.opendirector/catalog.sqlite3'
+            docker compose up -d --no-build --force-recreate --wait --wait-timeout 120
+          }
+          backup_workspace fresh.tar
+          project=$(cat /proc/sys/kernel/random/uuid)
+          command_id=$(cat /proc/sys/kernel/random/uuid)
+          curl -fsS -H 'X-OpenDirector-Request: 1' -H 'Content-Type: application/json' \
+            --data "{\"projectId\":\"$project\",\"commandId\":\"$command_id\",\"type\":\"project.create\",\"payload\":{\"name\":\"Docker smoke\"}}" \
+            "http://127.0.0.1:18080/api/creation/projects/$project/commands"
+          file="projects/$project/project.json"
+          docker compose exec -T opendirector sha256sum "$file" > project.sum
+          backup_workspace with-project.tar
+          tar -xOf with-project.tar "./$file" | sha256sum | cut -d' ' -f1 | grep -Fx "$(cut -d' ' -f1 project.sum)"
+          docker compose exec -T opendirector sha256sum -c - < project.sum
+          docker compose exec -T opendirector python - <<'PY'
+          import asyncio
+          import subprocess
+          from opendirector.agent.native import bundled_engine
+          from opendirector.agent.runtime import runtime_available, runtime_status
+
+          subprocess.run(["ffmpeg", "-version"], check=True)
+          subprocess.run(["ffprobe", "-version"], check=True)
+          assert bundled_engine() == "pi"
+          assert runtime_available("default")
+          status = asyncio.run(runtime_status("default"))
+          assert status == "ready", status
+          PY
+          curl -fsS -H 'X-OpenDirector-Request: 1' http://127.0.0.1:18080/api/health
+      - if: failure()
+        run: docker compose logs

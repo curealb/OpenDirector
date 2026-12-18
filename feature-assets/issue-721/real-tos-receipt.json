@@ -1,0 +1,46 @@
+{
+  "realObjectStorageCalls": true,
+  "realModelCalls": true,
+  "model": "ByteDance-Seedance-2.5",
+  "protocol": "volcengine",
+  "prompt": "Follow the movement in the reference video.",
+  "durationRequestedSeconds": 5,
+  "resolution": "720P",
+  "aspectRatio": "adaptive",
+  "sourceSha256": "746980ffcd1b16ab151c900808a019e5f7aa9adf3cd3f064336935d506258a88",
+  "uploadedVideoHashMatches": true,
+  "resultSha256": "c903e060072538b5c1cd44ea062b4014b03914b2f7d6893e05e3971c347e5ece",
+  "resultBytes": 3370889,
+  "resultDurationSeconds": 5.085011,
+  "resultStreams": [
+    {
+      "codec": "h264",
+      "type": "video",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "codec": "aac",
+      "type": "audio"
+    }
+  ],
+  "decodePassed": true,
+  "jobCount": 1,
+  "jobStatus": "succeeded",
+  "initialPollProtocolError": true,
+  "recoveredBy": "continue querying the same remote task; no second generation submission",
+  "rawOutboundPostCaptured": false,
+  "testedCodeBlobs": {
+    "packages/core/src/opendirector/integrations/volcengine.py": "7e6c95a5009935189ad94168214e8e4e970bfb8d",
+    "packages/core/src/opendirector/domain/video_capabilities.py": "bbd277972005f62b961e4c0d2145cbc92a2a66f1",
+    "packages/core/src/opendirector/domain/input_rules.py": "6f6883bd866ecf3ba089ba22795b05e8e6f7c176",
+    "src/canvas/providerPresets.ts": "c77601f30bca0a17146b794be02a48509e86ce1f",
+    "src/canvas/ModelServiceForm.tsx": "3192e67546930c8992d20ef9f8876ba9de1fcfba"
+  },
+  "baseSha": "bf9eedf60789bde54ed701dfde267c328943370b",
+  "candidateAtTest": "55d8679ca5dd0f52cbce6f25db6dbc4f6c16995f plus uncommitted gateway alias changes identified by testedCodeBlobs",
+  "recordingMethod": "Continuous actual CUA viewport screenshots with capture timestamps, encoded as variable frame rate H.264; one pixel bottom padding for even dimensions; no interpolated frames.",
+  "reloadPersistencePassed": true,
+  "recordedPlaybackBeforeReloadPassed": true,
+  "recordedPlaybackAfterReloadPassed": false
+}

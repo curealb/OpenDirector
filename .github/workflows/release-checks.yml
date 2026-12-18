@@ -34,12 +34,19 @@ jobs:
         with:
           fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before && github.event.before != '0000000000000000000000000000000000000000')) && '0' || '1' }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-static.txt
       - name: Install static tooling
         run: python -m pip install -r requirements-static.txt
+      - name: Restore pre-commit environments
+        id: hooks
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-ubuntu22.04-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('.pre-commit-config.yaml', 'requirements-static.txt') }}
       - name: Check static configuration
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -55,6 +62,12 @@ jobs:
           else
             python -m pre_commit run --all-files
           fi
+      - name: Save pre-commit environments
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.hooks.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/pre-commit
+          key: ${{ steps.hooks.outputs.cache-primary-key }}
       - id: scope
         name: Select check scope / 判断检查范围
         env:
@@ -67,6 +80,32 @@ jobs:
     needs: static
     if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-desktop != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
     uses: ./.github/workflows/desktop-installers.yml
+
+  windows-cli:
+    needs: static
+    if: ${{ !cancelled() && ((needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false') || (!inputs.static-checks && needs.static.result == 'skipped')) }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install locked dependencies and build the web client
+        run: python -m pip install -r requirements.txt
+      - name: Test Windows CLI startup and parent pipe shutdown
+        run: python -m pytest tests/python/desktop/test_launcher.py -q
+      - name: Test Windows Agent Stop when taskkill fails
+        run: >-
+          python -m pytest -v
+          tests/python/agent/test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill
+          tests/python/agent/test_native_runtime.py::test_windows_stop_parent_exits_during_taskkill
 
   python:
     needs: static
@@ -83,19 +122,22 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Restore TypeScript build info
+        id: typecheck
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cache/web.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'package-lock.json', 'tsconfig.json') }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install media and runtime tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg bubblewrap ripgrep
-          rg --version
-          ffmpeg -version
-          ffprobe -version
-          ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+        uses: ./.github/actions/linux-media
+        with:
+          runtime: 'true'
+          save: ${{ matrix.shard == 'core' }}
       - id: install
         name: Install locked dependencies
         run: |
@@ -106,6 +148,9 @@ jobs:
           python -m pip install -v -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
+      - name: Install pinned Pi for the desktop agent tests
+        if: matrix.shard == 'agent-cli'
+        run: npm ci --prefix apps/desktop --ignore-scripts
       - name: Check layer imports
         if: always() && steps.install.outcome == 'success' && matrix.shard == 'core'
         run: lint-imports
@@ -114,9 +159,11 @@ jobs:
       - name: Check generated contracts
         if: always() && steps.install.outcome == 'success' && matrix.shard == 'core'
         run: python scripts/generate_contracts.py --check
-      - name: Collect full Python inventory / 收集完整 Python 清单
-        if: always() && steps.install.outcome == 'success' && matrix.shard == 'core' && inputs.python-mark-expression == ''
-        run: python -m pytest tests --collect-only -q -m cpu --ci-profile=test-results/inventory.json
+      - name: Audit Python shard coverage / 核对 Python 分片覆盖
+        if: always() && steps.install.outcome == 'success' && matrix.shard == 'core'
+        run: |
+          python -m pytest tests --collect-only -q -m cpu --ci-profile="$RUNNER_TEMP/python-inventory.json"
+          python scripts/ci/check_test_layers.py --profile "$RUNNER_TEMP/python-inventory.json" --check-shards
       - name: Python tests (${{ matrix.shard }})
         if: always() && steps.install.outcome == 'success'
         env:
@@ -129,8 +176,12 @@ jobs:
             if [ -n "$path" ]; then files+=("$path"); fi
           done <<< "$shard_list"
           python -m pytest "${files[@]}" -q -ra -m "cpu${PYTEST_MARK_EXPRESSION:+ and ($PYTEST_MARK_EXPRESSION)}" --durations=50 --junitxml="test-results/python-${PYTHON_SHARD}.xml" --ci-profile="test-results/python-${PYTHON_SHARD}.json"
+          if [ -z "$PYTEST_MARK_EXPRESSION" ]; then
+            python scripts/ci/check_test_layers.py --profile "test-results/python-${PYTHON_SHARD}.json" --verify-shard "$PYTHON_SHARD"
+          fi
       - name: Upload Python timing evidence / 上传 Python 耗时证据
         if: always() && steps.install.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-test-evidence-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -146,22 +197,26 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        id: node
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Restore TypeScript build info
+        id: typecheck
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cache/web.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'package-lock.json', 'tsconfig.json') }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install media and runtime tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg bubblewrap ripgrep
-          rg --version
-          ffmpeg -version
-          ffprobe -version
-          ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+        uses: ./.github/actions/linux-media
+        with:
+          runtime: 'true'
       - id: install
         name: Install locked dependencies
         run: |
@@ -177,26 +232,48 @@ jobs:
         timeout-minutes: 5
         env:
           OPENDIRECTOR_REAL_CLI: '1'
-        run: python -m pytest tests/test_native_runtime.py tests/test_agent_visual_gate.py -k real_opencode -m cpu -q -ra --durations=50 --junitxml=test-results/bundled-opencode.xml --ci-profile=test-results/bundled-opencode.json
+        run: python -m pytest tests/python/agent/test_native_runtime.py tests/python/agent/test_agent_visual_gate.py -k real_opencode -m cpu -q -ra --durations=50 --junitxml=test-results/bundled-opencode.xml --ci-profile=test-results/bundled-opencode.json
+      - name: Restore Node CLIs
+        id: node-cache
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/visual-harness-clis
+          key: harness-node-ubuntu22.04-${{ runner.arch }}-${{ runner.temp }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('scripts/ci/native-harness/package.json', 'scripts/ci/native-harness/package-lock.json', 'scripts/ci/native-harness/install.sh') }}
+      - name: Restore JiuwenSwarm
+        id: python-cache
+        if: always() && steps.install.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/visual-jiuwen
+          key: harness-python-ubuntu22.04-${{ runner.arch }}-${{ runner.temp }}-${{ steps.python.outputs.python-version }}-${{ steps.python.outputs.python-path }}-${{ hashFiles('scripts/ci/native-harness/requirements.in', 'scripts/ci/native-harness/requirements.lock', 'scripts/ci/native-harness/install.sh') }}
       - id: harness-install
         name: Install native Harness test tools
         if: always() && steps.install.outcome == 'success'
         timeout-minutes: 8
-        run: |
-          npm install --prefix "$RUNNER_TEMP/visual-harness-clis" --no-audit --no-fund \
-            @openai/codex@0.166.0 @anthropic-ai/claude-code@2.1.220 \
-            opencode-ai@1.19.5 @deepseek-ai/dsh@0.2.2-rc.1
-          python -m venv "$RUNNER_TEMP/visual-jiuwen"
-          "$RUNNER_TEMP/visual-jiuwen/bin/python" -m pip install 'workswarm==0.2.8'
-          ln -s "$RUNNER_TEMP/visual-jiuwen/bin/jiuwenswarm-process" "$RUNNER_TEMP/visual-harness-clis/node_modules/.bin/jiuwenswarm-process"
-          echo "$RUNNER_TEMP/visual-harness-clis/node_modules/.bin" >> "$GITHUB_PATH"
+        env:
+          NODE_HIT: ${{ steps.node-cache.outputs.cache-hit }}
+          PYTHON_HIT: ${{ steps.python-cache.outputs.cache-hit }}
+        run: bash scripts/ci/native-harness/install.sh
+      - name: Save Node CLIs
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.harness-install.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/visual-harness-clis
+          key: ${{ steps.node-cache.outputs.cache-primary-key }}
+      - name: Save JiuwenSwarm
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.harness-install.outcome == 'success' && steps.python-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/visual-jiuwen
+          key: ${{ steps.python-cache.outputs.cache-primary-key }}
       - name: Native Harness visual regression
         if: always() && steps.harness-install.outcome == 'success'
         timeout-minutes: 10
         env:
           OPENDIRECTOR_HARNESS_CI: '1'
         run: >-
-          python -m pytest tests/test_agent_visual_gate.py::test_harness_native_visual_input -m cpu -q -ra
+          python -m pytest tests/python/agent/test_agent_visual_gate.py::test_harness_native_visual_input -m cpu -q -ra
           --basetemp "$RUNNER_TEMP/harness-visual-pytest"
           --junitxml=test-results/harness-visual.xml --ci-profile=test-results/harness-visual.json
       - name: Upload native CLI timing evidence / 上传原生 CLI 耗时证据
@@ -219,18 +296,21 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Restore TypeScript build info
+        id: typecheck
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cache/web.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'package-lock.json', 'tsconfig.json') }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Install media tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
-          ffmpeg -version
-          ffprobe -version
-          ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+        uses: ./.github/actions/linux-media
+        with:
+          save: 'true'
       - id: install
         name: Install locked dependencies
         run: |
@@ -241,6 +321,12 @@ jobs:
           python -m pip install -v -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
+      - name: Save TypeScript build info
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.typecheck.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cache/web.tsbuildinfo
+          key: ${{ steps.typecheck.outputs.cache-primary-key }}
       - name: Frontend tests
         if: always() && steps.install.outcome == 'success'
         run: npm test
@@ -273,8 +359,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        journey: [isolated-a, isolated-b, voice, assistant]
+        journey: [fixtures]
+        include:
+          - { journey: isolated, shard: '1/3' }
+          - { journey: isolated, shard: '2/3' }
+          - { journey: isolated, shard: '3/3' }
     env:
+      PLAYWRIGHT_VERSION: '1.58.2'
       CREATION_WEB_URL: http://127.0.0.1:5179
       CREATION_API_URL: http://127.0.0.1:8019
     steps:
@@ -283,18 +374,19 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Restore TypeScript build info
+        id: typecheck
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .cache/web.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'package-lock.json', 'tsconfig.json') }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
-      - name: Install media tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
-          ffmpeg -version
-          ffprobe -version
-          ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+      - name: Ensure browser media tools
+        uses: ./.github/actions/browser-media
       - id: install
         name: Install locked dependencies
         run: |
@@ -305,15 +397,56 @@ jobs:
           python -m pip install -v -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
+      - name: Restore Playwright font packages
+        if: always() && steps.install.outcome == 'success'
+        id: fonts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/browser-fonts
+          key: browser-fonts-ubuntu22.04-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Install isolated browser dependencies
         if: always() && steps.install.outcome == 'success'
-        run: |
-          npm install --prefix "$RUNNER_TEMP/opendirector-browser" --no-save --no-package-lock playwright-core@1.58.2
-          node "$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
-      - name: Isolated browser workflows
-        if: always() && steps.install.outcome == 'success' && startsWith(matrix.journey, 'isolated-')
         env:
-          BROWSER_SHARD: ${{ matrix.journey }}
+          FONT_HIT: ${{ steps.fonts.outputs.cache-hit }}
+        run: |
+          if [[ "$FONT_HIT" == true && -d "$RUNNER_TEMP/browser-fonts" ]]; then
+            (
+              cd "$RUNNER_TEMP/browser-fonts"
+              if sha256sum fonts-*.deb | cmp -s - SHA256SUMS; then
+                for package in fonts-*.deb; do
+                  if [[ -f "$package" && ! -L "$package" ]]; then
+                    sudo install -m 644 "$package" /var/cache/apt/archives/
+                  fi
+                done
+              fi
+            )
+          fi
+          npm install --prefix "$RUNNER_TEMP/opendirector-browser" --no-save --no-package-lock "playwright-core@$PLAYWRIGHT_VERSION"
+          node "$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
+      - name: Collect Playwright font packages
+        id: collect-fonts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.journey == 'fixtures' && steps.fonts.outputs.cache-hit != 'true'
+        run: |
+          shopt -s nullglob
+          packages=(/var/cache/apt/archives/fonts-*.deb)
+          if (( ${#packages[@]} )); then
+            directory="$RUNNER_TEMP/browser-fonts"
+            mkdir -p "$directory"
+            cd "$directory"
+            cp "${packages[@]}" .
+            sha256sum fonts-*.deb > SHA256SUMS
+            echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save Playwright font packages
+        if: steps.collect-fonts.outputs.directory != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.collect-fonts.outputs.directory }}
+          key: ${{ steps.fonts.outputs.cache-primary-key }}
+      - name: Isolated browser workflows
+        if: always() && steps.install.outcome == 'success' && matrix.journey == 'isolated'
+        env:
+          BROWSER_SHARD: ${{ matrix.shard }}
         run: |
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
           python tests/browser/creation_server.py --port 8019 >"$RUNNER_TEMP/creation-server.log" 2>&1 &
@@ -331,7 +464,7 @@ jobs:
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
           node scripts/run-browser-suite.mjs --shard "$BROWSER_SHARD"
       - name: Voice library workflows
-        if: always() && steps.install.outcome == 'success' && matrix.journey == 'voice'
+        if: always() && steps.install.outcome == 'success' && matrix.journey == 'fixtures'
         timeout-minutes: 5
         env:
           CREATION_WEB_URL: http://127.0.0.1:5190
@@ -351,10 +484,10 @@ jobs:
           done
           curl --fail --silent -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/voice-test-health"
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
-          node tests/browser/voice_library.mjs
+          node tests/browser/assets/voice_library.mjs
       - name: Assistant bilingual defaults and auxiliary panels
-        if: always() && steps.install.outcome == 'success' && matrix.journey == 'assistant'
-        timeout-minutes: 5
+        if: always() && steps.install.outcome == 'success' && matrix.journey == 'fixtures'
+        timeout-minutes: 10
         env:
           CREATION_WEB_URL: http://127.0.0.1:5180
           CREATION_API_URL: http://127.0.0.1:8020
@@ -373,9 +506,10 @@ jobs:
           done
           curl --fail --silent -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health"
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
-          node tests/browser/bilingual_defaults.mjs
-          node tests/browser/assistant_auxiliary_panels.mjs
-          node tests/browser/trace_original_export.mjs
+          node tests/browser/docs/bilingual_defaults.mjs
+          node tests/browser/agent/assistant_auxiliary_panels.mjs
+          node tests/browser/agent/trace_original_export.mjs
+          node tests/browser/agent/assistant_sessions.mjs
       - name: Print isolated service logs on failure
         if: failure()
         run: |
@@ -387,7 +521,7 @@ jobs:
   # cancelled or unexpectedly skipped lanes, including static-gate failures.
   checks:
     if: always()
-    needs: [static, python, python-native, frontend, browser, desktop]
+    needs: [static, python, python-native, windows-cli, frontend, browser, desktop]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -397,17 +531,3 @@ jobs:
           CHECK_RESULTS: ${{ toJSON(needs) }}
           STATIC_ENABLED: ${{ toJSON(inputs.static-checks) }}
         run: python scripts/ci/summarize_checks.py
-      - name: Download Python shard evidence / 下载 Python 分片证据
-        if: needs.python.result == 'success' && inputs.python-mark-expression == ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: python-test-evidence-*-${{ github.run_attempt }}
-          path: python-evidence
-          merge-multiple: true
-      - name: Check full layer inventory / 核对完整分层清单
-        if: needs.python.result == 'success' && inputs.python-mark-expression == ''
-        run: >-
-          python scripts/ci/check_test_layers.py
-          --profile python-evidence/inventory.json
-          --shard-profiles python-evidence/python-core.json python-evidence/python-agent-cli.json python-evidence/python-media.json
-          --require-executed

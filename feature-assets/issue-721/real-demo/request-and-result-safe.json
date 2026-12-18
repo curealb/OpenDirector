@@ -1,0 +1,86 @@
+{
+  "realNetworkServices": true,
+  "mockResponses": false,
+  "testedCommit": "57b54de5f9ce929e25aa5073416477516f076279",
+  "projectId": "540336f5-916d-4606-b11a-bdb0cbfc9de0",
+  "jobId": "e55df1c4-8663-5c48-971f-5fe921e505e1",
+  "jobStatus": "succeeded",
+  "modelPostCount": 1,
+  "request": {
+    "model": "ByteDance-Seedance-2.5",
+    "content": [
+      {
+        "type": "text",
+        "text": "将参考视频重新创作为深蓝色背景上的白色发光丝带动画。参考原视频中物体的移动方向、轨迹和节奏，重新设计画面。不要保留原片的彩色色块、测试图案、网格或纹理。只使用蓝白两色，不要文字或标志。\n参考1：reference-motion.mp4，对应 <Video 1>。"
+      },
+      {
+        "type": "video_url",
+        "video_url": {
+          "url": "<signed private TOS URL>"
+        },
+        "role": "reference_video"
+      }
+    ],
+    "duration": 5,
+    "ratio": "adaptive",
+    "generate_audio": true,
+    "resolution": "720p",
+    "watermark": false
+  },
+  "outboundEvents": [
+    {
+      "type": "real-tos-put",
+      "sha256": "746980ffcd1b16ab151c900808a019e5f7aa9adf3cd3f064336935d506258a88",
+      "bytes": 726884,
+      "httpStatus": 200,
+      "time": "2026-12-07T08:18:13.576757+00:00"
+    },
+    {
+      "type": "real-model-post",
+      "payload": {
+        "model": "ByteDance-Seedance-2.5",
+        "content": [
+          {
+            "type": "text",
+            "text": "将参考视频重新创作为深蓝色背景上的白色发光丝带动画。参考原视频中物体的移动方向、轨迹和节奏，重新设计画面。不要保留原片的彩色色块、测试图案、网格或纹理。只使用蓝白两色，不要文字或标志。\n参考1：reference-motion.mp4，对应 <Video 1>。"
+          },
+          {
+            "type": "video_url",
+            "video_url": {
+              "url": "<signed private TOS URL>"
+            },
+            "role": "reference_video"
+          }
+        ],
+        "duration": 5,
+        "ratio": "adaptive",
+        "generate_audio": true,
+        "resolution": "720p",
+        "watermark": false
+      },
+      "httpStatus": 200,
+      "time": "2026-12-07T08:18:14.632559+00:00"
+    }
+  ],
+  "sourceSha256": "746980ffcd1b16ab151c900808a019e5f7aa9adf3cd3f064336935d506258a88",
+  "resultSha256": "3c73988af751d4f3e2310ce76b7e91482cf83229f5c3fa9a1c4757b97fcacb0a",
+  "resultMetadata": {
+    "mimeType": "video/mp4",
+    "size": 3431806,
+    "width": 1280,
+    "height": 720,
+    "durationSeconds": 5.085011,
+    "frameRate": 24.0,
+    "hasAudio": true,
+    "sampleRate": null,
+    "channels": null,
+    "videoCodec": "h264",
+    "audioCodecs": [
+      "aac"
+    ]
+  },
+  "initialPollProtocolFailureRecovered": true,
+  "resubmittedGeneration": false,
+  "instrumentation": "Temporary forwarding HTTP transports record sanitized outgoing payloads and real response statuses; they do not replace network responses.",
+  "recording": "Continuous actual CUA viewport frames at original timestamps; cropped bottom blank area; no interpolated frames or synthetic transitions."
+}

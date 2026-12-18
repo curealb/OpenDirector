@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="{{locale}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  <meta name="theme-color" content="#070a12">
+  <link rel="canonical" href="{{canonical}}">
+  {{alternates}}
+  <meta property="og:type" content="{{ogType}}">
+  <meta property="og:site_name" content="OpenDirector">
+  <meta property="og:locale" content="{{ogLocale}}">
+  <meta property="og:url" content="{{canonical}}">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:image" content="{{shareImage}}">
+  <link rel="icon" href="{{siteRoot}}logo.png">
+  <link rel="stylesheet" href="{{siteRoot}}site.css">
+  <link rel="stylesheet" href="{{siteRoot}}showcase.css">
+  <script type="module" src="{{siteRoot}}language.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#main">{{skip}}</a>
+  <header class="guide-header shell">
+    <a class="brand" href="{{homeHref}}"><img src="{{siteRoot}}logo.png" width="26" height="26" alt="">OpenDirector</a>
+    <nav class="languages" aria-label="{{language}}">
+      <a href="{{chineseHref}}" lang="zh-CN" data-lang="zh-CN"{{chineseCurrent}}>中文</a>
+      <a href="{{englishHref}}" lang="en-US" data-lang="en-US"{{englishCurrent}}>EN</a>
+    </nav>
+  </header>
+  <main class="guide-content shell" id="main">
+    {{content}}
+  </main>
+</body>
+</html>

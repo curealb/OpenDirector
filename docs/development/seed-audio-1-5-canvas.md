@@ -9,10 +9,10 @@ It accompanies the adapter probe in
 
 | Step | User goal | Canvas behaviour | Failure and recovery |
 | --- | --- | --- | --- |
-| Input | Choose the picture and voice material | Add an audio node; connect at most one video, one image or up to six audio references; type the spoken lines in quotes; pick an audited SRT when dubbing by script | The combinations the service rejects (image with audio or video, dubbing with extra audio) are refused with a bilingual message before a job is created |
-| Decide | Pick the operation and language | Audio operation select: 语音生成 / 视频重配音 / 分轨; dubbing shows target and source language plus an SRT picker; text/voice generation shows a preset editor and "可播放配音成片" when a video is referenced | A missing target language, a subtitle without a video, or a voice on dubbing is refused at the spec boundary |
+| Input | Choose the picture and voice material | Add an audio node; connect at most one video, one image or up to six audio references, or paste a public video link; type the spoken lines in quotes | The combinations the service rejects (image with audio or video, dubbing with extra audio) are refused with a bilingual message before a job is created |
+| Decide | Pick the operation and language | Audio operation select: 语音生成 / 视频重配音 / 分轨; dubbing shows target and source language plus a result-subtitle choice (target-language subtitles on by default); text/voice generation shows a preset editor and "可播放配音成片" when a video is referenced | A missing target language or a voice on dubbing is refused at the spec boundary |
 | Generate | Start one job | `generation.submit` stores the concrete input snapshot (operation, languages, subtitle, voice, output video) with the job | A rejected submission leaves a readable issue in the node; the draft stays editable |
-| Review | See every result in one place | The node shows the playable video when the result is video; the version badge opens the history dialog; side artifacts (target/source SRT and JSONL) are listed under "附件产物" with per-file preview | A failed download keeps the job in recovery/review instead of inventing a result |
+| Review | See every result in one place | The node shows the playable video when the result is video; the version badge opens the history dialog; returned side artifacts (SRT and JSONL) are listed under "附件产物" with per-file preview; a dubbing job that declined subtitles attaches none | A failed download keeps the job in recovery/review instead of inventing a result |
 | Adopt | Make a result the node's current output | "应用到当前节点" restores the job's prompt, references and parameters; side artifacts cannot replace the primary output | An unfinished job blocks application and offers to stop it |
 | Continue | Reopen and keep working | Jobs, results, languages and provenance persist in the project snapshot; the timeline can take the independent track or the playable video | Reopening the same project shows the same artifacts and their producing job |
 
@@ -28,9 +28,9 @@ generation works without it. Reopening the service loads the saved bucket and
 region, and blank key fields keep the stored credentials.
 
 1. **Audio node composer** — a Seed Audio service shows the operation select.
-   - `视频重配音` reveals target language, optional source language and the SRT
-     picker (only assets with `application/x-subrip`).
-   - `分轨` hides languages, subtitles and voices.
+   - `视频重配音` reveals target language, optional source language, a public
+     video link and a result-subtitle choice.
+   - `分轨` hides languages and voices.
    - `语音生成` shows the voice input with the measured preset list and a
      "可播放配音成片" toggle when a video is connected; connected image,
      audio and video nodes become references for the same operation.

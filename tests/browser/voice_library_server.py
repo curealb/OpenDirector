@@ -13,7 +13,7 @@ import wave
 
 import httpx
 import uvicorn
-from opendirector.application.voice_library import VoiceLibrary
+from opendirector.application.library.voice_library import VoiceLibrary
 
 stream = io.BytesIO()
 with wave.open(stream, 'wb') as audio:

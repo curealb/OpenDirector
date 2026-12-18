@@ -32,6 +32,8 @@ def prepare_resources():
     motion_skills_dir = ROOT / 'packages/agent/motion-skills'
     if motion_skills_dir.is_dir():
         shutil.copytree(motion_skills_dir, bundled / 'motion-skills')
+    if os.environ.get('OPENDIRECTOR_DESKTOP_WHEEL') == '1':
+        return
     npm_package = ROOT / 'node_modules/opencode-ai'
     metadata = json.loads((npm_package / 'package.json').read_text())
     if (os.environ.get('OPENDIRECTOR_RELEASE_WHEEL') == '1'

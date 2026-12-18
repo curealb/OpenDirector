@@ -17,7 +17,7 @@ from pydantic import BaseModel, TypeAdapter
 from opendirector.domain.creation.schema import ALIASES, CreationContracts
 from opendirector.domain.rule_facts import typescript_module
 
-MODULES = ('base', 'assets', 'models', 'generation', 'editors', 'canvas', 'pipeline', 'project', 'commands', 'timeline_packages', 'schema')
+MODULES = ('base', 'assets', 'models', 'generation', 'character_workshop', 'editors', 'canvas', 'pipeline', 'project', 'commands', 'timeline_packages', 'schema')
 
 
 def models():
@@ -119,9 +119,9 @@ def artifacts():
     catalogs = {'input': schema_catalog('validation', definitions), 'output': schema_catalog('serialization', definitions)}
     document = {'contractVersion': 1, 'projectFormat': 'opendirector-project', 'projectFormatVersion': 2, **catalogs}
     return {
-        ROOT / 'src/contracts/creation.schema.json': json.dumps(document, ensure_ascii=False, indent=2) + '\n',
-        ROOT / 'src/contracts/generated.ts': typescript(catalogs, definitions),
-        ROOT / 'src/contracts/ruleFacts.generated.ts': typescript_module(),
+        ROOT / 'apps/web/src/contracts/creation.schema.json': json.dumps(document, ensure_ascii=False, indent=2) + '\n',
+        ROOT / 'apps/web/src/contracts/generated.ts': typescript(catalogs, definitions),
+        ROOT / 'apps/web/src/contracts/ruleFacts.generated.ts': typescript_module(),
     }
 
 

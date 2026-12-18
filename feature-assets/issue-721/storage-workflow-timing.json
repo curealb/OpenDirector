@@ -1,0 +1,7 @@
+{
+  "captureMethod": "Continuous actual CUA viewport screenshots; original per-frame timing; one-pixel padding if needed; no interpolated frames.",
+  "durationSeconds": 10.29,
+  "frameCount": 35,
+  "controlledHttpTransports": true,
+  "realProviderCalls": false
+}

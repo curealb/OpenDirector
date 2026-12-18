@@ -56,6 +56,7 @@ print('PASS installed video trim with FFmpeg libx264 and ffprobe')
     subprocess.run([str(python), '-c',
         "from opendirector.installation import builtin_skills, web_root; from opendirector.agent.native import executable; "
         "import subprocess; assert any(builtin_skills().rglob('SKILL.md')); "
+        "assert all((web_root() / name).stat().st_size for name in ('NOTICE', 'LICENSE', 'THIRD_PARTY_LICENSES.txt')); "
         "motion_assets = web_root() / 'assets/motion-templates'; "
         "assert (motion_assets / 'three.min.js').is_file() and (motion_assets / 'three.min.js').stat().st_size > 0; "
         "assert 'three.js authors' in (motion_assets / 'LICENSE').read_text(encoding='utf-8'); "

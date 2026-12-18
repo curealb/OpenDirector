@@ -3,10 +3,12 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import time
+import threading
 import urllib.error
 import urllib.request
 
@@ -89,10 +91,17 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
     workspace.mkdir(parents=True, exist_ok=True)
     environment = {**os.environ, "OPENDIRECTOR_ROOT": str(workspace), "OPENDIRECTOR_API_URL": f"http://127.0.0.1:{port}"}
     source_paths = [str(ROOT / "packages/core/src"), str(ROOT / "apps/api/src")] if ROOT else []
+    environment["OPENDIRECTOR_DEVELOPMENT"] = "1" if mode == "dev" else "0"
     if environment.get("PYTHONPATH"):
         source_paths.append(environment["PYTHONPATH"])
     environment["PYTHONPATH"] = os.pathsep.join(source_paths)
     processes = []
+    previous_signals = {}
+    if threading.current_thread() is threading.main_thread():
+        def request_stop(*_):
+            raise KeyboardInterrupt()
+        for sig in (signal.SIGINT, signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, 'SIGHUP') else [])):
+            previous_signals[sig] = signal.signal(sig, request_stop)
     try:
         # Fail before spawning anything: a bound port must name the real remedy.
         require_free_port(port, "--port")
@@ -103,9 +112,11 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
         if gateway_config:
             gateway_host, gateway_port = video_gateway_listen(gateway_config, {port, web_port} if mode == "dev" else {port})
             gateway = subprocess.Popen([sys.executable, "-m", "opendirector.video_gateway", str(gateway_config), "--log-level", log_level],
-                                       cwd=workspace, env=environment)
+                                       cwd=workspace, env=environment, start_new_session=os.name != 'nt')
             processes.append(gateway)
-        api = subprocess.Popen([sys.executable, "-m", "opendirector_api.server", "--port", str(port), "--log-level", log_level], cwd=workspace, env=environment)
+        api = subprocess.Popen([sys.executable, "-m", "opendirector_api.server", "--port", str(port), "--log-level", log_level,
+                                "--parent-control"], cwd=workspace, env=environment, stdin=subprocess.PIPE,
+                               start_new_session=os.name != 'nt')
         processes.append(api)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         for _ in range(600):
@@ -142,7 +153,7 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
             # Own the Vite process directly so stopping the launcher cannot leave
             # an npm child serving an obsolete API address in the background.
             command = [node, str(vite), "--host", "127.0.0.1", "--port", str(web_port)]
-            processes.append(subprocess.Popen(command, cwd=ROOT, env=environment))
+            processes.append(subprocess.Popen(command, cwd=ROOT, env=environment, start_new_session=os.name != 'nt'))
         url = f"http://127.0.0.1:{web_port if mode == 'dev' else port}"
         print_status(f"OpenDirector: {url}  (Ctrl+C 退出)", f"OpenDirector: {url}  (Ctrl+C to stop)")
         while all(process.poll() is None for process in processes):
@@ -154,12 +165,27 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
         print(str(error), file=sys.stderr)
         return 1
     finally:
-        for process in reversed(processes):
-            if process.poll() is None:
-                process.terminate()
-        for process in processes:
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        for sig in previous_signals:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            for process in reversed(processes):
+                if process.stdin:
+                    process.stdin.close()
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+            deadline = time.monotonic() + 25
+            for process in processes:
+                try:
+                    process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+        finally:
+            for sig, handler in previous_signals.items():
+                signal.signal(sig, handler)

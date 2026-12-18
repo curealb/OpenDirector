@@ -1,0 +1,30 @@
+export const settings = {
+  "settings.title": "Settings",
+  "settings.categories": "Settings categories",
+  "settings.close": "Close settings",
+  "settings.general": "General",
+  "settings.models": "Model connections",
+  "settings.watermark": "Remove watermark",
+  "settings.watermarkHint":
+    "Hide visible watermarks in model-generated content. This applies to future generations only; existing assets keep their current appearance.",
+  "settings.watermarkSaving": "Saving…",
+  "settings.watermarkUnknown": "Status unavailable",
+  "settings.watermarkOn": "Current: no watermark",
+  "settings.watermarkOff": "Current: watermark present",
+  "settings.generatedVideoLimit": "Generated video save limit",
+  "settings.generatedVideoLimitHint": "Applies to original MP4 results from vLLM-Omni and FastH3-Omni. Leave free disk space of about three times the result size.",
+  "settings.generatedVideoLimitSize": "{limit} MiB",
+  "settings.generatedVideoLimitReceived": "Received at least {bytes} bytes, above the {limit} MiB save limit. The total size is unknown. Raise the limit in General settings, then resume the original task without generating again.",
+  "settings.generatedVideoLimitLegacy": "The generated video is above the {limit} MiB save limit. Raise it in General settings, then resume the original task without generating again.",
+  "settings.generatedVideoLimitFailure": "The result is about {size} MiB ({bytes} bytes), above the {limit} MiB save limit. Raise the limit in General settings, then resume this task without generating again.",
+  "settings.generatedVideoLimitOpen": "Change save limit",
+  "settings.generatedVideoLimitResume": "Resume original task",
+  "settings.saveFailed": "The settings change could not be confirmed: {reason}",
+  "settings.readFailed": "Could not read general settings.",
+  "settings.reload": "Reload",
+  "settings.closeThemeError": "Dismiss theme message",
+  "settings.watermarkSaveFailed":
+    "Watermark setting was not confirmed: {reason} Check the current state and try again.",
+  "settings.themeSaveFailed":
+    "The theme was applied, but the preference could not be saved. It may not persist after a refresh.",
+} satisfies Record<string, string | { one: string; other: string }>;

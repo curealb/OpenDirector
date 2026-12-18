@@ -5,11 +5,11 @@ import logging
 import httpx
 
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.minimax_models import MINIMAX_MODELS
-from opendirector.domain.kling_models import KLING_MODELS, kling_capabilities
-from opendirector.domain.bigmodel_video import COGVIDEO_MODEL, cogvideo_capabilities
-from opendirector.domain.higgsfield import MODEL as MAGI2_MODEL, magi2_capabilities
-from opendirector.domain.video_capabilities import VideoCapabilities
+from opendirector.domain.providers.minimax_models import MINIMAX_MODELS
+from opendirector.domain.providers.kling_models import KLING_MODELS, kling_capabilities
+from opendirector.domain.providers.bigmodel_video import COGVIDEO_MODEL, cogvideo_capabilities
+from opendirector.domain.providers import higgsfield, opendev_magi, runninghub_models
+from opendirector.domain.providers.video_capabilities import VideoCapabilities
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.volcengine import endpoint
 
@@ -34,10 +34,18 @@ def _model_list_hint(status):
 
 
 async def read_service_models(config, transport=None):
+    if config.get('protocol') == opendev_magi.PROTOCOL:
+        return [{'id': opendev_magi.MODEL, 'videoCapabilities': higgsfield.magi2_capabilities()}]
     if config.get('protocol') == 'higgsfield_open':
-        return [{'id': MAGI2_MODEL, 'videoCapabilities': magi2_capabilities()}]
+        return [{'id': higgsfield.MODEL, 'videoCapabilities': higgsfield.magi2_capabilities()},
+                {'id': higgsfield.KLING, 'videoCapabilities': higgsfield.kling_capabilities()}]
     if config.get('protocol') == 'bigmodel_video':
         return [{'id': COGVIDEO_MODEL, 'videoCapabilities': cogvideo_capabilities()}]
+    if config.get('protocol') == 'happywan_video':
+        from opendirector.domain.providers.happywan import MODELS, capabilities
+        return [{'id': name, 'videoCapabilities': capabilities(name)} for name in MODELS]
+    if config.get('protocol') == 'runninghub':
+        return [{'id': runninghub_models.MODEL, 'videoCapabilities': runninghub_models.capabilities()}]
     if config.get('protocol') == 'kling_video':
         return [{'id': name, 'videoCapabilities': kling_capabilities(name)} for name in KLING_MODELS]
     if config.get('protocol') == 'minimax_video_v2':

@@ -1,15 +1,15 @@
 {
   "total": 170,
   "counts": {
-    "src/canvas/assets.ts": 14,
-    "src/canvas/dataBoundary.ts": 3,
-    "src/canvas/generationCatalog.ts": 16,
-    "src/canvas/generationSettings.ts": 4,
-    "src/canvas/library/libraryClient.ts": 1,
-    "src/canvas/model.ts": 1,
-    "src/canvas/NodeComposer.tsx": 1,
-    "src/canvas/referenceMentions.ts": 1,
-    "src/canvas/toolCatalog.ts": 128,
-    "src/canvas/workspace/useWorkspaceTransfer.ts": 1
+    "apps/web/src/features/library/assets.ts": 14,
+    "apps/web/src/features/canvas/dataBoundary.ts": 3,
+    "apps/web/src/features/canvas/generationCatalog.ts": 16,
+    "apps/web/src/features/canvas/generationSettings.ts": 4,
+    "apps/web/src/features/library/libraryClient.ts": 1,
+    "apps/web/src/features/providers/model.ts": 1,
+    "apps/web/src/features/canvas/NodeComposer.tsx": 1,
+    "apps/web/src/features/canvas/referenceMentions.ts": 1,
+    "apps/web/src/features/media-tools/toolCatalog.ts": 128,
+    "apps/web/src/features/canvas/workspace/useWorkspaceTransfer.ts": 1
   }
 }

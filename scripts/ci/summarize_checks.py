@@ -9,7 +9,7 @@ def main():
     static_enabled = json.loads(os.environ['STATIC_ENABLED'])
     if not isinstance(static_enabled, bool):
         raise SystemExit('STATIC_ENABLED must be a JSON boolean')
-    expected = {'static', 'python', 'python-native', 'frontend', 'browser', 'desktop'}
+    expected = {'static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
     if set(results) != expected:
         raise SystemExit('Missing or unexpected release-check lanes')
     scope = results['static'].get('outputs', {})

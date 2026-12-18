@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from .base import Contract, Digest, ObjectVersion, unique
-from .canvas import CanvasItem, GenerationBinding, GroupCanvasItem
+from .canvas import CanvasItem, GenerationBinding, GroupAssembly, GroupCanvasItem
 from .generation import FollowingReference, GenerationSpec, Job, PinnedReference
 from .project import ProjectSnapshot
 
@@ -103,6 +103,14 @@ class CompiledPipelineGraph(Contract):
 def _sha256_json(payload) -> str:
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def assembly_input_fingerprint(group_id: UUID, assembly: GroupAssembly, upstream_fingerprints: list[str]) -> str:
+    return _sha256_json({
+        'groupId': str(group_id),
+        'assembly': assembly.model_dump(mode='json'),
+        'upstream': upstream_fingerprints,
+    })
 
 
 def _group_descendants(items: dict[UUID, CanvasItem], group_id: UUID) -> list[CanvasItem]:
@@ -498,7 +506,27 @@ def compile_pipeline(
             ),
         ))
 
-    planned_new = sum(1 for step in compiled_steps if not step.cached)
+    if scope.kind == 'group':
+        group = items.get(scope.groupId)
+        if isinstance(group, GroupCanvasItem) and group.assembly is not None:
+            clip_ids = tuple(clip.itemId for clip in group.assembly.clips)
+            timeline = items.get(group.assembly.timelineItemId)
+            if not set(clip_ids).issubset(step_id_set) or timeline is None or timeline.kind != 'timeline':
+                issues.append(PipelineStepIssue(code='pipeline_assembly_invalid',
+                    message='流水线组装缺少目标时间线或生成片段。', itemId=group.id))
+            else:
+                compiled_steps.append(CompiledPipelineStep(
+                    itemId=group.assembly.timelineItemId,
+                    kind='assembly',
+                    upstreamItemIds=clip_ids,
+                    inputFingerprint=assembly_input_fingerprint(
+                        group.id, group.assembly, [step_fingerprints[cid] for cid in clip_ids],
+                    ),
+                    cached=False,
+                ))
+                topo_order.append(group.assembly.timelineItemId)
+
+    planned_new = sum(1 for step in compiled_steps if step.kind == 'generation' and not step.cached)
     return CompiledPipelineGraph(
         projectId=snapshot.project.id,
         scope=scope,

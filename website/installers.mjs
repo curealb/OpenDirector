@@ -1,12 +1,10 @@
-const officialRepository = "ThinkFlowLab/OpenDirector";
+import { installer, officialRepository, stableReleases } from "../apps/desktop/src/releases.mjs";
+
+export const versionOrder = new Intl.Collator("en", { numeric: true });
 const testRepository = "FayeSpica/OpenDirector";
 const testTag = "v0.1.4-desktop-test.23";
-const stableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const versionOrder = new Intl.Collator("en", { numeric: true });
-const packageSuffixes = {
-  mac: "mac-arm64-adhoc.dmg",
-  windows: "win-x64-unsigned.exe",
-};
+const atomgitOrigin = "https://atomgit.com";
+const mirrorName = /^[A-Za-z0-9_.-]+$/;
 
 function releaseUrl(value, repository, kind) {
   const url = new URL(value);
@@ -17,13 +15,9 @@ function releaseUrl(value, repository, kind) {
 }
 
 function addInstallers(installers, release, repository, test) {
-  const version = release.tag_name.split("-")[0];
-  for (const [system, suffix] of Object.entries(packageSuffixes)) {
+  for (const system of ["mac", "windows"]) {
     if (installers[system]) continue;
-    const filename = `OpenDirector-${version}-${suffix}`;
-    const asset = release.assets.find(item =>
-      item.name === filename && item.state === "uploaded" && item.size > 0
-    );
+    const asset = installer(release, system);
     if (asset) {
       installers[system] = {
         url: releaseUrl(asset.browser_download_url, repository, "download"),
@@ -52,15 +46,12 @@ export async function resolveInstallers(fetchImpl = fetch) {
   for (let page = 1; ; page++) {
     const response = await request(`${officialRepository}/releases?per_page=100&page=${page}`);
     const entries = await response.json();
-    releases.push(...entries.filter(release =>
-      release.draft === false && release.prerelease === false && stableTag.test(release.tag_name)
-    ));
+    releases.push(...entries);
     if (!response.headers.get("link")?.includes('rel="next"')) break;
   }
-  releases.sort((a, b) => versionOrder.compare(b.tag_name, a.tag_name));
 
   const installers = {};
-  for (const release of releases) {
+  for (const release of stableReleases(releases)) {
     addInstallers(installers, release, officialRepository, false);
     if (installers.mac && installers.windows) return installers;
   }
@@ -71,4 +62,38 @@ export async function resolveInstallers(fetchImpl = fetch) {
     addInstallers(installers, release, testRepository, true);
   }
   return installers;
+}
+
+export function resolveAtomGitMirror(env = process.env) {
+  if (env.GITCODE_RELEASE_ENABLED !== "true") return null;
+  const owner = env.GITCODE_OWNER?.trim();
+  const repo = env.GITCODE_REPO?.trim();
+  if (!owner || !repo) {
+    throw new Error("GITCODE_OWNER and GITCODE_REPO are required when GITCODE_RELEASE_ENABLED is true");
+  }
+  if (!mirrorName.test(owner) || !mirrorName.test(repo)) {
+    throw new Error(`Invalid AtomGit mirror repository: ${owner}/${repo}`);
+  }
+  return { owner, repo };
+}
+
+export function withAtomGitDownloads(installers, mirror) {
+  const mirrored = {};
+  const prefix = `/${officialRepository}/releases/download/`;
+  for (const [system, installer] of Object.entries(installers)) {
+    if (installer.test) {
+      mirrored[system] = installer;
+      continue;
+    }
+    const source = new URL(installer.url);
+    if (source.origin !== "https://github.com" || !source.pathname.startsWith(prefix)) {
+      throw new Error(`Unexpected GitHub download URL for ${officialRepository}: ${installer.url}`);
+    }
+    const asset = source.pathname.slice(prefix.length);
+    mirrored[system] = {
+      ...installer,
+      url: `${atomgitOrigin}/${mirror.owner}/${mirror.repo}/releases/download/${asset}`,
+    };
+  }
+  return mirrored;
 }

@@ -1,0 +1,21 @@
+services:
+  opendirector:
+    image: ${OPENDIRECTOR_IMAGE:-opendirector:local}
+    build: .
+    pull_policy: never
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${OPENDIRECTOR_PORT:-18080}:8000"
+    volumes:
+      - workspace:/data
+      - scratch:/tmp
+volumes:
+  scratch: {}
+  workspace:
+    external: true
+    name: ${OPENDIRECTOR_VOLUME:-opendirector-workspace}

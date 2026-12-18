@@ -10,7 +10,11 @@ LAYERS = {'ready', 'merge', 'nightly'}
 
 
 def discover_test_files(root=ROOT):
-    return sorted(f'tests/{path.name}' for path in (Path(root) / 'tests').glob('test_*.py'))
+    tests_dir = Path(root) / 'tests'
+    return sorted(
+        path.relative_to(Path(root)).as_posix()
+        for path in tests_dir.rglob('test_*.py')
+    )
 
 
 def load_shards_manifest(manifest, *, test_files=None):
@@ -47,6 +51,29 @@ def load_shards_manifest(manifest, *, test_files=None):
     return shards
 
 
+def representative_cases(cases, contract, *, modules=None):
+    representatives = set()
+    capabilities = set()
+    for capability in contract['capabilities']:
+        if (capability['id'] in capabilities or not capability['tests']
+                or set(capability['labels']) != {'zh-CN', 'en-US'}):
+            raise ValueError('Invalid or duplicate capability contract')
+        capabilities.add(capability['id'])
+        for selector in capability['tests']:
+            if modules is not None and selector.split('::', 1)[0] not in modules:
+                continue
+            matched = [case for case in cases if case['nodeid'] == selector
+                       or case['nodeid'].startswith(selector + '[')
+                       or (selector.endswith('.py') and case['nodeid'].startswith(selector + '::'))]
+            if not matched:
+                raise ValueError('Missing PR representative: ' + selector)
+            for case in matched:
+                if case['effective_layer'] != 'ready':
+                    raise ValueError('PR representative moved out of ready: ' + case['nodeid'])
+                representatives.add(case['nodeid'])
+    return representatives
+
+
 def audit(profile, contract, manifest, *, require_executed=False):
     if profile.get('schema_version') != 1 or contract.get('schema_version') != 1:
         raise ValueError('Unsupported evidence or contract schema')
@@ -68,23 +95,7 @@ def audit(profile, contract, manifest, *, require_executed=False):
         expected = layers[0] if layers else 'ready'
         if case['effective_layer'] != expected or case['migration_default'] != (not layers):
             raise ValueError('Unmarked/layer accounting mismatch: ' + case['nodeid'])
-    representatives = set()
-    capabilities = set()
-    for capability in contract['capabilities']:
-        if (capability['id'] in capabilities or not capability['tests']
-                or set(capability['labels']) != {'zh-CN', 'en-US'}):
-            raise ValueError('Invalid or duplicate capability contract')
-        capabilities.add(capability['id'])
-        for selector in capability['tests']:
-            matched = [case for case in cases if case['nodeid'] == selector
-                       or case['nodeid'].startswith(selector + '[')
-                       or (selector.endswith('.py') and case['nodeid'].startswith(selector + '::'))]
-            if not matched:
-                raise ValueError('Missing PR representative: ' + selector)
-            for case in matched:
-                if case['effective_layer'] != 'ready':
-                    raise ValueError('PR representative moved out of ready: ' + case['nodeid'])
-                representatives.add(case['nodeid'])
+    representatives = representative_cases(cases, contract)
     browser = {entry['file']: entry for entry in manifest['scripts']}
     for filename in contract['browser_gate']:
         if filename not in browser or 'gate' not in browser[filename]['lanes']:
@@ -97,104 +108,74 @@ def audit(profile, contract, manifest, *, require_executed=False):
     return {
         'tests': len(cases), 'layers': dict(Counter(case['effective_layer'] for case in cases)),
         'unmarked': sum(case['migration_default'] for case in cases),
-        'capabilities': len(capabilities), 'representative_cases': len(representatives),
+        'capabilities': len(contract['capabilities']), 'representative_cases': len(representatives),
         'representative_outcomes': dict(outcomes),
         'browser_gate': len(contract['browser_gate']),
     }
 
 
-def audit_shards(
-    inventory, shard_profiles, shards_manifest, contract, manifest,
-    *, require_executed=False, test_files=None,
-):
-    audit(inventory, contract, manifest, require_executed=False)
+def check_shard_coverage(inventory, shards_manifest, *, test_files=None):
+    test_files = discover_test_files() if test_files is None else test_files
     shards = load_shards_manifest(shards_manifest, test_files=test_files)
-    if len(shard_profiles) != len(shards):
-        raise ValueError(f'Expected {len(shards)} shard profiles, got {len(shard_profiles)}')
-    expected_selection = inventory['metadata'].get('selection', '')
-    paths_to_shard = {tuple(files): name for name, files in shards.items()}
-    matched_shards = set()
-    shard_outcomes = {}
-    shard_counts = {}
-    for shard_profile in shard_profiles:
-        if shard_profile.get('schema_version') != 1:
-            raise ValueError('Unsupported shard evidence schema')
-        scope = shard_profile['metadata']
-        shard_paths = tuple(scope.get('paths') or [])
-        shard_name = paths_to_shard.get(shard_paths)
-        if shard_name is None or shard_name in matched_shards:
-            raise ValueError('Unexpected or duplicate shard profile paths')
-        if (not shard_profile.get('collection_complete') or scope.get('selection') != expected_selection
-                or scope.get('keyword') or shard_profile['deselected_count']
-                or scope.get('ignore') or scope.get('ignore_glob')):
-            raise ValueError('Incomplete or filtered shard profile: ' + shard_name)
-        if require_executed and (not shard_profile.get('complete') or shard_profile.get('exit_status') != 0):
-            raise ValueError('Shard execution did not complete cleanly: ' + shard_name)
-        cases = shard_profile['tests']
-        if len(cases) != shard_profile['collected_count']:
-            raise ValueError('Missing collected test identities in shard: ' + shard_name)
-        for case in cases:
-            nodeid = case['nodeid']
-            if nodeid in shard_outcomes:
-                raise ValueError('Duplicate test identity across shards: ' + nodeid)
-            shard_outcomes[nodeid] = case.get('outcome', 'not_run')
-        matched_shards.add(shard_name)
-        shard_counts[shard_name] = len(cases)
-    if matched_shards != set(shards):
-        raise ValueError('Missing shard profiles: ' + ', '.join(sorted(set(shards) - matched_shards)))
-    inventory_ids = {case['nodeid'] for case in inventory['tests']}
-    shard_ids = set(shard_outcomes)
-    if inventory_ids != shard_ids:
-        missing = sorted(inventory_ids - shard_ids)
-        extra = sorted(shard_ids - inventory_ids)
-        detail = []
-        if missing:
-            detail.append('missing=' + ', '.join(missing[:5]))
-        if extra:
-            detail.append('extra=' + ', '.join(extra[:5]))
-        raise ValueError('Shard coverage does not match full inventory: ' + '; '.join(detail))
-    merged = {
-        **inventory,
-        'complete': all(bool(p.get('complete')) for p in shard_profiles),
-        'exit_status': 0 if all(p.get('exit_status') == 0 for p in shard_profiles) else 1,
-        'tests': [{**case, 'outcome': shard_outcomes[case['nodeid']]} for case in inventory['tests']],
-    }
-    result = audit(merged, contract, manifest, require_executed=require_executed)
-    result['shards'] = shard_counts
-    return result
+    assigned = {path for files in shards.values() for path in files}
+    collected = {case['nodeid'].split('::', 1)[0] for case in inventory['tests']}
+    missing = (set(test_files) | collected) - assigned
+    extra = assigned - set(test_files)
+    if missing or extra:
+        raise ValueError(f'Shard paths do not match test inventory: missing={sorted(missing)}, extra={sorted(extra)}')
+    return {name: len(files) for name, files in shards.items()}
+
+
+def verify_shard(profile, contract, files):
+    scope = profile['metadata']
+    if (profile.get('schema_version') != 1 or scope.get('paths') != files
+            or scope.get('selection') != 'cpu' or scope.get('keyword')
+            or profile['deselected_count'] or scope.get('ignore') or scope.get('ignore_glob')
+            or not profile.get('collection_complete') or not profile.get('complete')
+            or profile.get('exit_status') != 0):
+        raise ValueError('A completed full CPU shard run is required')
+    cases = profile['tests']
+    representatives = representative_cases(cases, contract, modules=set(files))
+    failed = sorted(case['nodeid'] for case in cases
+                    if case['nodeid'] in representatives and case.get('outcome') != 'passed')
+    if failed:
+        raise ValueError('Shard representatives did not pass: ' + ', '.join(failed))
+    return {'representative_cases': len(representatives)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', type=Path)
-    parser.add_argument('--shard-profiles', type=Path, nargs='+')
     parser.add_argument('--shards-manifest', type=Path, default=ROOT / 'scripts/ci/python_shards.json')
-    parser.add_argument('--list-shard', type=str)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--list-shard')
+    mode.add_argument('--check-shards', action='store_true')
+    mode.add_argument('--verify-shard')
     parser.add_argument('--require-executed', action='store_true')
     parser.add_argument('--contract', type=Path, default=ROOT / 'tests/ci_ready_contract.json')
     parser.add_argument('--browser-manifest', type=Path, default=ROOT / 'tests/browser/manifest.json')
     args = parser.parse_args()
     try:
-        if args.list_shard:
+        shard_name = args.list_shard or args.verify_shard
+        if shard_name:
             shards = load_shards_manifest(json.loads(args.shards_manifest.read_text(encoding='utf-8')))
-            if args.list_shard not in shards:
-                raise ValueError('Unknown shard: ' + args.list_shard)
-            print('\n'.join(shards[args.list_shard]))
-            return
+            if shard_name not in shards:
+                raise ValueError('Unknown shard: ' + shard_name)
+            if args.list_shard:
+                print('\n'.join(shards[shard_name]))
+                return
         if not args.profile:
             raise ValueError('--profile is required')
-        inventory = json.loads(args.profile.read_text(encoding='utf-8'))
+        profile = json.loads(args.profile.read_text(encoding='utf-8'))
         contract = json.loads(args.contract.read_text(encoding='utf-8'))
-        browser_manifest = json.loads(args.browser_manifest.read_text(encoding='utf-8'))
-        if args.shard_profiles:
-            shard_profiles = [json.loads(path.read_text(encoding='utf-8')) for path in args.shard_profiles]
-            shards_manifest = json.loads(args.shards_manifest.read_text(encoding='utf-8'))
-            result = audit_shards(
-                inventory, shard_profiles, shards_manifest, contract, browser_manifest,
-                require_executed=args.require_executed,
-            )
+        if args.verify_shard:
+            result = verify_shard(profile, contract, shards[shard_name])
         else:
-            result = audit(inventory, contract, browser_manifest, require_executed=args.require_executed)
+            browser_manifest = json.loads(args.browser_manifest.read_text(encoding='utf-8'))
+            result = audit(profile, contract, browser_manifest, require_executed=args.require_executed)
+            if args.check_shards:
+                shards_manifest = json.loads(args.shards_manifest.read_text(encoding='utf-8'))
+                result['shards'] = check_shard_coverage(profile, shards_manifest)
     except (ValueError, KeyError, TypeError, OSError) as error:
         raise SystemExit('Layer audit failed / 分层核对失败: ' + str(error)) from None
     print(json.dumps(result, ensure_ascii=False))

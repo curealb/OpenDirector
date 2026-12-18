@@ -13,16 +13,36 @@ def _newest(root: Path, pattern: str) -> list[Path]:
         return []
 
 
+def _windows_desktop_codex(home: Path, env: Mapping[str, str]) -> Iterator[Path]:
+    local = Path(env.get('LOCALAPPDATA') or home / 'AppData/Local')
+    for base in dict.fromkeys((local, home / 'AppData/Local')):
+        yield from _newest(base / 'OpenAI/Codex/bin', '*/codex.exe')
+
+
 def codex_candidates(home: Path, platform: str, env: Mapping[str, str]) -> Iterator[Path]:
     if platform == 'win32':
-        local = Path(env.get('LOCALAPPDATA') or home / 'AppData/Local')
-        # Desktop versions use opaque directory names: prefer the most recently installed.
-        for base in dict.fromkeys((local, home / 'AppData/Local')):
-            yield from _newest(base / 'OpenAI/Codex/bin', '*/codex.exe')
+        yield from _windows_desktop_codex(home, env)
     yield from common_candidates('codex', home, platform, env)
     if platform == 'darwin':
         for apps in (home / 'Applications', Path('/Applications')):
             yield apps / 'Codex.app/Contents/Resources/codex'
+
+
+def workbuddy_candidates(home: Path, platform: str, env: Mapping[str, str]) -> Iterator[Path]:
+    if platform == 'darwin':
+        for apps in (home / 'Applications', Path('/Applications')):
+            for app in ('WorkBuddy AI.app', 'WorkBuddy.app'):
+                yield apps / app / 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy'
+    if platform == 'win32':
+        local = Path(env.get('LOCALAPPDATA') or home / 'AppData/Local')
+        bases = (local / 'Programs', Path(env.get('ProgramFiles') or 'C:\\Program Files'),
+                 Path(env.get('ProgramFiles(x86)') or 'C:\\Program Files (x86)'))
+        for base in bases:
+            for app in base.glob('WorkBuddy*'):
+                yield app / 'resources/app.asar.unpacked/cli/bin/codebuddy.exe'
+                yield app / 'resources/app.asar.unpacked/cli/bin/codebuddy.cmd'
+    yield from common_candidates('codebuddy', home, platform, env)
+    yield from common_candidates('cbc', home, platform, env)
 
 
 def common_candidates(name: str, home: Path, platform: str, env: Mapping[str, str]) -> Iterator[Path]:
@@ -74,12 +94,21 @@ def common_candidates(name: str, home: Path, platform: str, env: Mapping[str, st
 
 
 def cli_executable(name: str) -> str | None:
-    if path := shutil.which(name):
-        return path
+    for alias in (('codebuddy', 'cbc') if name == 'codebuddy' else (name,)):
+        if path := shutil.which(alias):
+            launcher = Path(path)
+            if (alias == 'codex' and sys.platform == 'win32'
+                    and launcher.suffix.lower() in {'.cmd', '.bat'}
+                    and (launcher.parent / 'node_modules/@openai/codex/bin/codex.js').is_file()):
+                for desktop in _windows_desktop_codex(Path.home(), os.environ):
+                    if desktop.is_file() and os.access(desktop, os.X_OK):
+                        return str(desktop)
+            return path
     # Names are internal command IDs, never shell input or user-provided paths.
-    if name not in {'codex', 'claude', 'opencode', 'dsh', 'jiuwenswarm-process', 'pi', 'agy'}:
+    if name not in {'codex', 'claude', 'opencode', 'dsh', 'jiuwenswarm-process', 'pi', 'agy', 'codebuddy'}:
         return None
     candidates = (codex_candidates(Path.home(), sys.platform, os.environ) if name == 'codex'
+        else workbuddy_candidates(Path.home(), sys.platform, os.environ) if name == 'codebuddy'
         else common_candidates(name, Path.home(), sys.platform, os.environ))
     seen: set[Path] = set()
     for candidate in candidates:

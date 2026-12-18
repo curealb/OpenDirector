@@ -1,0 +1,134 @@
+{
+  "provider": "in-process double returning the synthetic fixture bytes",
+  "sourceSha256": "3fde75553c8542436e472dd11bb4abd234cf36559e2c97d846b6b74b60d47dc5",
+  "runs": {
+    "anchor": {
+      "sourceFrames": null,
+      "requestFields": {
+        "model": "FastH3-Omni",
+        "prompt": "Preserve the motion of the synthetic test pattern.\nsource.mp4：<Video 1>",
+        "fps": "24",
+        "num_frames": "124",
+        "size": "832x480",
+        "num_inference_steps": "8",
+        "guidance_scale": "1",
+        "seed": "812",
+        "extra_params": "{\"task\": \"ref2va\", \"audio_flow_shift\": 3}"
+      },
+      "multipartFiles": [
+        [
+          "input_references",
+          "video_1.mp4",
+          "video/mp4"
+        ]
+      ],
+      "accepted": [
+        "video_gen_1"
+      ],
+      "outputSha256": "3fde75553c8542436e472dd11bb4abd234cf36559e2c97d846b6b74b60d47dc5"
+    },
+    "forward": {
+      "sourceFrames": [
+        0,
+        21
+      ],
+      "requestFields": {
+        "model": "FastH3-Omni",
+        "prompt": "Preserve the motion of the synthetic test pattern.\nsource.mp4：<Video 1>",
+        "fps": "24",
+        "num_frames": "124",
+        "size": "832x480",
+        "num_inference_steps": "8",
+        "guidance_scale": "1",
+        "seed": "812",
+        "quality": "lossless",
+        "timeline_guides": "[{\"frame_index\": 0, \"image\": {\"upload_index\": 0}}, {\"frame_index\": 21, \"image\": {\"upload_index\": 1}}]",
+        "extra_params": "{\"task\": \"ref2va\", \"audio_flow_shift\": 3}"
+      },
+      "multipartFiles": [
+        [
+          "input_references",
+          "video_1.mp4",
+          "video/mp4"
+        ],
+        [
+          "guide_files",
+          "guide_0.png",
+          "image/png"
+        ],
+        [
+          "guide_files",
+          "guide_1.png",
+          "image/png"
+        ]
+      ],
+      "accepted": [
+        "video_gen_1"
+      ],
+      "outputSha256": "3fde75553c8542436e472dd11bb4abd234cf36559e2c97d846b6b74b60d47dc5"
+    },
+    "reverse": {
+      "sourceFrames": [
+        21,
+        0
+      ],
+      "requestFields": {
+        "model": "FastH3-Omni",
+        "prompt": "Preserve the motion of the synthetic test pattern.\nsource.mp4：<Video 1>",
+        "fps": "24",
+        "num_frames": "124",
+        "size": "832x480",
+        "num_inference_steps": "8",
+        "guidance_scale": "1",
+        "seed": "812",
+        "quality": "lossless",
+        "timeline_guides": "[{\"frame_index\": 0, \"image\": {\"upload_index\": 0}}, {\"frame_index\": 21, \"image\": {\"upload_index\": 1}}]",
+        "extra_params": "{\"task\": \"ref2va\", \"audio_flow_shift\": 3}"
+      },
+      "multipartFiles": [
+        [
+          "input_references",
+          "video_1.mp4",
+          "video/mp4"
+        ],
+        [
+          "guide_files",
+          "guide_0.png",
+          "image/png"
+        ],
+        [
+          "guide_files",
+          "guide_1.png",
+          "image/png"
+        ]
+      ],
+      "accepted": [
+        "video_gen_1"
+      ],
+      "outputSha256": "3fde75553c8542436e472dd11bb4abd234cf36559e2c97d846b6b74b60d47dc5"
+    }
+  },
+  "rejectedGuideOnly": {
+    "sourceVideoAssetIds": [],
+    "guideAssetId": "d86018f0-9295-5424-ba13-6b6d19c84aae",
+    "complete": true,
+    "receipt": {
+      "commandId": "e2768c80-fad0-4ad0-ad41-ac1c09b97f78",
+      "projectId": "3c982d02-6faf-4687-8104-1bf91b389d72",
+      "inputFingerprint": "7de5c98deafd043ad02d02ddda503db60d9e6c23e279b19af1446c50813d5212",
+      "status": "rejected",
+      "changed": [],
+      "jobIds": [],
+      "issues": [
+        {
+          "code": "h3_timeline_guides_source_limit",
+          "message": "H3 分段生成必须且只能引用一段源视频。",
+          "objectId": "ee2cb032-b90e-4cff-b159-8f513d5bf166",
+          "field": null
+        }
+      ],
+      "eventCursor": 6
+    },
+    "acceptedJobCount": 0
+  }
+}

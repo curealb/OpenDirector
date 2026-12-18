@@ -78,8 +78,20 @@ function newPageCalls(text) {
   }
 }
 
-const names = (await readdir(browserDir)).filter((name) => name.endsWith(".mjs"));
-const files = [...names.map((name) => join(browserDir, name)), ...extraScripts];
+async function listBrowserScripts(dir) {
+  const results = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === "support") continue;
+      results.push(...(await listBrowserScripts(join(dir, entry.name))));
+    } else if (entry.name.endsWith(".mjs")) {
+      results.push(join(dir, entry.name));
+    }
+  }
+  return results;
+}
+
+const files = [...(await listBrowserScripts(browserDir)).sort(), ...extraScripts];
 const problems = [];
 let checked = 0;
 

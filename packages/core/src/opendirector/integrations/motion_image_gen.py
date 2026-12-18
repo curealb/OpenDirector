@@ -9,7 +9,7 @@ from uuid import UUID, uuid4, uuid5
 
 import httpx
 
-from opendirector.domain.capabilities import ImageRequest
+from opendirector.domain.providers.capabilities import ImageRequest
 from opendirector.domain.creation.assets import AssetProvenance
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.models import ModelSnapshot

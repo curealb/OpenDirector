@@ -62,6 +62,9 @@ The product serves Chinese and English users by default. UI text, backend errors
 - The backend performs final validation of model, mode, type, count, actual bytes, aggregate budget, locks, object versions, and file availability. UI prechecks provide immediate feedback.
 - Derive available UI operations and rejection reasons from shared capability contracts rather than maintaining separate business rules in each node, panel, and agent.
 
+- Keep model-specific configuration in the model recipe and its adapter. Declare weight revisions, auxiliary models, and launch options there. Resolve paths from the existing runtime and model cache roots. Scope prepared environments by recipe ID.
+- Do not introduce per-model application environment variables or mutate the host environment to configure a model. Prefer typed provider parameters. If a dependency requires an environment variable, set it only on the relevant child process. Test that other models retain their configuration and can start independently.
+
 ### 5. Asynchronous operations are traceable and recoverable
 
 - Mutations use stable operation identities and object versions where needed. Replaying the same ID with the same input returns the original receipt; the same ID with different input is rejected.
@@ -148,12 +151,21 @@ Acceptance focuses on output that actually meets creative requirements, recovera
 - Validation covers actual inputs, persisted objects, execution snapshots, and outputs; checking only that a node, reference label, or connection appears is insufficient.
 - Capability acceptance covers both user and agent entry points, including editing, adoption, timeline, and export. Efficiency acceptance uses real end-to-end tasks; do not claim the goal is met from tool counts or a partial demo alone.
 - Select tests according to change risk: shared rules and type boundaries, command idempotency and conflicts, failure recovery, equivalent UI and agent operations, and representative real media editing and export scenarios.
+- For changes to Release checks, test shards, skip rules, or failed-job reruns, follow the [Release checks contract](docs/development/validation.md#release-checks-contract).
+- Keep managed vLLM-Metal model capabilities a subset of Linux CUDA vLLM-Omni capabilities. When adding or extending a Metal model, include its Linux recipe, launch and request handling, tests and evidence in the same change. Match the model ID, media kind, operation and reference-audio support. Linux-only models are allowed. Follow the [model coverage checks](docs/development/validation.md#metal-linux-coverage).
 - When designing or changing interface interactions, follow [UI performance design](docs/development/ui-performance.md) and verify affected flows in the browser.
 - Distinguish mocked models, real file validation, and real service calls. Performance conclusions require comparable measurements; completion reports accurately state validation scope and limitations.
 - Production studios, complete scriptwriting and full-series delivery systems, additional model capabilities, and background rendering engines require explicit requirements; do not expand scope automatically because of the unified project model.
 - When adding or changing user-visible content, follow the new-feature checklist in [Bilingual interface](docs/development/i18n.md) and run `npm run check:i18n`. Automated checks alone are insufficient; switch between both languages and inspect the new flow.
 
 ## AI-authored PR submission
+
+Embed every evidence image and video directly in the GitHub PR description.
+Use inline images with descriptive alt text and GitHub video attachments on
+standalone lines. Pair each input with its result and label simulated runs.
+After publishing or editing, reload the rendered PR, check that every image
+loads and play each video in place. Downloads, external viewers and local
+files are supplementary. Report any missing preview and keep review pending.
 
 Before opening an AI-authored PR, updating its head, or marking a draft
 ready, the author first runs the

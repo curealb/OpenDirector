@@ -42,14 +42,7 @@ jobs:
         run: |
           brew install uv
           media="$RUNNER_TEMP/desktop-media"
-          mkdir -p "$media"
-          for tool in ffmpeg ffprobe; do
-            curl --fail --silent --show-error --location --retry 3 \
-              "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/${tool}-darwin-arm64" \
-              --output "$media/$tool"
-            chmod +x "$media/$tool"
-            "$media/$tool" -version
-          done
+          bash apps/desktop/scripts/ffmpeg-mac/fetch.sh "$media"
           echo "OPENDIRECTOR_FFMPEG_DIR=$media" >> "$GITHUB_ENV"
       - name: Build desktop application
         env:
@@ -62,6 +55,8 @@ jobs:
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
       - name: Build and smoke-test DMG
+        env:
+          OPENDIRECTOR_DESKTOP_SMOKE_CLIPBOARD: '1'
         run: |
           mount="$RUNNER_TEMP/desktop-mount"
           installer="$PWD/apps/desktop/installer/macos"
@@ -80,6 +75,7 @@ jobs:
           installed=$(mktemp -d "$RUNNER_TEMP/desktop-install.XXXXXX")/OpenDirector.app
           ditto "$mount/OpenDirector.app" "$installed"
           codesign --verify --deep --strict "$installed"
+          bash apps/desktop/scripts/ffmpeg-mac/verify.sh "$installed/Contents/Resources/runtime/bin"
           node apps/desktop/scripts/smoke.mjs "$installed/Contents/MacOS/OpenDirector"
           codesign --verify --deep --strict "$installed"
           cd release-assets
@@ -118,31 +114,66 @@ jobs:
           choco install uv --yes --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'uv installation failed' }
           $media = Join-Path $env:RUNNER_TEMP 'desktop-media'
-          New-Item -ItemType Directory -Path $media | Out-Null
-          foreach ($tool in 'ffmpeg', 'ffprobe') {
-            curl.exe --fail --silent --show-error --location --retry 3 `
-              "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/${tool}-win32-x64" `
-              --output (Join-Path $media "$tool.exe")
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download $tool" }
+          ./apps/desktop/scripts/ffmpeg-win/fetch.ps1 $media
+          "OPENDIRECTOR_FFMPEG_DIR=$media/bin" >> $env:GITHUB_ENV
+          curl.exe --fail --silent --show-error --location --retry 3 `
+            https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-win32-x64 `
+            --output "$env:RUNNER_TEMP/baseline.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline download failed' }
+          if ((Get-FileHash "$env:RUNNER_TEMP/baseline.exe" -Algorithm SHA256).Hash -ne '4b3a7a7c41a4064a8738536da6a304371c1fdc567c599ccb768bebd49ccdb9fb') {
+            throw 'Unexpected baseline FFmpeg digest'
           }
-          "OPENDIRECTOR_FFMPEG_DIR=$media" >> $env:GITHUB_ENV
+      - name: Restore desktop dependencies
+        id: desktop-npm
+        if: inputs.release-tag == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/desktop/node_modules
+          key: desktop-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'apps/desktop/package.json', 'apps/desktop/package-lock.json', '.npmrc', 'apps/desktop/.npmrc') }}
+      - name: Install desktop dependencies
+        if: inputs.release-tag == ''
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.desktop-npm.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHE_HIT" != true ]] || ! npm ls --prefix apps/desktop --all --silent > /dev/null; then
+            npm ci --prefix apps/desktop
+          fi
+      - name: Save desktop dependencies
+        if: inputs.release-tag == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.desktop-npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.desktop-npm.outputs.cache-primary-key }}
       - name: Build Windows installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
-          npm ci --prefix apps/desktop
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop dependency installation failed' }
+          if ($env:RELEASE_TAG) {
+            npm ci --prefix apps/desktop
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop dependency installation failed' }
+          }
           npm run prepare:runtime --prefix apps/desktop
           if ($LASTEXITCODE -ne 0) { throw 'Runtime preparation failed' }
           npm run pack:windows --prefix apps/desktop
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
       - name: Smoke-test installed application
+        env:
+          OPENDIRECTOR_DESKTOP_SMOKE_CLIPBOARD: '1'
         run: |
           $name = "OpenDirector-v$env:DESKTOP_VERSION-win-x64-unsigned.exe"
           $installer = Get-Item "apps/desktop/build/$name"
+          Write-Host "Windows installer bytes: $($installer.Length)"
           $install = Join-Path $env:RUNNER_TEMP 'OpenDirector'
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$install" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
+          $locales = @(Get-ChildItem "$install/locales/*.pak" | Sort-Object Name | ForEach-Object Name)
+          Write-Host "Installed locales: $locales"
+          if (($locales -join ',') -cne 'en-US.pak,zh-CN.pak') { throw 'Unexpected installed languages' }
+          $rt = Join-Path $install 'resources/runtime'
+          $python = Join-Path $rt (Get-Content "$rt/manifest.json" | ConvertFrom-Json).python
+          & $python -I -B -X utf8 apps/desktop/scripts/ffmpeg-win/verify.py "$rt/bin" "$env:RUNNER_TEMP/baseline.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed media verification failed' }
           node apps/desktop/scripts/smoke.mjs (Join-Path $install 'OpenDirector.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Installed application smoke test failed' }
           $uninstaller = Get-Item (Join-Path $install 'Uninstall OpenDirector.exe')

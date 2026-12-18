@@ -9,7 +9,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 from typing import Annotated, Literal
 from uuid import UUID
@@ -18,7 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 import uvicorn
 
 from opendirector.infrastructure.local_projects import LocalProjects
-from opendirector.installation import data_root
+from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
+from opendirector.installation import data_root, legacy_workspace
+from opendirector_api.legacy_migration import DesktopMigration
 from opendirector_api.main import create_app
 from opendirector_api.server import logging_config
 
@@ -31,6 +32,7 @@ class Initialize(BaseModel):
     type: Literal['initialize']
     version: Literal[1]
     port: int | None = Field(default=None, ge=0, le=65535)
+    migrationToken: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
 
 class Control(BaseModel):
@@ -45,7 +47,13 @@ class SessionRegistration(BaseModel):
     sessionId: UUID
 
 
-CONTROL = TypeAdapter(Annotated[Control | SessionRegistration, Field(discriminator='type')])
+class UpdateResult(BaseModel):
+    type: Literal['update-result']
+    requestId: int
+    snapshot: dict
+
+
+CONTROL = TypeAdapter(Annotated[Control | SessionRegistration | UpdateResult, Field(discriminator='type')])
 
 
 def resolve_preferred_port(preferred_port: int | None = None) -> int:
@@ -90,49 +98,8 @@ def bind_local_listener(preferred_port: int | None = None, *, max_attempts: int 
     raise last_error
 
 
-def write_server_discovery(state_dir: Path, *, url: str, port: int, workspace: Path) -> Path:
-    state_dir.mkdir(parents=True, exist_ok=True)
-    target = state_dir / 'server.json'
-    payload = json.dumps({
-        'version': 1,
-        'mode': 'desktop',
-        'url': url,
-        'port': port,
-        'pid': os.getpid(),
-        'workspace': str(workspace),
-    }, ensure_ascii=False, indent=2) + '\n'
-    fd, tmp_name = tempfile.mkstemp(prefix='.server-', suffix='.tmp', dir=state_dir)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            handle.write(payload)
-        if os.name != 'nt':
-            os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, target)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    return target
-
-
-def remove_server_discovery(path: Path | None, *, pid: int) -> None:
-    if path is None:
-        return
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return
-    if isinstance(data, dict) and data.get('pid') == pid:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
 def runtime_check() -> dict[str, str]:
-    from opendirector.agent.native import executable
+    from opendirector.agent.native import executable, version_command
     from opendirector.installation import web_root
     if not (web_root() / 'index.html').is_file():
         raise RuntimeError('Web resources are missing.')
@@ -141,24 +108,41 @@ def runtime_check() -> dict[str, str]:
     for name, path in commands.items():
         if not path:
             raise RuntimeError(f'{name} is missing from the bundled runtime.')
-        result = subprocess.run([path, '--version' if name == 'agent' else '-version'],
+        args, env = version_command(path) if name == 'agent' else ([path, '-version'], None)
+        result = subprocess.run(args, env=env,
                                 capture_output=True, text=True, timeout=20, check=True)
         versions[name] = result.stdout.splitlines()[0]
     return versions
 
 
-async def serve(preferred_port: int | None = None) -> None:
+async def serve(preferred_port: int | None = None, migration_token: str | None = None) -> None:
     output = sys.stdout
 
     def emit(event: dict[str, object]) -> None:
         output.write(json.dumps(event) + '\n')
         output.flush()
 
+    pending: dict[int, asyncio.Future] = {}
+    next_id = 0
+
+    async def desktop_updates(action, value):
+        nonlocal next_id
+        next_id += 1
+        key = next_id
+        future = pending[key] = asyncio.get_running_loop().create_future()
+        try:
+            emit(dict(type='updates', requestId=key, action=action, value=value))
+            return await asyncio.wait_for(future, 12)
+        finally:
+            pending.pop(key, None)
+
     emit({'type': 'starting', 'version': 1})
     with redirect_stdout(sys.stderr):
         versions = await asyncio.to_thread(runtime_check)
         store = LocalProjects(data_root())
-        app = create_app(store)
+        app = create_app(store, desktop_updates=desktop_updates)
+    migration = DesktopMigration(store.repository, legacy_workspace(), migration_token)
+    app.include_router(migration.routes())
     listener = bind_local_listener(preferred_port)
     port = listener.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
@@ -182,7 +166,7 @@ async def serve(preferred_port: int | None = None) -> None:
             await super().startup(sockets)
             if not self.should_exit:
                 discovery_path = write_server_discovery(store.state_dir, url=url, port=port, workspace=store.repository)
-                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions})
+                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions, 'workspace': str(store.repository)})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,
                                          timeout_graceful_shutdown=15))
@@ -194,6 +178,11 @@ async def serve(preferred_port: int | None = None) -> None:
                 server.should_exit = True
                 return
             message = CONTROL.validate_json(line)
+            if message.type == 'update-result':
+                future = pending.get(message.requestId)
+                if future and not future.done():
+                    future.set_result(message.snapshot)
+                continue
             if message.type == 'session':
                 sessions.add(str(message.sessionId))
                 continue
@@ -213,6 +202,7 @@ async def serve(preferred_port: int | None = None) -> None:
             raise reader.exception()
         await serving
     finally:
+        await migration.close()
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
         listener.close()
@@ -225,7 +215,7 @@ async def serve(preferred_port: int | None = None) -> None:
 def main() -> None:
     try:
         message = Initialize.model_validate_json(sys.stdin.readline(65537))
-        asyncio.run(serve(message.port))
+        asyncio.run(serve(message.port, message.migrationToken))
     except ValueError:
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': 'Invalid desktop control message.'}), flush=True)
         raise SystemExit(1) from None

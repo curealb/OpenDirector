@@ -1,0 +1,215 @@
+{
+  "policy": {
+    "kind": "original",
+    "source": "OpenDirector",
+    "license": "Apache-2.0",
+    "brandLogoApproved": false
+  },
+  "logos": [
+    {
+      "org": "KlingAI",
+      "name": "Kling",
+      "badge": "KL"
+    },
+    {
+      "org": "MiniMaxAI",
+      "name": "MiniMax",
+      "badge": "MM"
+    },
+    {
+      "org": "deepseek-ai",
+      "name": "DeepSeek",
+      "badge": "DS"
+    },
+    {
+      "org": "moonshotai",
+      "name": "Kimi",
+      "badge": "KM"
+    },
+    {
+      "org": "Qwen",
+      "name": "Qwen",
+      "badge": "QW"
+    },
+    {
+      "org": "zai-org",
+      "name": "GLM",
+      "badge": "GL"
+    },
+    {
+      "org": "openai",
+      "name": "OpenAI",
+      "badge": "OA"
+    },
+    {
+      "org": "google",
+      "name": "Google",
+      "badge": "GO"
+    },
+    {
+      "org": "meta-llama",
+      "name": "Meta",
+      "badge": "MT"
+    },
+    {
+      "org": "microsoft",
+      "name": "Microsoft",
+      "badge": "MS"
+    },
+    {
+      "org": "mistralai",
+      "name": "Mistral AI",
+      "badge": "MI"
+    },
+    {
+      "org": "tencent",
+      "name": "Hunyuan",
+      "badge": "HY"
+    },
+    {
+      "org": "Wan-AI",
+      "name": "Wan",
+      "badge": "WA"
+    },
+    {
+      "org": "ByteDance-Seed",
+      "name": "ByteDance",
+      "badge": "BD"
+    },
+    {
+      "org": "Lightricks",
+      "name": "Lightricks",
+      "badge": "LT"
+    },
+    {
+      "org": "black-forest-labs",
+      "name": "Black Forest Labs",
+      "badge": "BF"
+    },
+    {
+      "org": "stabilityai",
+      "name": "Stability AI",
+      "badge": "SA"
+    },
+    {
+      "org": "anthropic",
+      "name": "Anthropic",
+      "badge": "AN"
+    },
+    {
+      "org": "arcee-ai",
+      "name": "Arcee AI",
+      "badge": "AR"
+    },
+    {
+      "org": "baidu",
+      "name": "Baidu",
+      "badge": "BA"
+    },
+    {
+      "org": "dots-studio",
+      "name": "Dots",
+      "badge": "DT"
+    },
+    {
+      "org": "fishaudio",
+      "name": "Fish Audio",
+      "badge": "FA"
+    },
+    {
+      "org": "ibm-granite",
+      "name": "IBM",
+      "badge": "IB"
+    },
+    {
+      "org": "inclusionAI",
+      "name": "inclusionAI",
+      "badge": "IN"
+    },
+    {
+      "org": "IndexTeam",
+      "name": "Index",
+      "badge": "IX"
+    },
+    {
+      "org": "internlm",
+      "name": "InternLM",
+      "badge": "IL"
+    },
+    {
+      "org": "jinaai",
+      "name": "Jina AI",
+      "badge": "JI"
+    },
+    {
+      "org": "LiquidAI",
+      "name": "Liquid AI",
+      "badge": "LQ"
+    },
+    {
+      "org": "meituan-longcat",
+      "name": "LongCat",
+      "badge": "LC"
+    },
+    {
+      "org": "meta-models",
+      "name": "Muse",
+      "badge": "MU"
+    },
+    {
+      "org": "nvidia",
+      "name": "NVIDIA",
+      "badge": "NV"
+    },
+    {
+      "org": "poolside",
+      "name": "Poolside",
+      "badge": "PS"
+    },
+    {
+      "org": "reflection",
+      "name": "Reflection AI",
+      "badge": "RF"
+    },
+    {
+      "org": "stepfun-ai",
+      "name": "StepFun",
+      "badge": "SF"
+    },
+    {
+      "org": "XiaomiMiMo",
+      "name": "MiMo",
+      "badge": "XM"
+    },
+    {
+      "org": "AtlasCloud",
+      "name": "Atlas Cloud",
+      "badge": "AC"
+    },
+    {
+      "org": "Higgsfield",
+      "name": "Higgsfield",
+      "badge": "HF"
+    },
+    {
+      "org": "OpenDev",
+      "name": "OpenDev",
+      "badge": "OD"
+    },
+    {
+      "org": "RunningHub",
+      "name": "RunningHub",
+      "badge": "RH"
+    },
+    {
+      "org": "OpenMOSS-Team",
+      "name": "MOSS",
+      "badge": "MO"
+    },
+    {
+      "org": "vllm-project",
+      "name": "vLLM",
+      "badge": "VL"
+    }
+  ]
+}

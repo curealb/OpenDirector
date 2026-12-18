@@ -133,7 +133,7 @@ export function buildHostEnv({
     }
     result[key] = value;
   }
-  result.OPENDIRECTOR_ROOT = workspace;
+  if (workspace) result.OPENDIRECTOR_ROOT = workspace;
   result[pathKey] = mergePath([runtimeBin, userPath, existingPath], { platform });
   return result;
 }
