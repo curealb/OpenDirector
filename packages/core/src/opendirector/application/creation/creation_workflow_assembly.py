@@ -12,7 +12,9 @@ from opendirector.domain.creation.assets import Asset, AssetProvenance
 from opendirector.domain.creation.canvas import GroupAssembly, TimelineCanvasItem, WorkflowClip
 from opendirector.domain.creation.commands import TimelinePublishRender
 from opendirector.domain.creation.editors import TimelineClip, TimelineDocument, TimelineResource
+from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH, frozen_guide_matches
 from opendirector.domain.creation.project import ProjectSnapshot
+from opendirector.domain.creation.segment_run import SegmentRunSource
 from opendirector.domain.creation.generation import resolve_h3_timeline_guide
 from opendirector.domain.creation.validation import ContractError, validate_command
 from opendirector.domain.projects import ProjectError
@@ -27,11 +29,18 @@ class AssemblyInputs:
     timeline: TimelineCanvasItem
     document: TimelineDocument
     soundtrack: TimelineClip
-    sources: tuple[tuple[WorkflowClip, Asset], ...]
+    sources: tuple[tuple[WorkflowClip | SegmentRunSource, Asset], ...]
 
     @property
     def frames(self):
-        return sum(window.outFrame - window.inFrame for window, _ in self.sources)
+        return sum(end - start for start, end in self.intervals())
+
+    def intervals(self):
+        for window, _ in self.sources:
+            if isinstance(window, SegmentRunSource):
+                yield window.sourceStart, window.sourceEnd
+            else:
+                yield window.inFrame, window.outFrame
 
 
 class CreationWorkflowAssembly:
@@ -60,6 +69,8 @@ class CreationWorkflowAssembly:
         group = items.get(group_id)
         if group is None or group.kind != 'group' or group.assembly is None or group.id not in visible:
             raise ContractError('invalid_input', '所选分组没有可运行的组装配置。', group_id)
+        if group.draftRunPlan and any(entry.kind == 'source' for entry in group.draftRunPlan.entries):
+            raise ContractError('invalid_input', '含原片区间的计划须先发布。', group.id)
         recipe = group.assembly
         timeline = items.get(recipe.timelineItemId)
         if timeline is None or timeline.kind != 'timeline' or timeline.id not in visible:
@@ -90,6 +101,7 @@ class CreationWorkflowAssembly:
             raise ContractError('invalid_input', '原声必须从时间线起点完整播放。', timeline.id)
 
         jobs = {job.id: job for job in snapshot.jobs}
+        planned = group.runPlan.by_item() if group.runPlan else {}
         by_item = {}
         for job_id in command.payload.jobIds:
             job = jobs.get(job_id)
@@ -126,6 +138,8 @@ class CreationWorkflowAssembly:
                     or asset.id != job.asset.assetId or asset.fingerprint != job.asset.fingerprint):
                 raise ContractError('reference_invalid', '生成节点的当前结果已变化。', item.id)
             basis = job.inputSnapshot
+            if not frozen_guide_matches(planned.get(item.id), basis.spec, basis.references):
+                raise ContractError('reference_invalid', GUIDE_MISMATCH, item.id)
             name = item.title.strip() or str(item.id)
             required_guide = recipe.requireTimelineGuides and recipe.guideExemptItemId != item.id
             try:
@@ -140,6 +154,14 @@ class CreationWorkflowAssembly:
                 if any(upstream and upstream.asset != guide.asset for upstream in (linked, produced)):
                     raise ContractError('reference_invalid', f'片段「{name}」的冻结导帧来源与本次采用的上游结果不一致。', item.id)
             sources.append((window, asset))
+        plan = group.runPlan
+        if plan and any(isinstance(entry, SegmentRunSource) for entry in plan.entries):
+            master = self.assets._reference(snapshot, plan.source)
+            if asset_ref(master) != plan.source or plan.fps != document.data.fps:
+                raise ContractError('reference_invalid', '计划帧率或源片版本已变化。', group.id)
+            generated = {window.itemId: (window, asset) for window, asset in sources}
+            sources = [(entry, master) if isinstance(entry, SegmentRunSource) else generated[entry.itemId]
+                       for entry in plan.entries]
         result = AssemblyInputs(recipe, timeline, document, soundtrack, tuple(sources))
         if abs(soundtrack.outPoint - result.frames / document.data.fps) > 1 / document.data.fps:
             raise ContractError('invalid_input', '原声时长与组装帧数不匹配。', timeline.id)
@@ -175,12 +197,19 @@ class CreationWorkflowAssembly:
         with TemporaryDirectory(prefix='opendirector-assembly-') as folder:
             workspace = Path(folder)
             rendered = []
+            originals = {}
             for index, (window, asset) in enumerate(inputs.sources):
-                raw = workspace / f'raw-{index}.mp4'
+                if asset.id not in originals:
+                    originals[asset.id] = workspace / f'raw-{index}.mp4'
+                    self._copy(snapshot, asset, originals[asset.id])
+                raw = originals[asset.id]
                 prepared = workspace / f'clip-{index}.mp4'
-                self._copy(snapshot, asset, raw)
-                prepare_clip(raw, prepared, **geometry, in_frame=window.inFrame, out_frame=window.outFrame,
-                             reverse=window.reverse, frame_limit=window.frameLimit)
+                if isinstance(window, SegmentRunSource):
+                    prepare_clip(raw, prepared, **geometry, in_frame=window.sourceStart, out_frame=window.sourceEnd,
+                                 fit_source=True)
+                else:
+                    prepare_clip(raw, prepared, **geometry, in_frame=window.inFrame, out_frame=window.outFrame,
+                                 reverse=window.reverse, frame_limit=window.frameLimit)
                 rendered.append(prepared)
             audio = workspace / 'soundtrack'
             original = self.assets._reference(snapshot, inputs.soundtrack.resource.asset)
@@ -192,7 +221,7 @@ class CreationWorkflowAssembly:
             try:
                 for index, ((window, raw), prepared) in enumerate(zip(inputs.sources, rendered, strict=True)):
                     provenance = AssetProvenance(source='edited',
-                        sourceItemId=window.itemId,
+                        sourceItemId=window.itemId if isinstance(window, WorkflowClip) else None,
                         editorDocumentId=inputs.document.id, editorRevision=inputs.document.revision + 1, sources=(asset_ref(raw),))
                     staged.append(self._stage(project_id, prepared, f'Segment {index + 1}.mp4', provenance))
                 finish, write = self._stage(project_id, final, filename, AssetProvenance(source='upload'))
@@ -218,8 +247,8 @@ class CreationWorkflowAssembly:
         document = inputs.document
         visual, audio = document.data.tracks
         resources = tuple(TimelineResource(asset=asset_ref(asset), title=asset.name,
-            durationSeconds=(window.outFrame - window.inFrame) / document.data.fps)
-            for (window, _), (asset, _) in zip(inputs.sources, staged, strict=True))
+            durationSeconds=(end - start) / document.data.fps)
+            for (start, end), (asset, _) in zip(inputs.intervals(), staged, strict=True))
         clips = tuple(TimelineClip(id=str(uuid5(command.commandId, f'clip-{i}')), resource=resource,
                                   inPoint=0, outPoint=resource.durationSeconds, muted=True)
                       for i, resource in enumerate(resources))

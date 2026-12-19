@@ -56,7 +56,7 @@ class GenerationJob:
 class GenerationRuntime(ABC):
     def __init__(self):
         self.jobs: dict[str, GenerationJob] = {}
-        self.accepting: dict[tuple[str, str], asyncio.Task] = {}
+        self.accepting: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}
         self.cancelled = set()
         self.committing = set()
         self.downloads = DownloadPool()

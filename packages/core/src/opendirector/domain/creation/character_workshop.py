@@ -87,7 +87,7 @@ class WorkshopSegment(Contract):
         description='Ark references supplied for this exact source interval.')
     adoptedRunId: UUID | None = Field(default=None, description='adoptedRunId')
     selectedRunId: UUID | None = Field(default=None, exclude_if=lambda value: value is None, description='Video candidate currently placed in the result track without adoption.')
-    promptOverride: str = Field(default='', max_length=PROMPT_MAX_LENGTH, exclude_if=lambda value: value == '', description='Editable video prompt, used as guidance for a rewrite or submitted directly when locked.')
+    promptOverride: str = Field(default='', max_length=PROMPT_MAX_LENGTH, exclude_if=lambda value: value == '', description='Manual video prompt used directly for the next generation, or repeatedly while locked.')
     promptLocked: bool = Field(default=False, exclude_if=lambda value: not value, description='Reuse the current video prompt without running analysis or prompt writing.')
     resultClips: tuple[WorkshopResultClip, ...] | None = Field(default=None, exclude_if=lambda value: value is None, description='Retained result slices after editing; an empty list explicitly clears the result.')
 
@@ -160,9 +160,10 @@ class WorkshopRun(Contract):
 
     @model_validator(mode='after')
     def analysis_selection(self):
-        if self.kind == 'video' and self.segment.promptLocked:
+        manual = self.segment.promptOverride.strip() and self.analysisModelId is None and self.analysisHarness is None
+        if self.kind == 'video' and (self.segment.promptLocked or manual):
             if not self.prompt.strip() or self.analysisModelId is not None or self.analysisHarness is not None:
-                raise ValueError('A locked video run requires a prompt and skips the analyzer')
+                raise ValueError('A direct video run requires a prompt and skips the analyzer')
             return self
         if (self.analysisModelId is None) == (self.analysisHarness is None):
             raise ValueError('A workshop run requires exactly one analyzer')

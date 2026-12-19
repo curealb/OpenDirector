@@ -19,7 +19,7 @@ from opendirector.domain.input_rules import input_rules
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.domain.generation import GenerationError
-from opendirector.domain.providers.happywan import parameters
+from opendirector.domain.providers.happywan import parameters, validate_intent
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.happywan_video import HappyWanVideoGeneration
@@ -276,7 +276,8 @@ def test_project_validation_uses_happywan_duration_and_allows_silent_video(confi
 
 
 @pytest.mark.anyio
-async def test_automatic_edit_duration_is_preserved_in_request_not_seconds_contract(tmp_path, config, files):
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_automatic_edit_duration_is_preserved_in_request_not_seconds_contract(tmp_path, config, files, mixed):
     project = new_project(tmp_path)
     projects, project_id, session = project
     configs = ModelConfigs(tmp_path)
@@ -285,17 +286,29 @@ async def test_automatic_edit_duration_is_preserved_in_request_not_seconds_contr
     transport = FixtureTransport(files)
     runner.provider = GenerationProviders(runner.store, httpx.MockTransport(transport))
     source = CreationToolAssets(projects).import_file(str(project_id), str(uuid4()), 'source.mp4', files['video'], session)
-    task, directory, credentials = prepared(runner, project, model, references=[source['id']], prompt='Edit the blue source',
-        parameters={'videoMode': 'edit', 'generateAudio': False})
+    refs = [source['id']]
+    if mixed:
+        for name, key in [('one.png', 'image'), ('two.jpg', 'tail'), ('sound.wav', 'audio')]:
+            asset = CreationToolAssets(projects).import_file(str(project_id), str(uuid4()), name, files[key], session)
+            refs.append(asset['id'])
+    task, directory, credentials = prepared(runner, project, model, references=refs, prompt='Edit the blue source',
+        parameters={'videoMode': 'edit', 'generateAudio': mixed})
     await runner._run(task, directory, credentials)
     job, = projects.snapshot(project_id).jobs
     assert job.status == 'succeeded', job.errorDetails
     assert job.execution.durationSeconds is None
-    assert job.execution.generateAudio is False
+    assert job.execution.generateAudio is mixed
     submission, = transport.submissions
     assert submission['parameters']['reference_task_type'] == 'edit'
+    assert submission['parameters']['ratio'] == 'adaptive'
+    expected = ['reference_video']
+    if mixed:
+        expected.extend(['reference_image', 'reference_image', 'reference_audio'])
+    assert [entry['type'] for entry in submission['input']['media']] == expected
+    if mixed:
+        assert [entry['url'].split('.')[-1] for entry in submission['input']['media']] == ['mp4', 'png', 'jpg', 'wav']
     assert submission['parameters']['duration'] == -1
-    assert submission['parameters']['audio'] is False
+    assert submission['parameters']['audio'] is mixed
 
 
 @pytest.mark.anyio
@@ -331,3 +344,13 @@ async def test_prime_4k_hdr_request_and_rejections(tmp_path, config, files):
     assert sent['parameters']['dynamic_range'] == 'hdr'
     assert sent['parameters']['resolution'] == '4K'
     assert sent['parameters']['output_format'] == 'mp4'
+
+
+@pytest.mark.parametrize('mode,kinds', [
+    ('edit', ['image', 'audio']), ('edit', ['video', 'video']),
+    ('extend', ['video', 'image']), ('extend', ['video', 'audio']),
+])
+def test_edit_source_and_extension_limits(mode, kinds):
+    with pytest.raises(ProjectError) as error:
+        validate_intent({'videoMode': mode}, kinds, submitting=True)
+    assert error.value.code == 'happywan_source'

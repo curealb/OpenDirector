@@ -251,6 +251,84 @@ try {
         "PASS cancel during delivery: original accepted task cancelled",
       );
     }
+    {
+      const { page, state, submit, cancel } = await setup();
+      await page.locator(".react-flow__node").first().click();
+      await page.getByRole("button", { name: "生成参数", exact: true }).click();
+      await page.locator(".cw-count-options").getByRole("button", { name: "2", exact: true }).click();
+      await page.getByRole("button", { name: "生成参数", exact: true }).click();
+      const hold = gate();
+      let sent = 0;
+      const cancelled = [];
+      await page.route("**/commands", async (route) => {
+        const command = route.request().postDataJSON();
+        if (command?.type === "generation.submit") {
+          sent++;
+          await hold.wait;
+        }
+        if (command?.type === "job.cancel") {
+          cancelled.push(command.payload.jobId);
+          if (cancelled.length === 1) {
+            return route.fulfill({ status: 422, json: { detail: "fixture: first cancel rejected" } });
+          }
+        }
+        await route.continue();
+      });
+      await submit.click();
+      await until(() => sent === 1);
+      await cancel.click();
+      hold.release();
+      await until(async () => {
+        const { jobs } = await state();
+        return jobs.length === 2 && jobs.some((job) => job.status === "cancelled");
+      });
+      assert.equal(new Set(cancelled).size, 2);
+      assert.equal((await state()).jobs.find((job) => job.id === cancelled[1]).status, "cancelled");
+      assert.equal(sent, 1);
+      assert.ok((await state()).jobs.some((job) => job.id === cancelled[0] && job.status !== "cancelled"));
+      await page.close();
+      console.log("PASS batch cancel during delivery: rejection does not skip other jobs");
+    }
+    {
+      const { page, id, state, submit, cancel } = await setup();
+      await page.locator(".react-flow__node").first().click();
+      await page.getByRole("button", { name: "生成参数", exact: true }).click();
+      await page.locator(".cw-count-options").getByRole("button", { name: "2", exact: true }).click();
+      await page.getByRole("button", { name: "生成参数", exact: true }).click();
+      const sent = [];
+      const cancelled = new Set();
+      page.on("request", (request) => {
+        if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/commands")) return;
+        const command = request.postDataJSON();
+        if (command?.type === "generation.submit") sent.push(command);
+        if (command?.type === "job.cancel") cancelled.add(command.payload.jobId);
+      });
+      const accepted = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/commands")
+        && response.request().postDataJSON()?.type === "generation.submit",
+      );
+      await call("/api/creation-test-dispatch-gate", { projectId: id });
+      try {
+        await submit.click();
+        await until(async () => (await state()).jobs.length === 2);
+        await cancel.click();
+      } finally {
+        await call("/api/creation-test-dispatch-gate", { projectId: id, release: true });
+      }
+      const response = await accepted;
+      assert.equal(response.status(), 200);
+      const receipt = await response.json();
+      assert.equal(receipt.status, "accepted");
+      assert.equal(receipt.jobIds.length, 2);
+      await until(async () => (await state()).jobs.every((job) => job.status === "cancelled"));
+      assert.deepEqual(cancelled, new Set(receipt.jobIds));
+      await page.reload();
+      await page.getByText("已保存到本机", { exact: true }).waitFor();
+      assert.deepEqual(new Set((await state()).jobs.map((job) => job.id)), new Set(receipt.jobIds));
+      assert.equal(sent.length, 1);
+      await page.close();
+      console.log("PASS dispatch failure while cancel pending: original accepted receipt cancelled both jobs");
+    }
     // Saving happens under the preparing indicator; cancelling then sends no job.
     {
       const { page, state, submit, cancel, overlay } = await setup();
@@ -385,7 +463,13 @@ try {
     }
     // Explicit batches still submit their requested count under the UI guard.
     {
-      const { page, state, submit, overlay } = await setup();
+      const { page, state, submit, overlay, cancel } = await setup();
+      const submissions = [];
+      page.on("request", (request) => {
+        if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/commands")) return;
+        const body = request.postDataJSON();
+        if (body?.type === "generation.submit") submissions.push(body);
+      });
       await page.locator(".react-flow__node").first().click();
       await page.getByRole("button", { name: "生成参数", exact: true }).click();
       await page
@@ -399,9 +483,13 @@ try {
       assert.ok(snapshot.jobs[0].batchId);
       assert.equal(snapshot.jobs[0].batchId, snapshot.jobs[1].batchId);
       assert.equal(new Set(snapshot.jobs.map((j) => j.id)).size, 2);
+      assert.equal(submissions.length, 1);
+      assert.equal(submissions[0].payload.batchCount, 2);
       await overlay.waitFor();
+      await cancel.click();
+      await until(async () => (await state()).jobs.every((job) => job.status === "cancelled"));
       await page.close();
-      console.log("PASS explicit batch: two distinct jobs share one batch");
+      console.log("PASS explicit batch: one command admits both jobs; cancel stops both");
     }
   }
   // Tools also expose preparation before waiting for the placeholder/draft save.

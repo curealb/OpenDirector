@@ -63,7 +63,7 @@ Runtime 适配层 → 原生 harness Loop、工具与 Skill
 工程提交与回执 → 查询刷新 → 对话和画布
 ```
 
-每轮使用 `agent-runs/<turn-id>/work/`，原素材只读且位置不变。原生工具生成文件后，通过 `artifact.publish` 登记，再用 `canvas.show` 展示。会话和轨迹关联运行身份，不另存一份可独立修改的业务工程。
+每轮使用 `.opendirector/agent-work/<project-id>/<turn-id>/work/`，旧工程遗留的 `agent-runs/<turn-id>/work/` 仍可恢复；工程复制不共享运行时作用域，原素材只读且位置不变。原生工具生成文件后，通过 `artifact.publish` 登记，再用 `canvas.show` 展示。会话和轨迹关联运行身份，不另存一份可独立修改的业务工程。
 
 具体 runtime 配置、文件权限和轨迹机制见 [Agent 运行机制](../architecture/agent-runtime.md)。
 

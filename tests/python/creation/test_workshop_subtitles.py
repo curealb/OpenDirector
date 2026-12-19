@@ -87,3 +87,27 @@ def test_subtitle_regions_sample_two_distinct_frames_inside_each_turn(monkeypatc
     band, = media.subtitle_strips(None, info, [(.1, .7)])
     assert band.getpixel((0, 0)) == (0, 0, 0)
     assert band.getpixel((0, 7)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize('language,listener', [
+    ('en', 'keep <Subject {}> silent whenever visible'),
+    ('zh', '若 <Subject {}> 在画面中可见，保持原片的无声听者反应'),
+])
+def test_captioned_turns_keep_the_other_person_silent_across_a_cut(language, listener):
+    people = [*PEOPLE, dict(label='B', sourceObjectId='two', targetImageNumbers=[2], anchors=[dict(inputTime=0)])]
+    objects = [dict(sourceObjectId=p['sourceObjectId'], targetCharacterId=p['label'],
+                    sourceDescription=side, targetDescription=hair)
+               for p, side, hair in zip(people, ['left', 'right'], ['black hair', 'grey hair'], strict=True)]
+    turns = [dict(start=i, end=i+1, sourceObjectId=p['sourceObjectId'], status='onscreen',
+                  subtitle=dict(language='English', text=text))
+             for i, (p, text) in enumerate(zip(people, ['Good night.', 'See you.'], strict=True))]
+    prompt = compile_prompt(objects, people, start=0, end=2, seconds=2, h3=True, scope='head', language=language,
+                            dialogue=turns, shot_cuts=[dict(time=1, description='[B] in close-up, [A] off screen.')])
+    facts = h3_required_times(h3_sections(prompt)['detailed_description'])
+    first, cut, second = facts
+    assert '<Subject 2> in close-up, <Subject 1> off screen.' in cut
+    for number, line, cue in zip([1, 2], [first, second], turns, strict=True):
+        assert f'<Subject {number}> (S{number})' in line
+        assert listener.format(3-number) in line and listener.format(number) not in line
+        assert line.endswith('<d>[English] ' + cue['subtitle']['text'])
+    assert prompt.count('<d>') == 2

@@ -168,13 +168,6 @@ try {
     await page.goto(`${base}/ai-tool/ai-canvas/${fixture.id}${""}`);
     await page.getByText("已保存到本机", { exact: true }).waitFor();
     const node = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
-    // Imported locks are intentionally released on first open (#415).
-    // Exercise a current API lock after that open-time policy has completed.
-    await page.waitForFunction(
-      (id) =>
-        localStorage.getItem(`opendirector.legacyLocksReleased:${id}`) === "1",
-      fixture.id,
-    );
     await page.evaluate(async ({ id, locked }) => {
       const { creationClient } = await import("/src/backend/creationClient.ts");
       const client = creationClient(id);

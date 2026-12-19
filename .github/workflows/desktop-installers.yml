@@ -71,6 +71,7 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           test -s "$mount/.DS_Store"
           test -s "$mount/.background.tiff"
+          cmp "$installer/启动帮助 Help.txt" "$mount/启动帮助 Help.txt"
           test "$(readlink "$mount/Applications")" = /Applications
           installed=$(mktemp -d "$RUNNER_TEMP/desktop-install.XXXXXX")/OpenDirector.app
           ditto "$mount/OpenDirector.app" "$installed"

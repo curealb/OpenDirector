@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -146,6 +147,23 @@ export function CharacterWorkshopTimeline({
   useEffect(() => {
     setSelection((s) => ({ ...s, ids: s.ids.filter((id) => byId.has(id)) }));
   }, [byId]);
+  const zoomAt = useCallback((value: number, pointerX?: number) => {
+    const el = scroll.current;
+    const bounds = ruler.current?.getBoundingClientRect();
+    if (!el || !bounds) return;
+    const next = Math.max(1, Math.min(24, value));
+    const playhead = cursor.current / (mediaDuration || 1) * bounds.width;
+    const x = pointerX !== undefined ? pointerX - bounds.left
+      : playhead >= el.scrollLeft && playhead <= el.scrollLeft + width
+        ? playhead : el.scrollLeft + width / 2;
+    const left = el.scrollLeft + x * (next / zoomRef.current - 1);
+    zoomRef.current = next;
+    setZoom(next);
+    requestAnimationFrame(() => {
+      el.scrollLeft = left;
+    });
+  }, [mediaDuration, width]);
+
   useEffect(() => {
     const el = scroll.current;
     if (!el) return;
@@ -153,20 +171,11 @@ export function CharacterWorkshopTimeline({
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       e.stopPropagation();
-      const before = zoomRef.current,
-        next = Math.max(1, Math.min(24, before * Math.exp(-e.deltaY * 0.002)));
-      const x =
-        e.clientX - (ruler.current?.getBoundingClientRect().left ?? e.clientX);
-      const left = el.scrollLeft + x * (next / before - 1);
-      zoomRef.current = next;
-      setZoom(next);
-      requestAnimationFrame(() => {
-        el.scrollLeft = left;
-      });
+      zoomAt(zoomRef.current * Math.exp(-e.deltaY * 0.002), e.clientX);
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  }, []);
+  }, [zoomAt]);
   useEffect(() => {
     if (!menu) return;
     menuRef.current
@@ -244,9 +253,17 @@ export function CharacterWorkshopTimeline({
       indices.length > 1 && indices.at(-1)! - indices[0] + 1 === indices.length
     );
   };
+  const segmentAt = (time: number) =>
+    data.segments.find((s) => s.start <= time && time < s.end) ?? data.segments.at(-1);
+  const selectSourceAt = (time: number) => {
+    const segment = segmentAt(time);
+    if (segment && (selection.track !== "source" || ids.length !== 1 || ids[0] !== segment.id))
+      setSelection({ track: "source", ids: [segment.id] });
+  };
   const commit = (value: number) => {
     const next = clampToFrame(value);
     cursor.current = next;
+    selectSourceAt(next);
     draw(next);
     onSeek(next);
   };
@@ -269,6 +286,7 @@ export function CharacterWorkshopTimeline({
       lastPreviewAt: performance.now(),
     };
     cursor.current = next;
+    selectSourceAt(next);
     draw(next);
     onSeek(next);
   };
@@ -279,7 +297,10 @@ export function CharacterWorkshopTimeline({
   const finishDrag = (d: NonNullable<typeof drag.current>, final: number) => {
     drag.current = undefined;
     if (final !== d.requestedTime) commit(final);
-    else draw(cursor.current);
+    else {
+      selectSourceAt(final);
+      draw(cursor.current);
+    }
   };
   const dragHandlers = {
     onPointerMove: (e: PointerEvent<HTMLElement>) => {
@@ -287,6 +308,7 @@ export function CharacterWorkshopTimeline({
       if (d?.id !== e.pointerId) return;
       const next = dragPosition(d, e.clientX);
       d.time = next;
+      selectSourceAt(next);
       draw(next);
       const now = performance.now();
       if (next !== d.requestedTime && now - d.lastPreviewAt >= SCRUB_PREVIEW_INTERVAL) {
@@ -389,6 +411,27 @@ export function CharacterWorkshopTimeline({
             >
               <CanvasIcon name="mergeClips" size={16} />
             </TooltipButton>
+            <div className="cw-ws-zoom">
+              <button type="button" aria-label={t("canvas.workspace.toolbar.zoomOut")}
+                disabled={busy || !mediaDuration || zoom <= 1} onClick={() => zoomAt(zoom / 1.25)}>−</button>
+              <input
+                type="range"
+                min={1}
+                max={24}
+                step={0.1}
+                disabled={busy || !mediaDuration}
+                value={zoom}
+                aria-label={t("workshop.timelineZoom")}
+                aria-valuetext={`${zoom.toFixed(1)}×`}
+                title={`${t("workshop.timelineZoom")} · ${zoom.toFixed(1)}×`}
+                onKeyDown={(e) => {
+                  if (e.key.startsWith("Arrow")) e.stopPropagation();
+                }}
+                onChange={(e) => zoomAt(e.currentTarget.valueAsNumber)}
+              />
+              <button type="button" aria-label={t("canvas.workspace.toolbar.zoomIn")}
+                disabled={busy || !mediaDuration || zoom >= 24} onClick={() => zoomAt(zoom * 1.25)}>+</button>
+            </div>
           </div>,
           toolbarHost,
         )}
@@ -472,10 +515,7 @@ export function CharacterWorkshopTimeline({
                 className="cw-ws-track-label"
                 title={t("workshop.selectWholeTrack")}
                 onClick={() => {
-                  const pointed =
-                    data.segments.find(
-                      (s) => s.start <= cursor.current && s.end > cursor.current,
-                    ) ?? data.segments.at(-1);
+                  const pointed = segmentAt(cursor.current);
                   setSelection({ track, ids: data.segments.map((s) => s.id) });
                   if (pointed) onSelect(pointed.id);
                   root.current?.focus();

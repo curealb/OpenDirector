@@ -1,6 +1,6 @@
 export const screenplay = {
   "script.skillDescription":
-    "将文本改写成分场剧本，修改指定场次，或审阅对白与情节衔接。",
+    "预览带出处的文字分镜，核对分镜表和声音清单，改编或审阅剧本。",
   "script.mode": "剧本",
   "script.scenes": "{count} 场",
   "script.cast": "{count} 位角色",

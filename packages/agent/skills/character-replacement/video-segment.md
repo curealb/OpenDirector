@@ -68,3 +68,25 @@ Only after the visual timelines and segment plan are complete, write each segmen
 ## Handoff to execution
 
 The plan is ready when source ranges cover the requested edit, each selected person has a supported reference mapping, guide indices are in bounds, and trim/keep ranges remove overlap exactly once. Record frame coordinate systems and separate generation dependencies from assembly order. Follow [workflow.md](workflow.md) to prepare inputs, configure/export the ComfyUI graph, execute and review results.
+
+## Check frame coverage before building the graph
+
+Run `python scripts/validate_frame_plan.py examples/case03-frame-plan.json` from this skill directory, then substitute the inspected plan. Use zero-based half-open ranges throughout. Input windows may overlap. The timeline must cover each working frame exactly once. Declare untouched ranges in `sourceOnly`. A generated row's `keep` is local to its input in playback order after reversing the unpadded prefix when applicable. Guide indices refer to raw donor output before that reversal. Check decoded media and identities separately. The example demonstrates frame arithmetic only.
+
+## 建图前检查帧覆盖
+
+在技能目录运行 `python scripts/validate_frame_plan.py examples/case03-frame-plan.json`，再换成实际检查过的计划。帧号从零开始，区间含起点、不含终点。输入窗口可以重叠，交付时间线必须逐帧覆盖且不得重复。用 `sourceOnly` 声明原片直通区间。生成段的 `keep` 按片段内播放顺序计算，逆向片段先去掉补帧并反转。导帧编号取自反转前的原始生成结果。示例只演示帧计算，仍需另行核验实际媒体和人物身份。
+
+### OpenDirector preflight · 建图预检
+
+Run `python scripts/validate_frame_plan.py plan.json --canvas --inspection inspection.json` before preparing command files. Pass the same `--inspection` to `build_canvas_batch.py`. The builder always runs canvas validation. Without an inspection file it cannot detect shifts away from observed cuts. Plain offline validation permits split keeps. A published plan retains one range per generated node and one anchor per shot. Case03 uses 1344×768 as an example, so set delivery geometry from the current request.
+
+准备命令文件前运行上述预检，建图时传入同一份镜头检查文件。建图始终检查画布约束，未提供检查文件时无法识别偏离原片的切点。普通离线校验允许分开保留同一段，发布时每个生成节点只能保留一个区间，每个镜头只能有一个锚点。Case03 示例为 1344×768，请按实际请求设置交付尺寸。
+
+Inspection covers the full source in playback order. Empty selectedTracks means untouched footage. Track changes and explicit requiredTimelineCut flags require a timeline cut at shot start.
+
+检查记录按播放顺序覆盖整片。selectedTracks 为空表示原片直通。人物轨迹集合变化或标明 requiredTimelineCut 时，时间线必须在该镜头起点切开。
+
+```json
+{"shots":[{"source":[0,80],"selectedTracks":["left"]},{"source":[80,648],"selectedTracks":["left","right"],"requiredTimelineCut":true}]}
+```

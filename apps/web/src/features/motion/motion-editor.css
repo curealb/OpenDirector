@@ -1199,6 +1199,33 @@
   background: #369873;
 }
 
+:root:not([data-theme="light"]) .cw-motion-generate-btn:not(.is-stop, .is-queue) {
+  background: var(--cw-control-accent);
+  color: var(--cw-control-on-accent);
+}
+:root:not([data-theme="light"]) .cw-motion-generate-btn:not(.is-stop, .is-queue):hover:not(:disabled) {
+  background: var(--cw-control-accent-hover);
+}
+:root:not([data-theme="light"]) :is(
+  .cw-motion-empty-cta,
+  .cw-motion-dock-attach-btn.is-active,
+  .cw-mi-mini-btn.is-accent,
+  .cw-mi-action-btn.is-accent
+) {
+  background: var(--cw-control-active);
+  border-color: var(--cw-control-accent);
+  color: var(--cw-control-highlight);
+}
+:root:not([data-theme="light"]) :is(
+  .cw-motion-empty-cta,
+  .cw-motion-dock-attach-btn.is-active,
+  .cw-mi-mini-btn.is-accent,
+  .cw-mi-action-btn.is-accent
+):hover:not(:disabled) {
+  background: var(--cw-control-track);
+  color: var(--cw-control-thumb);
+}
+
 .cw-motion-generate-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;

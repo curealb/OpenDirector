@@ -459,7 +459,6 @@ def test_late_answer_finalizer_settles_its_own_receipt_after_followups_finish(dr
 
 
 def test_historical_execution_finalizer_leaves_new_approval_and_real_receipt_intact(draft_plan):
-    from opendirector.domain.creation.base import agent_command_id
     from opendirector.domain.creation.commands import command_fingerprint
 
     projects, tools, project_id, task_id, session = draft_plan()
@@ -470,7 +469,7 @@ def test_historical_execution_finalizer_leaves_new_approval_and_real_receipt_int
     active_task = store.get_task(project_id, task_id)
     call_id = f"cli:{step_operation_id(active_task, active_task['plan']['steps'][0])}"
     command = parse_command({
-        'type': 'asset.writeText', 'commandId': agent_command_id(current, call_id), 'projectId': project_id,
+        'type': 'asset.writeText', 'commandId': UUID(call_id.removeprefix('cli:')), 'projectId': project_id,
         'payload': {'name': 'storyboard.md', 'text': 'The revised storyboard.'},
     })
     receipt = projects.execute(command, session=session, source='agent')
@@ -597,7 +596,6 @@ async def test_plan_revision_revokes_old_execution_and_preserves_pending_identit
 
 
 def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
-    from opendirector.domain.creation.base import agent_command_id
     from opendirector.domain.creation.commands import command_fingerprint
 
     projects, tools, project_id, task_id, session = draft_plan(('Write A', 'Write B'))
@@ -606,7 +604,7 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     turn_id = claim_execution(store, project_id, task_id, session)
     task = store.get_task(project_id, task_id)
     call_id = f"cli:{step_operation_id(task, task['plan']['steps'][0])}"
-    command_id = agent_command_id(turn_id, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'projectId': project_id, 'commandId': command_id,
         'payload': {'name': 'a.md', 'text': 'Deliverable A'},

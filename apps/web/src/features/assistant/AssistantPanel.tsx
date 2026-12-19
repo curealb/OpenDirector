@@ -21,6 +21,7 @@ import "./assistant-experience.css";
 import "./assistant-workspace.css";
 import { AttachmentStrip, AttachmentHover } from "./AssistantMedia";
 import { AssistantReply } from "./AssistantReply";
+import { canvasMarker } from "./canvasLinks.ts";
 import { headingCatalogRuntimes, replyModelLine, type RuntimeCatalogs } from "../canvas/replyHeading.ts";
 
 import type { ProjectEditorTarget } from "./assistantResultEditors.ts";
@@ -110,6 +111,7 @@ export function AssistantPanel({
   onOpenProjectTimeline,
   onPreviewResult,
   onViewResultOnCanvas,
+  onLocateCanvasItem,
   onEditResult,
 }: {
   documentId: string;
@@ -135,6 +137,7 @@ export function AssistantPanel({
   onOpenProjectTimeline: (itemId: string) => Promise<void>;
   onPreviewResult: (asset: Asset) => void;
   onEditResult: (target: ProjectEditorTarget, signal?: AbortSignal) => Promise<void>;
+  onLocateCanvasItem: (itemId: string) => void;
   onViewResultOnCanvas: (asset: Asset, itemId?: string | null) => Promise<void>;
 }) {
   const t = useT();
@@ -637,6 +640,9 @@ export function AssistantPanel({
                 <AssistantReply
                   message={message}
                   thinking={!browsing && chat.thinkingNow}
+                  canvas={message.text.includes(canvasMarker) ? {
+                    projectId: documentId, visibleNodes, locate: onLocateCanvasItem,
+                  } : undefined}
                   t={t}
                   onSuggestion={showSuggestions && message === latestReply ? (text) => {
                     if (!latest.current.showSuggestions || latest.current.value !== value) return;

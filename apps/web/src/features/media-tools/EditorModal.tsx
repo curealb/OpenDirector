@@ -18,6 +18,7 @@ export function EditorModal({
   error,
   className = "",
   actions,
+  headerActions,
   hideFooter = false,
   maximizable = false,
 }: {
@@ -31,6 +32,7 @@ export function EditorModal({
   error?: string;
   className?: string;
   actions?: ReactNode;
+  headerActions?: ReactNode;
   hideFooter?: boolean;
   maximizable?: boolean;
 }) {
@@ -112,6 +114,7 @@ export function EditorModal({
             <p>{subtitle}</p>
           </div>
           {modeSwitch}
+          {headerActions}
           <div className="cw-domain-window-actions">
             {maximizable && (
               <button

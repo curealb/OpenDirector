@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import sqlite3
 from urllib.parse import urlparse
 from uuid import UUID
@@ -29,6 +30,7 @@ from opendirector.application.motion.motion_generation import MotionGeneration
 from opendirector.application.motion.motion_web_render import motion_web_render_manager
 from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+from opendirector.infrastructure.agent_work import prune_all
 from opendirector.infrastructure.local_projects import LocalProjects, is_transient_sqlite_error
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -37,6 +39,7 @@ from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector_api.creation import creation_routes, preview_until_disconnect
 from opendirector_api.event_hub import ProjectEventHub
 from opendirector_api.agent import agent_routes
+from opendirector_api.memory import memory_routes
 from opendirector_api.motion import motion_routes
 from opendirector_api.library import library_routes
 from opendirector_api.voices import voice_routes
@@ -62,6 +65,9 @@ async def _cli_prompt_rewrite(runtime, model, thinking, messages):
 
 def video_capabilities(value):
     return value.videoCapabilities.model_dump(exclude_none=True) if value.videoCapabilities else None
+
+
+logger = logging.getLogger(__name__)
 
 
 def model_options(value: ModelBatchInput):
@@ -130,6 +136,10 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     async def lifespan(app):
         await local_models.start()
         try:
+            await asyncio.to_thread(prune_all, store.root, store.state_dir / 'agent-work')
+        except Exception:
+            logger.exception('agent.work.prune.failed')
+        try:
             await creation_generation.start(workshop=character_workshop)
             await creation_tools.start()
             await pipelines.start()
@@ -164,6 +174,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(creation_routes(creation_projects, creation_generation,
         prompt_optimization, event_hub=event_hub, workshop=character_workshop))
     app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
+    app.include_router(memory_routes(creation_projects))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))

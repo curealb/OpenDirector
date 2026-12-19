@@ -5,6 +5,8 @@ import type { ChatMessage, ChatTool } from "../../backend/chat";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { CanvasIcon } from "../canvas/CanvasIcon";
+import type { CanvasNode } from "../providers/model";
+import { canvasTargets, parseCanvasLinks } from "./canvasLinks.ts";
 import { AssistantLinkInfo } from "./AssistantLinkInfo";
 import { activityProgress, activitySegments, replySections, toolDisplayStatus, toolLabel } from "./assistantActivity.ts";
 import { ExecutionHistory, ToolIcon, useDisclosure } from "./AssistantExecutionHistory.tsx";
@@ -72,10 +74,12 @@ export const AssistantReply = memo(function AssistantReply({
   message,
   thinking,
   onSuggestion,
+  canvas,
   t = defaultTranslate,
 }: {
   message: ChatMessage;
   thinking: boolean;
+  canvas?: { projectId: string; visibleNodes: CanvasNode[]; locate: (id: string) => void };
   onSuggestion?: (text: string) => void;
   /** Injected by the panel; standalone mounts fall back to the active locale. */
   t?: Translate;
@@ -119,12 +123,23 @@ export const AssistantReply = memo(function AssistantReply({
   }, [message.status, disclosure]);
   const lastPart = sections.reply.at(-1) ?? sections.activity.at(-1);
   const tail = lastPart?.type === "text" && lastPart.id === "tail" ? lastPart.text : "";
-  const suggestionBlock = useMemo(() => parseSuggestedReplies(tail), [tail]);
+  const links = useMemo(() => message.status === "complete" ? parseCanvasLinks(tail) : null, [message.status, tail]);
+  const targets = useMemo(() => links && canvas ? canvasTargets(links, canvas.projectId, canvas.visibleNodes) : [],
+    [links, canvas?.projectId, canvas?.visibleNodes]);
+  const targetLabel = (node: CanvasNode) => {
+    const title = node.data.title;
+    const same = targets.filter(item => item?.data.title === title);
+    return same.length > 1
+      ? t("assistant.reply.locateRepeated", { title, index: same.indexOf(node) + 1, total: same.length })
+      : t("assistant.reply.locateItem", { title });
+  };
+  const prose = links?.text ?? tail;
+  const suggestionBlock = useMemo(() => parseSuggestedReplies(prose), [prose]);
   const parsed = suggestionBlock?.suggestions;
   const suggestions = parsed && parsed.options.length >= 3 ? parsed : null;
   const suggest = message.status === "complete" ? onSuggestion : undefined;
-  const copyTail = suggestions?.prefix || (suggestionBlock?.textWithoutMarker ?? hidePartialSuggestionMarker(tail));
-  const tailText = suggestions && suggest ? suggestions.prefix : parsed === null ? tail : copyTail;
+  const copyTail = suggestions?.prefix || (suggestionBlock?.textWithoutMarker ?? hidePartialSuggestionMarker(prose));
+  const tailText = suggestions && suggest ? suggestions.prefix : parsed === null ? prose : copyTail;
   const renderPart = (part: ReturnType<typeof replySections>["reply"][number]) => part.type === "text"
     ? markdown(part.id === "tail" ? tailText : part.text, part.id)
     : null;
@@ -163,6 +178,16 @@ export const AssistantReply = memo(function AssistantReply({
         </div>
       )}
       {body.map(renderPart)}
+      {links && canvas && targets.length > 0 && (
+        <div className="cw-chat-suggestions" role="group" aria-label={t("assistant.reply.locate")}>
+          {targets.map((node, index) => (
+            <button key={links.ids[index]} type="button" disabled={!node}
+              onClick={() => node && canvas.locate(node.id)}>
+              {node ? targetLabel(node) : t("assistant.reply.unavailable")}
+            </button>
+          ))}
+        </div>
+      )}
       {suggestions && suggest && (
         <div className="cw-chat-suggestions" role="group" aria-label={t("assistant.reply.suggestions")}>
           {suggestions.options.map((text) => (

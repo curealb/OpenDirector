@@ -355,6 +355,18 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
 def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(projects, monkeypatch):
     disposable = legacy_project(projects.local, 'Disposable')
     recycle_failure = legacy_project(projects.local, 'Recycle failure')
+    runtime_root = projects.local.state_dir / 'agent-work'
+    runtime_work = {}
+    for name, entry in (('Disposable', disposable), ('Recycle failure', recycle_failure)):
+        turn = uuid4()
+        work = runtime_root / str(entry['id']) / str(turn) / 'work'
+        work.mkdir(parents=True)
+        (work / 'keep.txt').write_text('keep')
+        sessions = Path(entry['path']) / 'agent-runs' / 'pi-sessions' / str(uuid4())
+        sessions.mkdir(parents=True)
+        (sessions / 'session.json').write_text(json.dumps({'sessionId': 's', 'selection': {},
+            'messages': 2, 'workTurnId': str(turn)}))
+        runtime_work[name] = work
     blocked = Path(legacy_project(projects.local, 'Blocked')['path'])
     tasks = blocked / 'tool-tasks'
     tasks.mkdir()
@@ -374,7 +386,9 @@ def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(project
     assert result['removed'] == ['Disposable']
     assert {item['name'] for item in result['failed']} == {'Blocked', 'Open', 'Recycle failure'}
     assert not Path(disposable['path']).exists()
+    assert runtime_work['Disposable'].is_dir()
     assert (Path(recycle_failure['path']) / 'project.json').exists()
+    assert runtime_work['Recycle failure'].is_dir()
     assert Path(opened['path']).is_dir()
     assert (tasks / 'running.json').exists()
     assert {item['name'] for item in projects.list_projects()['unreadable']} == {'Blocked', 'Open', 'Recycle failure'}
@@ -828,6 +842,88 @@ def test_a_deletion_that_cannot_reach_the_recycle_bin_keeps_the_project(projects
                         lambda path, *, recoverable: shutil.rmtree(path))
     assert projects.execute(trash(created)).status == 'noop'
     assert not directory.exists()
+
+
+def seed_runtime_scope(projects, project_id):
+    scope = projects.local.state_dir / 'agent-work' / str(project_id)
+    work = scope / str(uuid4()) / 'work'
+    work.mkdir(parents=True)
+    (work / 'keep.txt').write_text('keep')
+    return scope
+
+
+def test_a_permanent_delete_drops_the_runtime_scope(projects, monkeypatch):
+    created = create(projects)
+    directory = project_dir(projects, created.projectId)
+    scope = seed_runtime_scope(projects, created.projectId)
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
+    monkeypatch.setattr(creation_projects.recycle, 'remove',
+                        lambda path, *, recoverable: shutil.rmtree(path))
+
+    assert projects.execute(trash(created)).status == 'noop'
+    assert not directory.exists()
+    assert not scope.exists()
+
+
+def test_a_failed_delete_keeps_the_runtime_scope(projects, monkeypatch):
+    created = create(projects)
+    scope = seed_runtime_scope(projects, created.projectId)
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
+
+    def refuse(path, *, recoverable):
+        raise OSError('模拟删除失败。')
+    monkeypatch.setattr(creation_projects.recycle, 'remove', refuse)
+
+    with pytest.raises(ProjectError, match='删除失败'):
+        projects.execute(trash(created))
+    assert not (projects.root / str(created.projectId)).exists()
+    assert len(list(projects.root.glob('.opendirector-trash-*'))) == 1
+    assert scope.is_dir()
+
+
+def test_a_failed_runtime_scope_cleanup_after_permanent_delete_retries_at_startup(projects, monkeypatch):
+    from opendirector.infrastructure import agent_work
+
+    created = create(projects)
+    directory = project_dir(projects, created.projectId)
+    scope = seed_runtime_scope(projects, created.projectId)
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
+    monkeypatch.setattr(creation_projects.recycle, 'remove',
+                        lambda path, *, recoverable: shutil.rmtree(path))
+    original_delete = agent_work._delete
+
+    def refuse_scope(path):
+        if path == scope:
+            raise PermissionError(str(path))
+        return original_delete(path)
+
+    monkeypatch.setattr(agent_work, '_delete', refuse_scope)
+    assert projects.execute(trash(created)).status == 'noop'
+    assert not directory.exists()
+    assert scope.is_dir()
+    runtime_root = projects.local.state_dir / 'agent-work'
+    pending_file = runtime_root / 'pending-removals.json'
+    assert json.loads(pending_file.read_text(encoding='utf-8')) == {'projects': [str(created.projectId)]}
+
+    monkeypatch.setattr(agent_work, '_delete', original_delete)
+    summary = agent_work.prune_all(projects.root, runtime_root)
+    assert summary['removedProjects'] == 1
+    assert not scope.exists()
+    assert not pending_file.exists()
+
+
+def test_a_recoverable_delete_keeps_the_runtime_scope(projects, monkeypatch):
+    created = create(projects)
+    directory = project_dir(projects, created.projectId)
+    scope = seed_runtime_scope(projects, created.projectId)
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: True)
+    monkeypatch.setattr(creation_projects.recycle, 'remove',
+                        lambda path, *, recoverable: shutil.rmtree(path))
+
+    assert projects.execute(trash(created)).status == 'noop'
+    assert not directory.exists()
+    assert scope.is_dir()
+    assert not (projects.local.state_dir / 'agent-work' / 'pending-removals.json').exists()
 
 
 def test_restore_from_trash_is_not_offered(projects, unrecycled):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import ExitStack, contextmanager
+import copy
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
@@ -36,7 +37,7 @@ from opendirector.agent.decision_models import (
 )
 from opendirector.application.creation.creation_media_publication import replay_motion_publication
 from opendirector.application.timeline.creation_timeline_packages import CreationTimelinePackages
-from opendirector.domain.creation.base import agent_command_id
+from opendirector.domain.creation.base import agent_call_command_id
 from opendirector.domain.creation.commands import parse_command
 from opendirector.application.media_tools.tool_task_lifecycle import cancel_has_no_effect
 from opendirector.application.media_tools.tool_tasks import matches_tool_task_submission, reconcile_tool_task_publication
@@ -464,6 +465,32 @@ class DecisionStore:
             if err.status == 404:
                 return None
             raise
+
+    def decisions_for_turn(self, project_id: UUID, turn_id: UUID | str, *, directory: Path | None = None) -> list[dict]:
+        tid = str(turn_id)
+        if directory is None:
+            try:
+                directory, _ = self.projects._published_manifest(project_id)
+            except ProjectError as err:
+                if err.status == 404:
+                    return []
+                raise
+        if not self._file(directory).is_file():
+            return []
+        data = self._read_raw(directory)
+        matches = []
+        for decision in data['decisions'].values():
+            if decision.get('answers') is None or decision.get('status') == 'invalidated':
+                continue
+            task = data['tasks'].get(decision.get('taskId')) or {}
+            belongs = (
+                decision.get('turnId') == tid
+                or decision.get('continuationId') == tid
+                or (tid in task.get('segmentTurnIds', []) and task.get('latestTurnId') == tid)
+            )
+            if belongs:
+                matches.append(copy.deepcopy(decision))
+        return sorted(matches, key=lambda item: str(item.get('requestId', '')))
 
     def record_question(self, project_id: UUID, turn_id: UUID, call_id: str, payload: AskUserInput) -> dict:
         request_id = str(uuid5(turn_id, f'ask_user:{call_id}'))
@@ -1265,11 +1292,11 @@ class DecisionStore:
     def command_id_for_write(self, project_id: UUID, turn_id: UUID, call_id: str) -> UUID:
         if call_id.startswith('cli:'):
             task = self.task_for_turn(project_id, turn_id)
-            if task is not None and task['stage'] != 'running':
+            if task is not None:
                 for item in (*task.get('acceptedReceipts', []), *task.get('pendingWrites', [])):
                     if item.get('callId') == call_id and not item.get('receipt', {}).get('stepId'):
                         return UUID(item['commandId'])
-        return agent_command_id(turn_id, call_id)
+        return agent_call_command_id(turn_id, call_id)
 
     def record_accepted_receipt(
         self,

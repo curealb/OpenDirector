@@ -4,6 +4,7 @@ from io import BytesIO
 from threading import Event
 from uuid import UUID, uuid4
 
+import anyio
 import pytest
 from PIL import Image
 
@@ -14,6 +15,7 @@ from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.generation import PromptText
 from opendirector.domain.media.image_presets import FOUR_VIEW_FACE_EMPHASIS, FOUR_VIEW_FACE_TEXT, FOUR_VIEW_TEXT, PRESETS
 from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from test_creation_canvas_service import project, media, send, text_material, ver
 
@@ -56,6 +58,422 @@ def configure(project, config):
     changed = spec.model_copy(update={'prompt': 'Use the source', 'modelConfigId': UUID(config['id'])})
     assert send(store, pid, 'generationSpec.update', session=session, versions=[ver('generation_spec', spec)], spec=changed).status == 'applied'
     return target, store.snapshot(pid).generationSpecs[-1]
+
+
+@pytest.mark.anyio
+async def test_batch_accepts_original_draft_atomically_before_workers(project, monkeypatch):
+    store, pid, session = project
+    runner, config = runtime(project, Provider())
+    target, spec = configure(project, config)
+    batch_id = uuid4()
+    observed = []
+
+    async def recover(project_id, job_id, *, queued_only):
+        assert queued_only
+        snapshot = store.snapshot(project_id)
+        assert len(snapshot.jobs) == 2
+        assert snapshot.generationSpecs[-1].purpose == 'generation'
+        observed.append(job_id)
+
+    monkeypatch.setattr(runner, 'recover', recover)
+    def submit(expected_spec, expected_item):
+        return parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+            expectedVersions=[ver('canvas_item', expected_item), ver('generation_spec', expected_spec)],
+            payload=dict(specId=spec.id, expectedSpecRevision=expected_spec.revision, originItemId=target.id,
+                         batchId=batch_id, batchCount=2)))
+
+    command = submit(spec, target)
+    receipt = await runner.execute(command, session=session)
+    assert receipt.status == 'accepted'
+    jobs = store.snapshot(pid).jobs
+    assert len(set(receipt.jobIds)) == len(observed) == 2
+    assert {str(job.id) for job in jobs} == set(observed)
+    assert {job.batchId for job in jobs} == {batch_id}
+    assert sorted(job.adoptionPolicy for job in jobs) == ['candidate_only', 'if_current']
+    assert {job.adoptionPolicy: job.showAdditionalResult for job in jobs} == {
+        'if_current': False, 'candidate_only': True,
+    }
+    assert len({job.inputFingerprint for job in jobs}) == 1
+    assert (await runner.execute(command, session=session)).jobIds == receipt.jobIds
+    assert store.snapshot(pid).jobs == jobs
+
+    observed.clear()
+    rejected = await runner.execute(submit(spec, target), session=session)
+    assert rejected.status == 'rejected'
+    assert any(issue.code == 'revision_conflict' for issue in rejected.issues)
+    assert not observed
+    assert store.snapshot(pid).jobs == jobs
+
+
+@pytest.mark.anyio
+async def test_execute_dispatches_prepared_batch_once_after_reopen(project):
+    store, pid, session = project
+    provider = Provider()
+    runner, config = runtime(project, provider)
+    target, spec = configure(project, config)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id,
+                     batchId=uuid4(), batchCount=2)))
+    accepted = runner.prepare(command, session=session)
+    assert accepted.status == 'accepted' and len(accepted.jobIds) == 2
+    assert not provider.calls
+    assert all(job.status == job.phase == 'queued' for job in store.snapshot(pid).jobs)
+    await runner.close()
+
+    runner = CreationGeneration(store, runner.configs, provider)
+    try:
+        receipts = await asyncio.gather(*(runner.execute(command, session=session) for _ in range(2)))
+        assert receipts == [accepted, accepted]
+        await asyncio.wait_for(provider.started.wait(), 2)
+        provider.finish.set()
+        jobs = [await asyncio.wait_for(runner.wait_for_job(pid, job_id), 5) for job_id in accepted.jobIds]
+        assert all(job.status == 'succeeded' for job in jobs)
+        assert await runner.execute(command, session=session) == accepted
+        assert sorted(task['id'] for task in provider.calls) == sorted(map(str, accepted.jobIds))
+        assert {job.id for job in store.snapshot(pid).jobs} == set(accepted.jobIds)
+    finally:
+        await runner.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('boundary', ['before_recover', 'before_claim'])
+async def test_receipt_replay_does_not_dispatch_after_peer_records_failure(project, monkeypatch, boundary):
+    store, pid, session = project
+    provider = Provider()
+    provider.finish.set()
+    runner, config = runtime(project, provider)
+    peer = CreationGeneration(store, runner.configs, provider)
+    target, spec = configure(project, config)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+    accepted = runner.prepare(command, session=session)
+    assert accepted.status == 'accepted'
+    job_id, = accepted.jobIds
+    recover = runner.recover
+    launch = runner._launch
+
+    async def recover_after_peer(project_id, job_id, *args, **kwargs):
+        peer._record_dispatch_failure(project_id, job_id)
+        return await recover(project_id, job_id, *args, **kwargs)
+
+    def launch_after_peer(task, *args, **kwargs):
+        peer._record_dispatch_failure(task['projectId'], task['id'])
+        return launch(task, *args, **kwargs)
+
+    if boundary == 'before_recover':
+        monkeypatch.setattr(runner, 'recover', recover_after_peer)
+    else:
+        monkeypatch.setattr(runner, '_launch', launch_after_peer)
+    try:
+        assert await runner.execute(command, session=session) == accepted
+        job = await asyncio.wait_for(runner.wait_for_job(pid, job_id), 5)
+        assert job.status == 'interrupted' and job.errorDetails.stage == 'prepare'
+        assert not provider.calls
+    finally:
+        await runner.close()
+        await peer.close()
+
+
+@pytest.mark.anyio
+async def test_dispatch_failure_checkpoint_does_not_interrupt_peer_claim(project, monkeypatch):
+    store, pid, session = project
+    provider = Provider()
+    provider.finish.set()
+    runner, config = runtime(project, provider)
+    peer = CreationGeneration(store, runner.configs, provider)
+    target, spec = configure(project, config)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+    accepted = runner.prepare(command, session=session)
+    assert accepted.status == 'accepted'
+    job_id, = accepted.jobIds
+    task = runner.task
+    snapshots = []
+    reads = 0
+
+    def record_from_peer_during_dispatch(job):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            peer._record_dispatch_failure(pid, job_id)
+            snapshots.append(peer.get_job(pid, job_id))
+        return task(job)
+
+    monkeypatch.setattr(runner, 'task', record_from_peer_during_dispatch)
+    try:
+        assert await runner.execute(command, session=session) == accepted
+        job = await asyncio.wait_for(runner.wait_for_job(pid, job_id), 5)
+        assert len(snapshots) == 1 and snapshots[0].status == 'queued'
+        assert job.status == 'succeeded'
+        assert [task['id'] for task in provider.calls] == [str(job_id)]
+    finally:
+        await runner.close()
+        await peer.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('checkpoint_fails', [False, True], ids=['recorded', 'storage_unavailable'])
+async def test_batch_dispatch_failure_returns_original_receipt_for_pending_cancel(project, monkeypatch, checkpoint_fails):
+    store, pid, session = project
+    provider = Provider()
+    runner, config = runtime(project, provider)
+    target, spec = configure(project, config)
+    attempted = []
+    first_dispatch = asyncio.Event()
+    release_first = asyncio.Event()
+    recover = runner.recover
+
+    async def dispatch(project_id, job_id, *args, **kwargs):
+        attempted.append(job_id)
+        if len(attempted) == 1:
+            first_dispatch.set()
+            await release_first.wait()
+            raise TimeoutError('first dispatch failed')
+        return await recover(project_id, job_id, *args, **kwargs)
+
+    monkeypatch.setattr(runner, 'recover', dispatch)
+    if checkpoint_fails:
+        def checkpoint(_project_id, _job_id):
+            raise OSError('dispatch failure cannot be persisted')
+
+        monkeypatch.setattr(runner, '_record_dispatch_failure', checkpoint)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id,
+                     batchId=uuid4(), batchCount=2)))
+    pending = asyncio.create_task(runner.execute(command, session=session))
+    tasks = [pending]
+    try:
+        await asyncio.wait_for(first_dispatch.wait(), 5)
+        committed = store.replay(command)
+        assert committed.status == 'accepted' and len(committed.jobIds) == 2
+        assert not pending.done()
+        duplicate = asyncio.create_task(runner.execute(command, session=session))
+        tasks.append(duplicate)
+        release_first.set()
+        receipt = await asyncio.wait_for(pending, 5)
+        assert receipt == committed
+        assert await asyncio.wait_for(duplicate, 5) == committed
+        assert attempted == [str(job_id) for job_id in receipt.jobIds]
+        failed = runner.get_job(pid, receipt.jobIds[0])
+        assert failed.phase == 'queued'
+        if checkpoint_fails:
+            assert failed.status == 'queued' and failed.errorDetails is None
+        else:
+            assert failed.status == 'interrupted'
+            assert failed.resumeAllowed and failed.errorDetails.stage == 'prepare'
+        await asyncio.wait_for(provider.started.wait(), 5)
+        for job_id in receipt.jobIds:
+            cancel = parse_command(dict(commandId=uuid4(), projectId=pid, type='job.cancel',
+                                        expectedVersions=[ver('job', runner.get_job(pid, job_id))],
+                                        payload=dict(jobId=job_id)))
+            assert (await runner.execute(cancel, session=session)).status == 'applied'
+        assert await runner.execute(command, session=session) == receipt
+        assert attempted == [str(job_id) for job_id in receipt.jobIds]
+        jobs = store.snapshot(pid).jobs
+        assert {job.id for job in jobs} == set(receipt.jobIds)
+        assert all(job.status == 'cancelled' and job.cancelRequested and not job.resumeAllowed for job in jobs)
+        assert len(provider.calls) <= 1
+    finally:
+        release_first.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await runner.close()
+
+
+@pytest.mark.anyio
+async def test_peer_replay_does_not_reconcile_a_live_dispatch_reservation(project, monkeypatch):
+    store, pid, session = project
+    provider = Provider()
+    provider.finish.set()
+    runner, config = runtime(project, provider)
+    peer = CreationGeneration(CreationProjects(LocalProjects(store.local.repository)), runner.configs, provider)
+    target, spec = configure(project, config)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    run = runner._run
+
+    async def delay_worker(*args):
+        started.set()
+        await proceed.wait()
+        return await run(*args)
+
+    monkeypatch.setattr(runner, '_run', delay_worker)
+    try:
+        receipt = await runner.execute(command, session=session)
+        job_id, = receipt.jobIds
+        await asyncio.wait_for(started.wait(), 5)
+        await peer.start()
+        assert await peer.execute(command, session=session) == receipt
+        assert peer.get_job(pid, job_id).status == 'queued'
+        assert not provider.calls
+        proceed.set()
+        job = await asyncio.wait_for(runner.wait_for_job(pid, job_id), 5)
+        assert job.status == 'succeeded'
+        assert [task['id'] for task in provider.calls] == [str(job_id)]
+    finally:
+        proceed.set()
+        await runner.close()
+        await peer.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('entry', ['replay', 'startup'])
+@pytest.mark.parametrize('checkpoint_fails', [False, True], ids=['recorded', 'catalog_unavailable'])
+async def test_failed_dispatch_cannot_submit_from_a_new_runner(project, monkeypatch, entry, checkpoint_fails):
+    store, pid, session = project
+    provider = Provider()
+    provider.finish.set()
+    runner, config = runtime(project, provider)
+    target, spec = configure(project, config)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+
+    async def dispatch(*args, **kwargs):
+        raise TimeoutError('first dispatch failed before launch')
+
+    def checkpoint(*args, **kwargs):
+        raise OSError('catalog unavailable during failure checkpoint')
+
+    monkeypatch.setattr(runner, 'recover', dispatch)
+    if checkpoint_fails:
+        monkeypatch.setattr(runner, '_record_dispatch_failure', checkpoint)
+    try:
+        receipt = await runner.execute(command, session=session)
+        assert receipt.status == 'accepted'
+        job_id, = receipt.jobIds
+        assert runner.get_job(pid, job_id).status == ('queued' if checkpoint_fails else 'interrupted')
+        assert not provider.calls
+    finally:
+        await runner.close()
+
+    reopened = CreationProjects(LocalProjects(store.local.repository))
+    peer_provider = Provider()
+    peer_provider.finish.set()
+    peer = CreationGeneration(reopened, runner.configs, peer_provider)
+    try:
+        if entry == 'replay':
+            assert await peer.execute(command, session=session) == receipt
+        else:
+            await peer.start()
+        await asyncio.wait_for(peer.wait_for_job(pid, job_id), 5)
+        assert not peer_provider.calls
+        restored = peer.get_job(pid, job_id)
+        assert restored.status == 'interrupted' and restored.resumeAllowed
+        assert [job.id for job in reopened.snapshot(pid).jobs] == [job_id]
+        await peer.recover(pid, str(job_id), explicit=True, wait=True)
+        assert peer.get_job(pid, job_id).status == 'succeeded'
+        assert [task['id'] for task in peer_provider.calls] == [str(job_id)]
+    finally:
+        await peer.close()
+
+
+@pytest.mark.anyio
+async def test_abandoned_dispatch_checkpoint_failure_does_not_block_api_startup(project, monkeypatch, caplog):
+    from httpx import ASGITransport, AsyncClient
+    from opendirector_api.main import create_app
+
+    store, pid, session = project
+    provider = Provider()
+    provider.finish.set()
+    runner, config = runtime(project, provider)
+
+    def submission(project):
+        target, spec = configure(project, config)
+        return parse_command(dict(commandId=uuid4(), projectId=project[1], type='generation.submit',
+            expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+            payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+
+    command = submission(project)
+
+    async def interrupted_dispatch(*args, **kwargs):
+        raise TimeoutError('first dispatch failed before launch')
+
+    commit = CreationProjects.commit
+    broken_job = None
+
+    def unavailable_checkpoint(self, command, *args, **kwargs):
+        if command.type == 'job.checkpoint' and command.projectId == pid and (
+                broken_job is None or command.payload.job.id == broken_job):
+            raise OSError('catalog unavailable during abandoned dispatch checkpoint')
+        return commit(self, command, *args, **kwargs)
+
+    monkeypatch.setattr(runner, 'recover', interrupted_dispatch)
+    with monkeypatch.context() as patches:
+        patches.setattr(CreationProjects, 'commit', unavailable_checkpoint)
+        try:
+            receipt = await runner.execute(command, session=session)
+            assert receipt.status == 'accepted'
+            broken_job, = receipt.jobIds
+            marker = runner._dispatch_path(pid, broken_job, 'dispatch-pending')
+            marker_bytes = marker.read_bytes()
+            assert runner.get_job(pid, broken_job).status == 'queued'
+            assert not provider.calls
+        finally:
+            await runner.close()
+
+        healthy_id, healthy_session = uuid4(), str(uuid4())
+        assert send(store, healthy_id, 'project.create', name='Healthy').status == 'applied'
+        store.open(healthy_id, healthy_session)
+        healthy = submission((store, healthy_id, healthy_session))
+
+        fresh = create_app(LocalProjects(store.local.repository), generation_provider=provider)
+        async with fresh.router.lifespan_context(fresh):
+            async with AsyncClient(transport=ASGITransport(app=fresh), base_url='http://testserver',
+                                   headers={'X-OpenDirector-Request': '1',
+                                            'X-OpenDirector-Session': healthy_session}) as client:
+                assert (await client.get('/api/health')).json() == {'status': 'ok'}
+                result = await client.post(f'/api/creation/projects/{healthy_id}/commands',
+                                           json=healthy.model_dump(mode='json'))
+                assert result.status_code == 200, result.text
+                healthy_job, = result.json()['jobIds']
+                with anyio.fail_after(5):
+                    while not any(str(job.id) == healthy_job and job.status == 'succeeded'
+                                  for job in store.snapshot(healthy_id).jobs):
+                        await anyio.sleep(0.02)
+
+        assert [task['id'] for task in provider.calls] == [healthy_job]
+        assert runner.get_job(pid, broken_job).status == 'queued'
+        assert marker.read_bytes() == marker_bytes
+        assert any('generation.dispatch_reconciliation_deferred' in record.message
+                   and str(broken_job) in record.message and 'OSError' in record.message
+                   for record in caplog.records)
+
+    fresh = create_app(LocalProjects(store.local.repository), generation_provider=provider)
+    async with fresh.router.lifespan_context(fresh):
+        restored = runner.get_job(pid, broken_job)
+        assert restored.status == 'interrupted' and restored.resumeAllowed
+        assert [task['id'] for task in provider.calls] == [healthy_job]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('show', [False, True])
+async def test_candidate_batch_preserves_explicit_placement_policy(project, monkeypatch, show):
+    store, pid, session = project
+    runner, config = runtime(project, Provider())
+    target, spec = configure(project, config)
+
+    async def recover(project_id, job_id, *, queued_only):
+        assert queued_only
+        return None
+
+    monkeypatch.setattr(runner, 'recover', recover)
+    command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id,
+                     batchId=uuid4(), batchCount=2, adoptionPolicy='candidate_only', showAdditionalResult=show)))
+
+    receipt = await runner.execute(command, session=session)
+    assert receipt.status == 'accepted'
+    jobs = store.snapshot(pid).jobs
+    assert len(jobs) == 2
+    assert all(job.adoptionPolicy == 'candidate_only' and job.showAdditionalResult is show for job in jobs)
 
 
 @pytest.mark.anyio
@@ -302,8 +720,6 @@ async def test_hidden_source_generation_frozen_history_restart_and_idempotent_co
     assert (await runner.execute(command, session=session)) == receipt
     assert len(provider.calls) == 1
     await runner.close()
-    from opendirector.infrastructure.creation_projects import CreationProjects
-    from opendirector.infrastructure.local_projects import LocalProjects
     reopened = CreationProjects(LocalProjects(store.local.repository)).snapshot(pid)
     assert reopened == snapshot
     assert len(reopened.canvasItems) == 2  # No per-request execution node.

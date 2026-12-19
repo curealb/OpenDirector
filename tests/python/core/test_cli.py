@@ -1205,6 +1205,264 @@ def test_cli_main_preserves_command_conflict_guidance_and_receipt_command_end_to
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("language", ["en-US", "zh-CN"])
+def test_live_cli_asset_import_verifies_content_on_cross_turn_replay(tmp_path, language):
+    import asyncio
+    import tempfile
+    from opendirector.agent.cli_transport import turn_environment
+    from opendirector.agent.context import RunContext
+    from opendirector.agent.gateway import ToolGateway
+    from opendirector.agent.tools import AgentTools
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+
+    projects = CreationProjects(LocalProjects(tmp_path))
+    project_id, session = uuid4(), str(uuid4())
+    projects.execute(parse_command(dict(
+        commandId=uuid4(), projectId=project_id, type="project.create", payload={"name": "Import replay"},
+    )), source="ui")
+    projects.open(project_id, session)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def exercise():
+        op_id = str(uuid4())
+
+        async def run_turn(name, content):
+            work = tmp_path / name
+            work.mkdir()
+            (work / "clip.txt").write_text(content)
+            run = RunContext(runtime="codex", project_id=project_id, turn_id=uuid4(), session=session,
+                             directory=tmp_path, config=None, messages=[], selected_skills=[])
+            gateway = ToolGateway(business, run)
+            gateway.execution_directory = work
+            with tempfile.TemporaryDirectory(prefix="od-cli-import-") as sock_dir:
+                async with turn_environment(work, gateway, queue, Path(sock_dir)) as env:
+                    run_env = {**env, "OPENDIRECTOR_LANGUAGE": language}
+                    return await asyncio.to_thread(subprocess.run,
+                        [sys.executable, "-m", "opendirector.cli", "--project", str(project_id),
+                         "--operation-id", op_id, "asset", "import", "clip.txt", "--kind", "text"],
+                        cwd=str(work), env=run_env, capture_output=True, text=True, timeout=60)
+
+        first = await run_turn("first", "same bytes")
+        assert first.returncode == 0, first.stdout + first.stderr
+        first_receipt = json.loads(first.stdout)
+        replay = await run_turn("second", "same bytes")
+        assert replay.returncode == 0, replay.stdout + replay.stderr
+        assert json.loads(replay.stdout) == first_receipt
+        assert len(projects.snapshot(project_id).assets) == 1
+
+        conflict = await run_turn("third", "changed bytes")
+        assert conflict.returncode == 1, conflict.stdout + conflict.stderr
+        body = json.loads(conflict.stdout)
+        expected_cmd = f"opendirector receipt show {op_id}"
+        assert body["code"] == "command_conflict"
+        assert body["receiptCommand"] == expected_cmd
+        assert expected_cmd in body["guidance"]
+        if language == "en-US":
+            assert expected_cmd in body["error"]
+            assert "工具调用" not in body["error"]
+        else:
+            assert body["error"].startswith("工具调用标识被用于不同输入。")
+        assert len(projects.snapshot(project_id).assets) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("first_transport", ["http", "live"])
+def test_asset_import_same_operation_id_conflicts_across_transports(tmp_path, monkeypatch, capsys, first_transport):
+    import asyncio
+    import tempfile
+    from opendirector.agent.cli_transport import turn_environment
+    from opendirector.agent.context import RunContext
+    from opendirector.agent.gateway import ToolGateway
+    from opendirector.agent.tools import AgentTools
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+
+    local = LocalProjects(tmp_path)
+    projects = CreationProjects(local)
+    project_id, session = uuid4(), str(uuid4())
+    projects.execute(parse_command(dict(
+        commandId=uuid4(), projectId=project_id, type="project.create", payload={"name": "Import transports"},
+    )), source="ui")
+    projects.open(project_id, session)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    queue: asyncio.Queue = asyncio.Queue()
+    work = tmp_path / "live"
+    work.mkdir()
+    file = work / "clip.txt"
+    file.write_text("same bytes")
+    op_id = str(uuid4())
+
+    api = TestClient(create_app(local), headers={
+        "X-OpenDirector-Request": "1", "X-OpenDirector-Session": session,
+    })
+    original_client = httpx.Client
+
+    def forward(request):
+        response = api.request(request.method, request.url.path, headers=dict(request.headers), content=request.read())
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs:
+                        original_client(**kwargs, transport=httpx.MockTransport(forward)))
+    monkeypatch.delenv("OPENDIRECTOR_AGENT_SOCKET", raising=False)
+    monkeypatch.delenv("OPENDIRECTOR_AGENT_HOST", raising=False)
+    monkeypatch.setenv("OPENDIRECTOR_LANGUAGE", "en-US")
+
+    def run_http():
+        monkeypatch.setattr(sys, "argv", [
+            "opendirector", "--project", str(project_id), "--session", session, "--operation-id", op_id,
+            "asset", "import", str(file), "--kind", "text",
+        ])
+        code = 0
+        try:
+            cli.main()
+        except SystemExit as exited:
+            code = exited.code
+        return code, capsys.readouterr().out
+
+    def run_live():
+        async def exercise():
+            run = RunContext(runtime="codex", project_id=project_id, turn_id=uuid4(), session=session,
+                             directory=tmp_path, config=None, messages=[], selected_skills=[])
+            gateway = ToolGateway(business, run)
+            gateway.execution_directory = work
+            with tempfile.TemporaryDirectory(prefix="od-cli-import-") as sock_dir:
+                async with turn_environment(work, gateway, queue, Path(sock_dir)) as env:
+                    return await asyncio.to_thread(subprocess.run,
+                        [sys.executable, "-m", "opendirector.cli", "--project", str(project_id),
+                         "--operation-id", op_id, "asset", "import", "clip.txt", "--kind", "text"],
+                        cwd=str(work), env={**env, "OPENDIRECTOR_LANGUAGE": "en-US"},
+                        capture_output=True, text=True, timeout=60)
+        return asyncio.run(exercise())
+
+    if first_transport == "http":
+        first_code, first_output = run_http()
+        assert first_code == 0, first_output
+        assert json.loads(first_output)["status"] == "applied"
+        second = run_live()
+        assert second.returncode == 1, second.stdout + second.stderr
+        conflict = json.loads(second.stdout)
+    else:
+        first = run_live()
+        assert first.returncode == 0, first.stdout + first.stderr
+        assert json.loads(first.stdout)["status"] == "applied"
+        second_code, second_output = run_http()
+        assert second_code == 1, second_output
+        conflict = json.loads(second_output)
+    assert conflict["code"] == "command_conflict"
+    assert len(projects.snapshot(project_id).assets) == 1
+
+
+@pytest.mark.parametrize("transport", ["live", "http"])
+def test_asset_import_replay_after_asset_delete(tmp_path, monkeypatch, capsys, transport):
+    import asyncio
+    import tempfile
+    from opendirector.agent.cli_transport import turn_environment
+    from opendirector.agent.context import RunContext
+    from opendirector.agent.gateway import ToolGateway
+    from opendirector.agent.tools import AgentTools
+    from opendirector.application.creation.creation_history import CreationHistory
+    from opendirector.domain.creation.commands import parse_command
+    from opendirector.infrastructure.creation_projects import CreationProjects
+
+    local = LocalProjects(tmp_path)
+    projects = CreationProjects(local)
+    project_id, session = uuid4(), str(uuid4())
+    projects.execute(parse_command(dict(
+        commandId=uuid4(), projectId=project_id, type="project.create", payload={"name": "Delete replay"},
+    )), source="ui")
+    projects.open(project_id, session)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    queue: asyncio.Queue = asyncio.Queue()
+    work = tmp_path / "work"
+    work.mkdir()
+    clip = work / "clip.txt"
+    clip.write_text("same bytes")
+    op_id = str(uuid4())
+
+    api = TestClient(create_app(local), headers={
+        "X-OpenDirector-Request": "1", "X-OpenDirector-Session": session,
+    })
+    original_client = httpx.Client
+
+    def forward(request):
+        response = api.request(request.method, request.url.path, headers=dict(request.headers), content=request.read())
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    monkeypatch.setattr(cli.httpx, "Client", lambda **kwargs:
+                        original_client(**kwargs, transport=httpx.MockTransport(forward)))
+    monkeypatch.delenv("OPENDIRECTOR_AGENT_SOCKET", raising=False)
+    monkeypatch.delenv("OPENDIRECTOR_AGENT_HOST", raising=False)
+    monkeypatch.setenv("OPENDIRECTOR_LANGUAGE", "en-US")
+
+    def run_http():
+        monkeypatch.setattr(sys, "argv", [
+            "opendirector", "--project", str(project_id), "--session", session, "--operation-id", op_id,
+            "asset", "import", str(clip), "--kind", "text",
+        ])
+        code = 0
+        try:
+            cli.main()
+        except SystemExit as exited:
+            code = exited.code
+        return code, capsys.readouterr().out
+
+    def run_live():
+        async def exercise():
+            run = RunContext(runtime="codex", project_id=project_id, turn_id=uuid4(), session=session,
+                             directory=tmp_path, config=None, messages=[], selected_skills=[])
+            gateway = ToolGateway(business, run)
+            gateway.execution_directory = work
+            with tempfile.TemporaryDirectory(prefix="od-cli-import-") as sock_dir:
+                async with turn_environment(work, gateway, queue, Path(sock_dir)) as env:
+                    return await asyncio.to_thread(subprocess.run,
+                        [sys.executable, "-m", "opendirector.cli", "--project", str(project_id),
+                         "--operation-id", op_id, "asset", "import", "clip.txt", "--kind", "text"],
+                        cwd=str(work), env={**env, "OPENDIRECTOR_LANGUAGE": "en-US"},
+                        capture_output=True, text=True, timeout=60)
+        return asyncio.run(exercise())
+
+    def run():
+        if transport == "http":
+            return run_http()
+        result = run_live()
+        return result.returncode, result.stdout
+
+    first_code, first_output = run()
+    assert first_code == 0, first_output
+    first_receipt = json.loads(first_output)
+    assert first_receipt["status"] == "applied"
+    asset_id = next(item["id"] for item in first_receipt["changed"] if item["objectType"] == "asset")
+    asset = next(item for item in projects.snapshot(project_id).assets if str(item.id) == asset_id)
+    history = CreationHistory(projects)
+    preview = history.delete_preview(project_id, [asset.id], clear_history=False)
+    assert preview["canDelete"]
+    deleted = projects.execute(parse_command({
+        "type": "asset.delete", "commandId": uuid4(), "projectId": project_id,
+        "payload": {"assetIds": [asset.id], "clearHistory": False},
+        "expectedVersions": [{"objectType": "asset", "id": asset.id, "revision": asset.revision}],
+        "expectedPreview": preview["fingerprint"],
+    }), session=session)
+    assert deleted.status == "applied"
+    assert not projects.snapshot(project_id).assets
+
+    replay_code, replay_output = run()
+    assert replay_code == 0, replay_output
+    assert json.loads(replay_output) == first_receipt
+    assert not projects.snapshot(project_id).assets
+
+    clip.write_text("changed bytes")
+    conflict_code, conflict_output = run()
+    assert conflict_code == 1, conflict_output
+    body = json.loads(conflict_output)
+    assert body["code"] == "command_conflict"
+    if transport == "live":
+        assert body["receiptCommand"] == f"opendirector receipt show {op_id}"
+    assert not projects.snapshot(project_id).assets
+
+
 def test_cli_main_preserves_http_duplicate_project_id_command_conflict_message(tmp_path, monkeypatch, capsys):
     local = LocalProjects(tmp_path)
     api = TestClient(create_app(local), headers={"X-OpenDirector-Request": "1"})
@@ -1608,3 +1866,19 @@ def test_cli_rejects_invalid_remote_updates(monkeypatch, tmp_path, change):
     result = CliRunner().invoke(cli.app, ["--url", "http://server.test", "update", "--json"])
     assert result.exit_code == 1
     assert json.loads(result.output) == {"error": "invalid"}
+
+
+@pytest.mark.parametrize("kinds", [("video", "image", "image", "audio"), ("text", "video")])
+def test_happywan_edit_preserves_mixed_canvas_references(kinds):
+    client = Mock(operation_id=uuid4())
+    client.models.return_value = [dict(id=str(uuid4()), kind='video', modelId='happywan',
+                                       inputRules={'videoModes': ['edit', 'extend']})]
+    items = [dict(id=str(uuid4()), kind=k) for k in kinds]
+    client.snapshot.return_value = dict(project=dict(id=str(uuid4())), canvasItems=items)
+    client.execute.return_value = dict(changed=[dict(objectType=k, revision=1, id=str(uuid4()))
+                                                for k in ('canvas_item', 'generation_spec')])
+    cli.video_create(Mock(obj=client), 'happywan', 'Change costumes', 7, 0, 0, video_operation='edit',
+                     reference_item=[UUID(i['id']) for i in items])
+    payload = client.execute.call_args.args[1]
+    assert [r['source']['id'] for r in payload['references']] == [i['id'] for i in items]
+    assert payload['spec']['parameters'] == {'videoMode': 'edit', 'durationSeconds': None}

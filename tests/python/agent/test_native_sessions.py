@@ -52,3 +52,51 @@ def test_a_trimmed_context_does_not_resume_the_saved_session(tmp_path):
     trimmed = RunContext(messages=[{'role': 'user', 'content':
                                     'Earlier 1 turn omitted to fit the context budget.\nnext'}], **fields)
     assert trimmed.native_session({}) is None
+
+
+def test_native_session_directory_accepts_the_runtime_root(tmp_path):
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=tmp_path / 'project', runtime_root=runtime_root, config=None,
+        messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+    work = run.work_directory()
+    work.mkdir(parents=True)
+    run.save_native_session('owned-session', {}, work_turn_id=run.turn_id)
+
+    assert work == runtime_root / str(run.project_id) / str(run.turn_id) / 'work'
+    assert run.native_session_directory() == work
+
+
+def test_native_session_directory_keeps_legacy_project_work(tmp_path):
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=tmp_path / 'project', runtime_root=runtime_root, config=None,
+        messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+    previous = uuid4()
+    legacy = run.legacy_work_directory(previous)
+    legacy.mkdir(parents=True)
+    run.save_native_session('owned-session', {}, work_turn_id=previous)
+
+    assert run.native_session_directory() == legacy
+
+
+@pytest.mark.parametrize('location', ['legacy', 'runtime'])
+def test_native_session_directory_rejects_linked_work_roots(tmp_path, location):
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=tmp_path / 'project', runtime_root=runtime_root, config=None,
+        messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+    run.directory.mkdir()
+    previous = uuid4()
+    if location == 'legacy':
+        outside = tmp_path / 'outside' / 'agent-runs'
+        (outside / str(previous) / 'work').mkdir(parents=True)
+        directory_link(run.directory / 'agent-runs', outside)
+    else:
+        outside = tmp_path / 'outside'
+        (outside / str(previous) / 'work').mkdir(parents=True)
+        runtime_root.mkdir(parents=True)
+        directory_link(runtime_root / str(run.project_id), outside)
+    run.save_native_session('owned-session', {}, work_turn_id=previous)
+
+    assert run.native_session_directory() is None

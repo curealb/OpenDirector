@@ -5,7 +5,7 @@ from hashlib import sha256
 from typing import Annotated, Literal, Union
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, TypeAdapter, create_model, field_serializer, model_validator
+from pydantic import ConfigDict, Field, TypeAdapter, create_model, field_serializer, model_serializer, model_validator
 from pydantic_core import PydanticCustomError
 
 from .assets import AssetRef, MediaMetadata
@@ -195,6 +195,13 @@ class CanvasPresentationUpdate(CanvasPlacement):
         description='Target position when setting parentId, relative to that parent by default. Use canvas.move for position-only changes.')
     preserveCanvasPosition: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Retain the absolute position when changing parentId. Use parentId=null to ungroup.')
+
+    @model_serializer(mode='wrap', when_used='json')
+    def preserve_parent_presence(self, serialize):
+        value = serialize(self)
+        if 'parentId' not in self.model_fields_set:
+            value.pop('parentId', None)
+        return value
 
     @model_validator(mode='after')
     def validate_placement(self):
@@ -418,10 +425,14 @@ class GenerationSubmit(Contract):
     previousJobId: UUID | None = Field(default=None, description='Previous generation attempt ID.')
     adoptionPolicy: Literal['if_current', 'candidate_only'] = Field(default='if_current', description='Policy for adopting the completed result.')
     batchId: UUID | None = Field(default=None, description='Generation batch ID.')
+    batchCount: int | None = Field(default=None, ge=2, le=8, exclude_if=lambda value: value is None,
+        description='Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.')
     showAdditionalResult: bool = Field(default=False, description='Whether to display an additional result item.')
 
     @model_validator(mode='after')
     def presentation(self):
+        if self.batchCount is not None and (self.batchId is None or self.sourceDraftJobId is not None):
+            raise ValueError('Batch admission requires a batch ID and cannot finalize a draft job')
         if self.confirmedUnknownJobId and (not self.sourceDraftJobId or self.previousJobId):
             raise ValueError('Confirm a specific unknown draft finalization without a separate previousJobId')
         if self.showAdditionalResult and (self.originItemId is None or self.adoptionPolicy != 'candidate_only'):
@@ -625,8 +636,11 @@ _OPERATIONS = tuple(create_model(name + 'Operation', __base__=Contract,
 Operation = Annotated[Union[_OPERATIONS], Field(discriminator='type')]
 
 
+MAX_BATCH_OPERATIONS = 500
+
+
 class BatchPayload(Contract):
-    operations: tuple[Operation, ...] = Field(min_length=1, max_length=500, description='Ordered operations committed as one atomic transaction.')
+    operations: tuple[Operation, ...] = Field(min_length=1, max_length=MAX_BATCH_OPERATIONS, description='Ordered operations committed as one atomic transaction.')
 
 
 BatchCommand = create_model('BatchCommand', __base__=CommandBase,
@@ -807,7 +821,7 @@ class AssetPreviewQuery(QueryBase):
 
 
 class ReceiptQuery(QueryBase):
-    type: Literal['receipt.get'] = Field(description='Read the persisted receipt for a command ID or current-turn operation ID.')
+    type: Literal['receipt.get'] = Field(description='Read the persisted receipt for a command ID or operation ID.')
     objectId: UUID = Field(description='Command ID or operation ID to inspect.')
 
 

@@ -267,6 +267,7 @@ const icons: Record<string, ReactNode> = {
   referenceArrowsHorizontal: <path d="M3 9h18l-5-4M21 15H3l5 4" />,
   referenceArrowsVertical: <path d="M9 21V3L5 8M15 3v18l4-5" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
+  chevronLeft: <path d="m15 18-6-6 6-6" />,
   chevronRight: <path d="m9 6 6 6-6 6" />,
   camera: (
     <>

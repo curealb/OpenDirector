@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -141,6 +142,65 @@ def staged_json(path: Path, value):
 def write_json(path: Path, value) -> None:
     with staged_json(path, value) as publish:
         publish()
+
+
+def append_jsonl(path: Path, value, *, sync: bool = True) -> None:
+    target = Path(_json_path(path))
+    try:
+        existing = os.lstat(target)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if stat.S_ISLNK(existing.st_mode) or target.is_symlink():
+            raise ProjectError("不能写入符号链接项目文件。", 409)
+        if not stat.S_ISREG(existing.st_mode):
+            raise ProjectError("项目内部文件必须是常规文件。", 409)
+    flags = os.O_APPEND | os.O_CREAT | os.O_RDWR
+    if hasattr(os, 'O_NOFOLLOW'):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(target, flags, 0o600)
+    except OSError as error:
+        if target.is_symlink():
+            raise ProjectError("不能写入符号链接项目文件。", 409) from error
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or target.is_symlink():
+            raise ProjectError("项目内部文件必须是常规文件。", 409)
+        prefix = ""
+        if info.st_size > 0:
+            os.lseek(fd, -1, os.SEEK_END)
+            if os.read(fd, 1) != b"\n":
+                prefix = "\n"
+        payload = (prefix + json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
+        if sync:
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_jsonl(path: Path, values) -> None:
+    target = Path(_json_path(path))
+    if target.is_symlink():
+        raise ProjectError("不能覆盖符号链接项目文件。", 409)
+    fd, temporary = tempfile.mkstemp(prefix=".opendirector-", suffix=".tmp", dir=_json_path(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            for value in values:
+                stream.write(json.dumps(value, ensure_ascii=False) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        _replace_json(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 class LocalProjects:

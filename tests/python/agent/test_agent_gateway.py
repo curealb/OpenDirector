@@ -44,6 +44,21 @@ def test_tool_event_preserves_nested_import_receipt_issue():
     assert 'code' not in result.event('timeline.import_package')
 
 
+def cross_turn_gateway_workspace(tmp_path, name):
+    projects = CreationProjects(LocalProjects(tmp_path))
+    project_id = uuid4()
+    session = str(uuid4())
+    projects.execute(parse_command(dict(type='project.create', projectId=project_id,
+        commandId=uuid4(), payload={'name': name})), source='ui')
+    projects.open(project_id, session)
+    business = AgentTools(projects, None, ModelConfigs(tmp_path))
+    def make_gateway(turn_id):
+        run = RunContext(runtime='codex', project_id=project_id, turn_id=turn_id, session=session,
+            directory=tmp_path, config=None, messages=[], selected_skills=[])
+        return ToolGateway(business, run)
+    return projects, project_id, session, make_gateway
+
+
 @pytest.fixture
 def gateway(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
@@ -202,6 +217,100 @@ async def test_cli_call_id_conflict_guides_receipt_lookup_without_duplicate_writ
     missing = await gateway.call('lookup-missing', 'query', {'type': 'receipt.get', 'objectId': str(uuid4())})
     assert missing.error and missing.value['code'] == 'missing_receipt'
     assert len(projects.snapshot(project_id).assets) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_cli_operation_id_replays_assets_and_canvas_items_across_turns(tmp_path):
+    projects, project_id, _, make_gateway = cross_turn_gateway_workspace(tmp_path, 'Cross-turn replay')
+    first_turn, second_turn, third_turn = make_gateway(uuid4()), make_gateway(uuid4()), make_gateway(uuid4())
+    operation_id = uuid4()
+    call_id = f'cli:{operation_id}'
+    arguments = {'type': 'asset.writeText', 'payload': {'name': 'stable.md', 'text': 'same input'}}
+
+    applied = await first_turn.call(call_id, 'execute_command', arguments)
+    assert applied.error is None and applied.value['status'] == 'applied'
+    assert applied.value['commandId'] == str(operation_id)
+
+    replay = await second_turn.call(call_id, 'execute_command', arguments)
+    assert replay.error is None and replay.value == applied.value
+
+    by_operation = await second_turn.call('lookup-operation', 'query',
+        {'type': 'receipt.get', 'objectId': str(operation_id)})
+    assert by_operation.error is None and by_operation.value == applied.value
+
+    changed = {'type': 'asset.writeText', 'payload': {'name': 'changed.md', 'text': 'different input'}}
+    conflict = await third_turn.call(call_id, 'execute_command', changed)
+    assert conflict.error and conflict.value['code'] == 'command_conflict'
+    assert conflict.value['receiptCommand'] == f'opendirector receipt show {operation_id}'
+    assert f'opendirector receipt show {operation_id}' in conflict.value['guidance']
+    snapshot = projects.snapshot(project_id)
+    assert len(snapshot.assets) == 1
+    asset = snapshot.assets[0]
+
+    item_id = uuid4()
+    shown_call = f'cli:{uuid4()}'
+    show_arguments = {'type': 'canvas.show', 'payload': {'item': {
+        'id': str(item_id), 'projectId': str(project_id), 'kind': 'text', 'title': 'Stable note',
+        'binding': {'role': 'material', 'objectRef': {
+            'assetId': str(asset.id), 'revision': asset.revision, 'fingerprint': asset.fingerprint, 'kind': 'text'}},
+    }}}
+    shown = await first_turn.call(shown_call, 'execute_command', show_arguments)
+    assert shown.error is None and shown.value['status'] == 'applied'
+    shown_replay = await second_turn.call(shown_call, 'execute_command', show_arguments)
+    assert shown_replay.error is None and shown_replay.value == shown.value
+    assert [item.id for item in projects.snapshot(project_id).canvasItems] == [item_id]
+    await first_turn.close()
+    await second_turn.close()
+    await third_turn.close()
+
+
+@pytest.mark.anyio
+async def test_non_cli_and_malformed_cli_call_ids_keep_turn_scoped_command_ids(tmp_path):
+    from opendirector.domain.creation.base import agent_command_id
+
+    projects, project_id, _, make_gateway = cross_turn_gateway_workspace(tmp_path, 'Turn-scoped calls')
+    turn, other_turn = uuid4(), uuid4()
+    first, second = make_gateway(turn), make_gateway(other_turn)
+
+    native = await first.call('native-call-1', 'execute_command',
+        {'type': 'asset.writeText', 'payload': {'name': 'native.md', 'text': 'one'}})
+    assert native.error is None
+    assert native.value['commandId'] == str(agent_command_id(turn, 'native-call-1'))
+
+    malformed_call = f'cli:not-a-uuid-{uuid4()}'
+    malformed = await first.call(malformed_call, 'execute_command',
+        {'type': 'asset.writeText', 'payload': {'name': 'malformed.md', 'text': 'two'}})
+    assert malformed.error is None
+    assert malformed.value['commandId'] == str(agent_command_id(turn, malformed_call))
+
+    other_native = await second.call('native-call-1', 'execute_command',
+        {'type': 'asset.writeText', 'payload': {'name': 'native-other.md', 'text': 'one'}})
+    assert other_native.error is None
+    assert other_native.value['commandId'] == str(agent_command_id(other_turn, 'native-call-1'))
+    assert other_native.value['commandId'] != native.value['commandId']
+    assert len(projects.snapshot(project_id).assets) == 3
+    await first.close()
+    await second.close()
+
+
+@pytest.mark.anyio
+async def test_receipt_get_keeps_legacy_turn_scoped_cli_candidate(tmp_path):
+    from opendirector.domain.creation.base import agent_command_id
+
+    projects, project_id, session, make_gateway = cross_turn_gateway_workspace(tmp_path, 'Legacy CLI receipt')
+    turn, operation_id = uuid4(), uuid4()
+    legacy_command_id = agent_command_id(turn, f'cli:{operation_id}')
+    legacy = projects.execute(parse_command({
+        'type': 'asset.writeText', 'commandId': legacy_command_id, 'projectId': project_id,
+        'payload': {'name': 'legacy.md', 'text': 'old receipt'},
+    }), session=session, source='agent')
+    gateway = make_gateway(turn)
+    looked_up = await gateway.call('lookup-legacy', 'query',
+        {'type': 'receipt.get', 'objectId': str(operation_id)})
+    assert looked_up.error is None
+    assert looked_up.value['commandId'] == str(legacy_command_id)
+    assert looked_up.value == legacy.model_dump(mode='json')
     await gateway.close()
 
 

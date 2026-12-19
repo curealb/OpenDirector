@@ -10,11 +10,11 @@ CREATION_WEB_URL=http://127.0.0.1:5504 node tests/browser/canvas/character_works
 
 Set `WORKSHOP_TEST_OUTPUT` to an empty output folder. The workflow creates a portrait test pattern with an audio track, uses explicit model doubles, and exercises the actual upload, editor, project storage and FFmpeg export. Check that selection boxes follow the picture inside the letterbox, the selected candidate can be changed before adoption, and the adopted clip survives a reload. Inspect the exported MP4 and the English and Chinese screenshots. Run the Python suites for the workshop, dialogue, subtitles and visual prompt under `tests/python/creation` for request, timing and recovery cases.
 
-The workflow downloads a video through the shared browser timeline renderer, checks that the export contains a video stream, an audio stream and audible source audio, reuses the render-only timeline document on repeat downloads, and checks that **Export video** creates a new editable timeline node and publishes its rendered MP4 through the timeline publication command. Set `WORKSHOP_RECORD=1` to also save the browser recording, then keep the recorded section from the result track through the export and reload for review.
+The workflow downloads a video through the shared browser timeline renderer, checks that the export contains a video stream, an audio stream and audible source audio, reuses the render-only timeline document on repeat downloads, and checks that **Export to timeline** creates an editable timeline node while **Export video** adds only a video node linked to the workshop. Set `WORKSHOP_RECORD=1` to also save the browser recording, then keep the recorded section from the result track through the export and reload for review.
 
 The Python workshop suite measures hand-annotated cut boundaries against the detected segments (one-frame tolerance on synthetic cuts), verifies that manual split and merge stay available, exercises manual prompt input with no configured analysis model, checks that changing a character reference or source clears selected/adopted placements, that rebinding, moving an anchor or deleting an anchor rejects old candidates, that generic `editor.save` cannot change workshop sources, references, timing or placements, and runs the `workshop` Agent tool through detection, binding, generation, adoption and timeline return.
 
-Keep the browser open while the workshop renders an export. The workbench creates and publishes the editable timeline; the shared timeline renderer performs the final MP4 encoding in this browser.
+Keep the browser open while the workshop renders an export. The shared timeline renderer encodes the MP4 from the render-only document in this browser.
 
 ## Checking real generation
 

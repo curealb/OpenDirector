@@ -43,7 +43,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.domain.library.url_import import url_import_error, url_import_message
 from opendirector.infrastructure.rename import rename_path
-from opendirector.ports.files import CHUNK_BYTES, copy_verified_asset
+from opendirector.ports.files import CHUNK_BYTES, copy_verified_asset, stream_identity
 
 # Set once this process has told the transport how it started, so later requests
 # from the same process are not charged that start-up again.
@@ -1304,7 +1304,7 @@ class Client:
                 self.request("POST", self.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
             self.opened = True
 
-    def execute(self, kind, payload, versions=(), preview=None, *, identity=None):
+    def execute(self, kind, payload, versions=(), preview=None, *, identity=None, read_geometry=True):
         operation = identity or self.operation_id or uuid4()
         arguments = dict(type=kind, payload=payload, expectedVersions=list(versions), expectedPreview=preview)
         if self.live:
@@ -1320,6 +1320,11 @@ class Client:
             # caller can pass a wrong id, and there is no receipt to replay.
             value = self.request("POST", self.path("/commands"), json=command.model_dump(mode="json"))
         if value.get("status") == "rejected":
+            for issue in value.get("issues", []):
+                message = contract_message(issue["code"], os.environ.get("OPENDIRECTOR_LANGUAGE", "en-US"),
+                                           issue["message"])
+                if message:
+                    issue["message"] = message
             emit(value)
             raise typer.Exit(1)
         if value.get("status") == "accepted" and value.get("jobIds"):
@@ -1340,7 +1345,7 @@ class Client:
             canvas_item = payload.get("item")
             if canvas_item is not None:
                 canvas_versions.setdefault(canvas_item["id"], canvas_item.get("revision", 1))
-        if canvas_versions:
+        if read_geometry and canvas_versions:
             value = {**value, "canvasItems": []}
             try:
                 for item_id, revision in canvas_versions.items():
@@ -1689,11 +1694,46 @@ def asset_import(ctx: typer.Context,
         raise typer.Exit(1)
 
 
+def _receipt_asset(client, created):
+    arguments = {"objectId": created["id"]}
+    if created.get("revision") is not None:
+        arguments["revision"] = created["revision"]
+    return client.query("object.get", **arguments)
+
+
+def _verify_live_import_replay(client, file, operation):
+    try:
+        receipt = client.query("receipt.get", objectId=str(operation))
+    except ProjectError as error:
+        if error.code == "missing_receipt":
+            return
+        raise
+    created = next((item for item in receipt.get("changed", []) if item.get("objectType") == "asset"), None)
+    if created is None:
+        return
+    asset = _receipt_asset(client, created)
+    with file.open("rb") as stream:
+        fingerprint, _ = stream_identity(stream)
+    if asset.get("fingerprint") != fingerprint:
+        from opendirector.agent.gateway import (
+            COMMAND_CONFLICT_ZH, _command_conflict_guidance, _command_conflict_receipt_command,
+        )
+        call_id = f"cli:{operation}"
+        raise _CliCallError(
+            COMMAND_CONFLICT_ZH, 409, code="command_conflict",
+            guidance=_command_conflict_guidance(call_id),
+            receipt_command=_command_conflict_receipt_command(call_id),
+        )
+
+
 def import_local_file(client, file, kind, name, operation=None, handle=None, *, source_item_id=None, source_asset_id=None):
     if client.live:
         artifact_payload = {"path": str(file), "name": name or file.name, "expectedKind": kind}
         if source_item_id is not None:
             artifact_payload.update(sourceItemId=str(source_item_id), sourceAssetId=str(source_asset_id))
+        operation = operation or getattr(client, "operation_id", None)
+        if operation is not None:
+            _verify_live_import_replay(client, file, operation)
         return client.execute("artifact.publish", artifact_payload, identity=operation)
     operation = operation or client.operation_id or uuid4()
     handle = handle or operation
@@ -1704,16 +1744,14 @@ def import_local_file(client, file, kind, name, operation=None, handle=None, *, 
         command = parse_command({"type": "asset.import", "commandId": operation,
                                  "projectId": client.project, "payload": payload})
         if receipt["inputFingerprint"] != command_fingerprint(command):
-            raise ProjectError("Operation ID was already used with different import arguments.")
+            raise ProjectError("Operation ID was already used with different import arguments.", 409, code="command_conflict")
         created = next((item for item in receipt["changed"] if item["objectType"] == "asset"), None)
         if created:
-            asset = client.request("GET", client.path(f"/assets/{created['id']}"))
-            digest = sha256()
+            asset = _receipt_asset(client, created)
             with file.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if asset["fingerprint"] != "sha256:" + digest.hexdigest():
-                raise ProjectError("Operation ID was already used with different file content.")
+                fingerprint, _ = stream_identity(stream)
+            if asset["fingerprint"] != fingerprint:
+                raise ProjectError("Operation ID was already used with different file content.", 409, code="command_conflict")
         return receipt
     if previous.status_code != 404:
         raise ProjectError(previous.text, previous.status_code)
@@ -1803,6 +1841,87 @@ def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Regist
     else:
         value = client.request("GET", client.path(f"/assets/{id}/text"))
     emit(value, compact=True)
+
+
+@group("canvas").command("storyboard-preview", help="Preview grouped text shots without editing the project.",
+    epilog='JSON: {"title":"Film","overview":"Night","scenes":[{"title":"Shop","shots":[{"number":"01",'
+           '"durationMs":4000,"text":"Door opens","sources":[{"assetId":"UUID","locator":"P4"}]}]}]}')
+def storyboard_preview(ctx: typer.Context,
+                       file: Annotated[Path, typer.Option(help="UTF-8 JSON up to 512 KiB. Use - for stdin.")],
+                       shot: Annotated[int | None, typer.Option(help="One-based position across all scenes.")] = None,
+                       save: Annotated[Path | None, typer.Option(help="Save the full draft to a new file.")] = None):
+    from opendirector.domain.creation.project import ProjectSnapshot
+    from opendirector.domain.creation.storyboard import Storyboard, prepare_storyboard, storyboard_error
+
+    client = ctx.obj
+    client.command = ctx.command_path
+    try:
+        plan = Storyboard.model_validate_json(_read_cli_text_source(file))
+    except ValueError as error:
+        raise storyboard_error('storyboard_input') from error
+    batch, result = prepare_storyboard(ProjectSnapshot.model_validate(client.snapshot()), plan, shot)
+    if save is not None:
+        if shot is not None:
+            raise storyboard_error('storyboard_save')
+        try:
+            with open(save, 'x', encoding='utf-8', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+                output.write(batch.model_dump_json())
+        except OSError as error:
+            raise storyboard_error('storyboard_save') from error
+    emit(result)
+
+
+def _storyboard_draft(file, version):
+    from opendirector.domain.creation.storyboard import confirmed_storyboard, storyboard_error
+
+    try:
+        return confirmed_storyboard(_read_cli_text_source(file, max_bytes=4 * 1024 * 1024), version)
+    except (OSError, ValueError) as error:
+        raise storyboard_error('storyboard_draft') from error
+
+
+@group("canvas").command("storyboard-diff", help="Compare proposed shot text with the placed draft and current canvas.",
+    epilog='Example file: {"changes":[{"itemId":"UUID","text":"New shot with original citations"}]}')
+def storyboard_diff_command(
+    ctx: typer.Context,
+    draft: Annotated[Path, typer.Option(help="Saved draft used for placement.")],
+    version: Annotated[UUID, typer.Option(help="Original confirmed version.")],
+    file: Annotated[Path, typer.Option(help="1–12 shot changes in UTF-8 JSON, up to 512 KiB.")],
+):
+    from opendirector.domain.creation.project import ProjectSnapshot
+    from opendirector.domain.creation.storyboard import StoryboardRevision, storyboard_diff, storyboard_error
+
+    client = ctx.obj
+    client.command = ctx.command_path
+    payload, _ = _storyboard_draft(draft, version)
+    try:
+        revision = StoryboardRevision.model_validate_json(_read_cli_text_source(file))
+    except (OSError, ValueError) as error:
+        raise storyboard_error('storyboard_revision') from error
+    snapshot = ProjectSnapshot.model_validate(client.snapshot())
+
+    def read_text(key):
+        try:
+            return text_content(client, key)
+        except ProjectError as error:
+            if error.status != 404:
+                raise
+            return None
+        except ValueError:
+            return None
+
+    emit(storyboard_diff(snapshot, payload, revision, read_text), compact=True)
+
+
+@group("canvas").command("storyboard-place", help="Place a saved text storyboard after explicit confirmation.")
+def storyboard_place(ctx: typer.Context,
+                     file: Annotated[Path, typer.Option(help="Draft from storyboard-preview --save.")],
+                     confirmed_version: Annotated[UUID, typer.Option(help="Version the user approved for placement.")]):
+    client = ctx.obj
+    client.command = ctx.command_path
+    batch, fingerprint = _storyboard_draft(file, confirmed_version)
+    emit(client.execute('creation.batch', batch.model_dump(mode='json'), preview=fingerprint,
+                        identity=client.operation_id or confirmed_version, read_geometry=False), compact=True)
 
 
 @group("asset").command("download", help="Download the original bytes of an exact project asset revision to a new file.")
@@ -2048,7 +2167,7 @@ def video_create(ctx: typer.Context,
                  y: Annotated[float, typer.Option(help="Canvas Y coordinate. Choose using the current item positions and sizes.")],
                  first_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for first-frame mode.")] = None,
                  last_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for the final frame.")] = None,
-                 video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="HappyWan video operation. Supply one source video using --reference-item.")] = None,
+                 video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="HappyWan video operation. Supply one video via --reference-item. For edit, repeat for image or audio references.")] = None,
                  auto_duration: Annotated[bool, typer.Option(help="Let HappyWan select the output duration.")] = False,
                  resolution: Annotated[str | None, typer.Option(help="Video resolution from model list, e.g. 4K.")] = None,
                  aspect_ratio: Annotated[str | None, typer.Option(help="Video aspect ratio, e.g. 17:9 for DCI 4K.")] = None,
@@ -2065,7 +2184,8 @@ def video_create(ctx: typer.Context,
         raise ProjectError("Choose frame slots or reference items for the selected video mode.")
     if any(role == "last_frame" for _, role in frames) and "last_frame" not in (config["inputRules"].get("frameRoles") or ()):
         raise ProjectError("The selected model does not support a final-frame input.")
-    if video_operation and (len(reference_item or []) != 1 or keyframe):
+    if video_operation and (not reference_item or keyframe or
+                            (video_operation == "extend" and len(reference_item) != 1)):
         raise ProjectError("Video editing and extension require one source video.")
     pinned = []
     for value in keyframe or []:
@@ -2094,13 +2214,18 @@ def video_create(ctx: typer.Context,
     spec_id, item_id = str(uuid5(operation, "spec")), str(uuid5(operation, "item"))
     project_id = snapshot["project"]["id"]
     references = []
+    source_kinds = []
     for index, (source_id, role) in enumerate(frames or [(item, "reference") for item in reference_item or []]):
         source = next((item for item in snapshot["canvasItems"] if item["id"] == str(source_id)), None)
         if source is None:
             raise ProjectError(f"Source canvas item {source_id} is not in this project.")
+        if video_operation:
+            source_kinds.append(source["kind"])
         references.append({"id": str(uuid5(operation, f"reference-{index}")), "projectId": project_id,
             "targetSpecId": spec_id, "role": role,
             "order": index, "binding": "follow_current", "source": {"id": str(source_id)}})
+    if video_operation and (source_kinds.count("video") != 1 or not set(source_kinds) <= {"video", "image", "audio", "text"}):
+        raise ProjectError("Video editing and extension require one source video.")
     for source_id, milliseconds in pinned:
         if not any(item["id"] == str(source_id) and item["kind"] == "image" for item in snapshot["canvasItems"]):
             raise ProjectError(f"Keyframe canvas item {source_id} is not an image in this project.")

@@ -1,4 +1,4 @@
-import type { Asset, ProjectSnapshot } from "../contracts/generated.ts";
+import type { Asset, ProjectSnapshot, TimelineDocument } from "../contracts/generated.ts";
 import type { LinkedMediaResult } from "../features/canvas/linkedResults.ts";
 import { CreationClient, objectVersion } from "./creationClient.ts";
 import { CreationProjection } from "./creationProjection.ts";
@@ -32,12 +32,13 @@ export function timelinePublication(
   itemId: string,
   position?: { x: number; y: number },
   outputId?: string,
+  renderTimeline?: TimelineDocument,
 ) {
   const item = snapshot.canvasItems.find((item) => item.id === itemId)!;
   if (item.binding.role !== "editor")
     throw new Error(tNow("errors.backend.timelineSourceMissing"));
-  const editorId = item.binding.objectRef.id;
-  const editor = snapshot.editorDocuments.find((doc) => doc.id === editorId)!;
+  const editorId = renderTimeline?.id ?? item.binding.objectRef.id;
+  const editor = renderTimeline ?? snapshot.editorDocuments.find((doc) => doc.id === editorId)!;
   outputId ??= timelineOutputItem(snapshot, itemId)?.id ?? crypto.randomUUID();
   const target = snapshot.canvasItems.find((item) => item.id === outputId);
   const projection = new CreationProjection(client);

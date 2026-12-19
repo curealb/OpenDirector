@@ -37,7 +37,67 @@ opendirector --project PROJECT_UUID video create   --model MODEL_CONFIG_UUID   -
 
 In Agent Shell, select the asset ID from `turnReferences` in `opendirector project show --summary` and run `opendirector asset read --id ASSET_UUID`. In a standalone terminal, use the `--project` form above. The command prints JSON without downloading the original. Plain text returns a string. DOCX returns body text and available headings, tables and picture positions. XLSX returns sheets and cells. CSV returns records with source line numbers. Split files that exceed the existing read limits.
 
+### 逐镜预览 / Preview individual shots
+
+在 Agent Shell 中用下列命令预览。独立终端在 `canvas` 前加 `--project PROJECT_UUID`。用项目素材 ID 替换示例中的 UUID，`locator` 填原文段落、表格坐标或行号。出处由制作者提供，命令只核对素材归属。
+
+Run the commands below in Agent Shell. In a standalone terminal add `--project PROJECT_UUID` before `canvas`. Replace UUID with a project asset ID. Supply a passage, cell or line range as the locator. The command checks asset membership. Check the cited passages yourself.
+
+```json
+{"title":"留灯","overview":"夜景","scenes":[{"title":"修表铺","shots":[{"number":"07","durationMs":8000,"text":"老林捋平红线","sources":[{"assetId":"UUID","locator":"分镜!A12"}]}]}]}
+```
+
+```bash
+opendirector canvas storyboard-preview --file plan.json
+opendirector canvas storyboard-preview --file plan.json --shot 1
+```
+
+方案使用 UTF-8 JSON，最多 512 KiB，可用 `--file -` 从标准输入读取。时长按正整数毫秒填写。来源卡、概览卡、场次组和镜头合计最多 500 个节点。按全片顺序从 1 开始展开，示例第一镜的原镜号为 07。场次坐标相对画布，镜头坐标相对场次。方案或项目事件变化后重新预览。预览不修改项目，放入画布需另行确认。
+
+Supply up to 512 KiB of UTF-8 JSON or use `--file -` for stdin. Use positive integer milliseconds. The 500-node batch limit includes two sidebar cards, scenes and shots. Count from 1 across scenes, so the first shot above has label 07. Scene positions are on the canvas and shots are relative to their scene. Preview again after plan edits or project events. Preview leaves the project unchanged. Ask separately before placement.
+
+### 确认后放入画布 / Place a confirmed storyboard
+
+在 Agent Shell 中先把完整预览保存到新文件。独立终端在命令名后加 `--project PROJECT_UUID`。看过场次、镜头和时长并明确同意写入整份分镜后，才执行第二条命令。用预览返回的版本替换 `VERSION`，为此次写入指定一个 UUID。
+
+Save a full preview to a new file in Agent Shell. In a standalone terminal add `--project PROJECT_UUID` after the executable. Review the scenes, shots and durations. Run the second command only after explicit approval to place the entire storyboard. Replace `VERSION` with the preview version and choose a UUID for this operation.
+
+```bash
+opendirector canvas storyboard-preview --file plan.json --save draft.json
+opendirector --operation-id OPERATION_UUID canvas storyboard-place --file draft.json --confirmed-version VERSION
+```
+
+草稿含全文和坐标，最多 4 MiB，请妥善保管。重试沿用同一草稿、版本和操作 ID。项目或方案变化时重新预览并确认。回执中的 `canvasPlacements` 给出节点 ID、组内和画布坐标。写入到此为止，可在画布上继续编辑，不生成媒体或改动时间线。
+
+Keep the draft private. It includes text and positions and is limited to 4 MiB. Retry with the same file, version and operation ID. If the project or plan changes, preview again and confirm the new version. Use `canvasPlacements` for item IDs, local and canvas coordinates. Continue editing on the canvas. Placement creates no media jobs and leaves the timeline unchanged.
+
+助手写入成功后，点击回复中的场次或分镜按钮即可在画布上定位。历史回复按当前节点位置定位。已隐藏或删除的节点不会自动恢复。
+
+After placement, choose a scene or shot in the assistant reply to focus it on the canvas. Earlier replies follow the item's current position. Hidden or deleted items stay unavailable.
+
+### 核对局部改稿 / Review shot text changes
+
+```bash
+opendirector canvas storyboard-diff --draft draft.json --version VERSION --file changes.json
+```
+
+用放入时保存的完整草稿和确认版本。按回执中的镜头 ID 提交 `{"changes":[{"itemId":"UUID","text":"含出处的完整新文本"}]}`。每次 1–12 镜，UTF-8 JSON 上限 512 KiB。独立终端加 `--project PROJECT_UUID`。只读比较原稿、当前文本和拟议文本，跳过原稿未改或已应用的内容。读取已转成素材的手改文本需要运行中的 API。
+
+Use the draft and version from placement. Submit 1–12 distinct shot IDs from the receipt with full replacement Markdown including citations. Supply UTF-8 JSON up to 512 KiB. Add `--project PROJECT_UUID` in a standalone terminal. The comparison skips unchanged proposals and already applied text. Reading asset-backed edits requires the running API.
+
+保留 `conflict` 手改、`locked` 锁定和 `unavailable` 不可用的节点。确认具体改动后重查差异，只对仍一致且获准的 `review` 项用返回的 `expectedVersion` 执行 `canvas text update`。每镜单独提交，逐项核对回执。
+
+Leave conflict, locked and unavailable items untouched. After explicit approval, rerun the comparison. For each unchanged, approved `review` entry, use its `expectedVersion` with `canvas text update`. Each update commits separately. Check each receipt.
+
+上一轮获准的文本也可能与原稿不同。仅当用户澄清某镜的文本冲突后，把该行的 `currentRevision` 作为 `resolvedRevision` 随选定文本再次预览。版本变化后需重新澄清，写入仍需另外确认。没有返回 `currentRevision` 时保留原状。
+
+A previous approved edit can differ from the original draft too. After the user resolves a specific text conflict, copy that row's `currentRevision` into `resolvedRevision` alongside the chosen text and preview again. Ask again if the revision changes. Get separate approval to write. Leave conflicts without `currentRevision` untouched.
+
 ### 画布坐标与分组 / Canvas coordinates and groups
+
+单独设置锁定状态会保留分组。首次打开项目也会保留已有锁。需要解锁时，在画布右键菜单选择「解锁」。显式传入 `--parent-id null` 才会移到顶层。
+
+Changing a lock preserves group membership. Existing locks persist the first time you open a project. Choose Unlock from the canvas context menu to release a lock. Pass `--parent-id null` explicitly to move a node to the root.
 
 `canvas.show` 和 `canvas.createGeneration` 接受 `positionSpace: "canvas"`，`canvas.move` 可在每个 `items` 条目中指定它。服务端会减去所有祖先分组的偏移。传 `"parent"` 时使用组内坐标。新建分组子节点必须显式指定坐标空间。顶层节点的两种坐标相同。在 `creation batch` 中，使用画布坐标的子节点应排在其父组之后。例如父组在 `(1600, 620)`，子节点用 `"canvas"` 提交 `(1650, 700)`，保存的组内坐标为 `(50, 80)`。
 
@@ -400,3 +460,13 @@ When `--output-dir` is supplied to `motion inspect`, labeled JPEG contact sheets
 In an active Agent turn, repeated inspections reuse a browser session until the turn closes. If a system pause expires the Agent write lease, the active turn can renew it only while the project remains at its original directory; a renamed or trashed project is not reopened automatically. Ordinary CLI sessions retain the lease behavior described above.
 
 活跃 Agent 轮次中的多次检帧复用浏览器会话，轮次关闭时释放。系统暂停导致 Agent 写租约过期后，仅当工程仍位于原目录时恢复当前轮次租约；已改名或移入回收站的工程不会自动重开。普通终端 CLI 会话仍遵循上文租约规则。
+
+For a mixed timeline, publish the plan with `group publish-run` before starting the Pipeline. Use `kind: source` for unchanged half-open frame ranges in the pinned working video. Only generated entries need jobs. Original ranges are fitted inside the timeline dimensions with padding and use the same frame rate. The assembled timeline and MP4 use the separate original audio track. Verify cut frames and audio before accepting delivery.
+
+混剪时先使用 `group publish-run` 发布计划，再启动 Pipeline。以 `kind: source` 标记固定版本工作片中直接保留的帧区间，含起帧、不含结束帧。只有生成段需要任务。原片区间保持帧率，按比例缩放并补边至时间线尺寸。时间线和成片统一使用独立原声音轨。交付前请核对切点和音频。
+
+### Published guide bindings · 已发布计划的导帧绑定
+
+Publish only after configuring the segment references. Anchors have no donor. Each continuation follows the declared upstream canvas node with the exact ordered pair of raw frame indices. A prompt-only retry can keep these bindings. If the plan and the generation settings differ, restore the saved donor and frame order before starting a Pipeline.
+
+配置好片段引用后再发布。锚点不需要导帧，续接段须跟随计划指定的上游画布节点，并按计划顺序使用两个原始帧号。只改提示词可以沿用这些绑定。若计划和生成设置不一致，请先恢复已发布的导帧来源及帧序，再启动流水线。

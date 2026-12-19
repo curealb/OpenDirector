@@ -62,6 +62,32 @@ def task(project):
     return store, tid
 
 
+def test_command_id_for_write_preserves_stored_cli_identity_and_uses_operation_uuid(project, task):
+    projects, pid, session = project
+    store, tid = task
+    turn = tid
+    accepted_op, pending_op, new_op = uuid4(), uuid4(), uuid4()
+    accepted_call, pending_call = f'cli:{accepted_op}', f'cli:{pending_op}'
+    accepted_id, pending_id = agent_command_id(turn, accepted_call), agent_command_id(turn, pending_call)
+    with store._open_store(pid) as (_, directory, _, data):
+        current = data['tasks'][str(tid)]
+        current['acceptedReceipts'] = [{
+            'commandId': str(accepted_id), 'callId': accepted_call, 'turnId': str(turn),
+            'type': 'asset.writeText', 'status': 'applied', 'receipt': {},
+        }]
+        current['pendingWrites'] = [{
+            'commandId': str(pending_id), 'callId': pending_call, 'turnId': str(turn),
+            'type': 'asset.writeText', 'inputFingerprint': 'f', 'command': {}, 'dispatchState': 'reserved',
+        }]
+        store._write_raw(directory, data)
+    assert store.command_id_for_write(pid, turn, accepted_call) == accepted_id
+    assert store.command_id_for_write(pid, turn, pending_call) == pending_id
+    assert store.command_id_for_write(pid, turn, f'cli:{new_op}') == new_op
+    assert store.command_id_for_write(pid, turn, 'call-1') == agent_command_id(turn, 'call-1')
+    malformed = 'cli:not-a-uuid'
+    assert store.command_id_for_write(pid, turn, malformed) == agent_command_id(turn, malformed)
+
+
 def _write_text_asset(projects, pid, session, name):
     receipt = projects.execute(parse_command({
         'type': 'asset.writeText', 'commandId': uuid4(), 'projectId': pid,
@@ -87,7 +113,7 @@ def _record_completed_plan_write(project, store, task_id, turn_id, *, stage):
     projects, pid, session = project
     operation_id = str(uuid5(task_id, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(turn_id, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     receipt = projects.execute(parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Saved storyboard'},
@@ -1456,7 +1482,7 @@ def test_revised_plan_keeps_unambiguous_step_receipt(
     execution_turn = uuid5(tid, 'execute:1')
     operation_id = str(uuid5(tid, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(execution_turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': '8-second storyboard'},
@@ -1536,7 +1562,7 @@ def test_reintroducing_removed_write_requires_a_choice_for_the_current_revision(
     turn = uuid5(tid, 'execute:1')
     operation_id = str(uuid5(tid, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Original storyboard'},
@@ -1601,7 +1627,7 @@ def test_forced_plan_revision_requires_choice_with_unmatched_write_receipt(proje
     store.save_plan(pid, tid, draft)
     turn = uuid5(tid, 'execute:1')
     call_id = f'cli:{uuid4()}'
-    command_id = agent_command_id(turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Original storyboard'},
@@ -1651,7 +1677,7 @@ def test_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_e
         current.update(stage='executing', confirmedPlanRevision=1, executionContinuationId=str(turn))
         current['segmentTurnIds'].append(str(turn))
         current[journal].append({
-            'commandId': str(agent_command_id(turn, call_id)), 'callId': call_id, 'turnId': str(turn), **entry,
+            'commandId': str(UUID(call_id.removeprefix('cli:'))), 'callId': call_id, 'turnId': str(turn), **entry,
         })
         store._write_raw(directory, data)
     write = PlanAdjustInput(planRevision=1, steps=[review, 'Write storyboard'], retainStepIds=[])
@@ -1683,7 +1709,7 @@ def test_adjusted_plan_retains_only_selected_executed_steps(project, task, tmp_p
     execution_turn = uuid5(tid, 'execute:1')
     operation_id = str(uuid5(tid, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(execution_turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Storyboard'},

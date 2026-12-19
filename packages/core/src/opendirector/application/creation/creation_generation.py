@@ -7,6 +7,7 @@ import asyncio
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import hmac
+import logging
 import re
 import secrets
 from uuid import uuid4, uuid5
@@ -28,12 +29,14 @@ from opendirector.domain.creation.generation import (
                                                      reference_music_seconds, validate_generation)
 from opendirector.domain.creation.models import ModelConfigPublic, ModelSnapshot
 from opendirector.domain.creation.project import ProjectSnapshot
+from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH, submission_matches
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.media.image_presets import preset_prompt
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.minimax_speech import is_minimax_speech
 from opendirector.domain.providers import higgsfield, kling_models
 from opendirector.domain.providers.runninghub_models import runninghub_parameters
+from opendirector.domain.generation import GenerationFailure
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import duration_matches
 from opendirector.domain.providers.video_capabilities import H3_STANDARD_VIDEO_SECONDS
@@ -47,6 +50,7 @@ from opendirector.integrations.model_adapters import capabilities_of
 from opendirector.integrations.providers import GenerationProviders, artifact_kind
 from opendirector.media.filenames import with_extension
 
+logger = logging.getLogger(__name__)
 _INPUTS = ContextVar('creation_generation_inputs', default=None)
 # Connection facts a job freezes for a helper model; credentials stay in the model settings.
 SNAPSHOT_KEYS = ('kind', 'modelId', 'url', 'protocol', 'connectionType')
@@ -145,6 +149,7 @@ class CreationGeneration(GenerationRuntime):
         self.provider = provider or GenerationProviders(self.store)
         self.voices = VoiceLibrary(configs)
         self.availability = availability or ModelAvailability(configs)
+        self.dispatch_cleanup: set[asyncio.Task] = set()
 
     def directory(self, project_id):
         return self.projects._published_manifest(project_id)[0]
@@ -441,13 +446,58 @@ class CreationGeneration(GenerationRuntime):
             raise ProjectError('参照音乐需要先把参照扒成乐谱，请在“模型接入”中添加扒谱模型（vLLM-Omni 扒谱接口）。', 409)
         return config
 
-    async def _run(self, task, pinned, config, mode='submit'):
+    def _dispatch_path(self, project_id, job_id, suffix):
+        folder = gateway().directory(gateway().child(self.projects.state_dir, 'creation-job-locks'))
+        folder.mkdir(exist_ok=True)
+        return gateway().child(folder, f'{project_id}-{job_id}.{suffix}')
+
+    def _dispatch_claim(self, project_id, job_id):
         # A durable job can be discovered by more than one API process. OS locks
         # prevent both workers from treating the same queued checkpoint as a
         # fresh paid submission; process death releases the claim automatically.
-        folder = gateway().directory(gateway().child(self.projects.state_dir, 'creation-job-locks'))
-        folder.mkdir(exist_ok=True)
-        claim = FileLock(gateway().child(folder, f"{task['projectId']}-{task['id']}.lock"), timeout=0, thread_local=False)
+        return FileLock(self._dispatch_path(project_id, job_id, 'lock'), timeout=0, thread_local=False)
+
+    def _reserve_first_dispatch(self, project_id, job_id):
+        lock = FileLock(self._dispatch_path(project_id, job_id, 'dispatch-reserve.lock'),
+                        timeout=0, thread_local=False)
+        try:
+            lock.acquire()
+        except Timeout:
+            return None
+        try:
+            marker = self._dispatch_path(project_id, job_id, 'dispatch-pending')
+            if not self._undispatched(self.get_job(project_id, job_id)):
+                lock.release()
+                return None
+            fresh = not marker.exists()
+            if fresh:
+                gateway().write_json(marker, {'version': 1})
+            return lock, marker, fresh
+        except BaseException:
+            lock.release()
+            raise
+
+    async def _settle_first_dispatch(self, project_id, job_id, worker, lock, marker):
+        try:
+            await asyncio.wait((worker.future,))
+            latest = await retry_storage_lock(self.get_job, project_id, job_id)
+            if not self._undispatched(latest):
+                await retry_storage_lock(marker.unlink, missing_ok=True)
+        except Exception as error:
+            logger.warning('generation.dispatch_marker_cleanup_failed project_id=%s job_id=%s error_type=%s',
+                           project_id, job_id, type(error).__name__)
+        finally:
+            lock.release()
+
+    def _dispatch_requires_explicit_recovery(self, job):
+        failure = job.errorDetails
+        if job.status == 'interrupted' and job.phase == 'queued' and failure is not None:
+            if failure.category == 'local' and failure.stage == 'prepare':
+                return True
+        return self._dispatch_path(job.projectId, job.id, 'dispatch-pending').exists()
+
+    async def _run(self, task, pinned, config, mode='submit'):
+        claim = self._dispatch_claim(task['projectId'], task['id'])
         try:
             claim.acquire()
         except Timeout:
@@ -457,8 +507,16 @@ class CreationGeneration(GenerationRuntime):
             latest = await retry_storage_lock(self.get_job, task['projectId'], task['id'])
             if latest is None or latest.status == 'succeeded':
                 return
+            requested_mode = mode
             task = await retry_storage_lock(self.task, latest)
             mode = await retry_storage_lock(self.recovery, task, pinned)
+            if mode == 'submit':
+                if requested_mode == 'submit-queued':
+                    if not self._undispatched(latest):
+                        return
+                elif requested_mode != 'submit-explicit':
+                    if requested_mode != 'submit' or await retry_storage_lock(self._dispatch_requires_explicit_recovery, latest):
+                        return
             if mode not in {'submit', 'remote', 'download', 'local'} or latest.cancelRequested and (latest.remoteCancellation == 'confirmed' or mode == 'submit'):
                 return
             if mode in {'submit', 'remote'} and config is None:
@@ -501,6 +559,8 @@ class CreationGeneration(GenerationRuntime):
             effective_spec = execution_spec(effective_spec, resolved, public.inputRules)
         else:
             config, public, effective_spec, resolved = resolved_inputs
+        if not submission_matches(snapshot, effective_spec, resolved, origin_item_id):
+            raise ContractError('reference_invalid', GUIDE_MISMATCH, origin_item_id or spec.id)
         try:
             validate_generation(effective_spec, public, resolved, submitting=True)
             if effective_spec.kind == 'audio':
@@ -843,7 +903,9 @@ class CreationGeneration(GenerationRuntime):
         def accept(before):
             data = before.model_dump(mode='json')
             spec_data = CreationCanvas._get(data, 'generation_spec', command.payload.specId)
-            if sum(j.inputSnapshot.spec.id == command.payload.specId and j.status in {'queued', 'running'} for j in before.jobs) >= 8:
+            count = command.payload.batchCount or 1
+            active = sum(j.inputSnapshot.spec.id == command.payload.specId and j.status in {'queued', 'running'} for j in before.jobs)
+            if active + count > 8:
                 raise ContractError('revision_conflict', '该配置的排队任务已达上限，请等待或取消原任务。', command.payload.specId)
             if command.payload.previousJobId:
                 previous = next((j for j in before.jobs if j.id == command.payload.previousJobId), None)
@@ -882,27 +944,31 @@ class CreationGeneration(GenerationRuntime):
             intermediate = ProjectSnapshot.model_validate(data)
             spec = next(s for s in intermediate.generationSpecs if s.id == old.id)
             records = {str(a.id): media_record(a) for a in before.assets}
-            config, _, effective_spec, resolved, stub, parameters, _ = self._validate_spec_submission(
-                intermediate,
-                spec,
-                records=records,
-                job_id=uuid5(command.commandId, 'job'),
-                origin_item_id=origin,
-                previous_job_id=command.payload.previousJobId,
-                agent_origin=agent_origin,
-                adoption_policy=command.payload.adoptionPolicy,
-                adoption_result_id=old.currentResultId,
-                adoption_material=material,
-                batch_id=command.payload.batchId,
-                show_additional_result=command.payload.showAdditionalResult,
-                prechecked_voice=(old, voice_spec, voice_config, voice_failure),
-                capability_identity=capability_identity,
-                capability_failure=capability_failure,
-                check_availability=capability_identity is not None,
-                wrap_provider_validate=False,
-            )
-            job = Job.model_validate({**stub.model_dump(), 'adapterParameters': parameters, 'execution': self._execution(effective_spec.kind, parameters, config, resolved)})
-            data['jobs'].append(job.model_dump(mode='json'))
+            for slot in range(count):
+                config, _, effective_spec, resolved, stub, parameters, _ = self._validate_spec_submission(
+                    intermediate,
+                    spec,
+                    records=records,
+                    job_id=uuid5(command.commandId, 'job' if slot == 0 else f'job:{slot}'),
+                    origin_item_id=origin,
+                    previous_job_id=command.payload.previousJobId,
+                    agent_origin=agent_origin,
+                    adoption_policy='candidate_only' if slot else command.payload.adoptionPolicy,
+                    adoption_result_id=old.currentResultId,
+                    adoption_material=material,
+                    batch_id=command.payload.batchId,
+                    show_additional_result=command.payload.showAdditionalResult or (
+                        slot > 0 and command.payload.adoptionPolicy == 'if_current'
+                        and spec.kind != 'video' and origin is not None
+                    ),
+                    prechecked_voice=(old, voice_spec, voice_config, voice_failure),
+                    capability_identity=capability_identity,
+                    capability_failure=capability_failure,
+                    check_availability=capability_identity is not None,
+                    wrap_provider_validate=False,
+                )
+                job = Job.model_validate({**stub.model_dump(), 'adapterParameters': parameters, 'execution': self._execution(effective_spec.kind, parameters, config, resolved)})
+                data['jobs'].append(job.model_dump(mode='json'))
             return ProjectSnapshot.model_validate(data)
         return self.projects.commit(command, accept, session=session, source=source)
 
@@ -933,21 +999,41 @@ class CreationGeneration(GenerationRuntime):
                                   inputFingerprint=fingerprint, status='applied',
                                   pipelineExecutionId=execution['executionId'])
         if command.type == 'generation.submit':
+            key = (str(command.projectId), str(command.commandId))
+            fingerprint = command_fingerprint(command)
+            active = self.accepting.get(key)
+            if active is not None and not active[1].done():
+                if active[0] != fingerprint:
+                    raise ProjectError('该 commandId 已用于不同输入，请使用新的命令标识。', 409, code='command_conflict')
+                return await asyncio.shield(active[1])
+            while previous := self.accepting.get(key):
+                await asyncio.gather(asyncio.shield(previous[1]), return_exceptions=True)
             pending = asyncio.create_task(retry_storage_lock(
                 self.prepare, command, session=session, source=source, agent_origin=agent_origin,
                 consent_job_id=consent_job_id))
+
             async def finish():
                 try:
                     receipt = await pending
-                    for job_id in receipt.jobIds:
-                        await self.recover(str(command.projectId), str(job_id))
+                    if receipt.status == 'accepted':
+                        for job_id in receipt.jobIds:
+                            try:
+                                await self._resume_accepted_job(key[0], str(job_id))
+                            except Exception as error:
+                                logger.warning('generation.dispatch_failed project_id=%s job_id=%s error_type=%s',
+                                               key[0], job_id, type(error).__name__)
+                                try:
+                                    await retry_storage_lock(self._record_dispatch_failure, key[0], str(job_id))
+                                except Exception as checkpoint_error:
+                                    logger.warning('generation.dispatch_checkpoint_failed project_id=%s job_id=%s error_type=%s',
+                                                   key[0], job_id, type(checkpoint_error).__name__)
                     return receipt
                 finally:
-                    self.accepting.pop((str(command.projectId), str(command.commandId)), None)
+                    self.accepting.pop(key, None)
             # The continuation outlives a disconnected HTTP request.
             continuation = asyncio.create_task(finish())
             continuation.add_done_callback(lambda future: future.exception() if not future.cancelled() else None)
-            self.accepting[(str(command.projectId), str(command.commandId))] = continuation
+            self.accepting[key] = (fingerprint, continuation)
             return await asyncio.shield(continuation)
         if command.type not in {'job.cancel', 'job.recover'}:
             raise ProjectError('无效的任务命令。')
@@ -972,6 +1058,70 @@ class CreationGeneration(GenerationRuntime):
             else:
                 await self.recover(str(command.projectId), str(command.payload.jobId), explicit=True)
         return receipt
+
+    @staticmethod
+    def _undispatched(job):
+        return (job is not None and job.status == job.phase == 'queued'
+                and job.recovery == 'submit' and not job.cancelRequested
+                and job.externalTaskId is None and job.providerRequestId is None
+                and job.errorDetails is None)
+
+    async def _resume_accepted_job(self, project_id, job_id):
+        worker = self.jobs.get(job_id)
+        if worker is not None and not worker.future.done():
+            return
+        job = await retry_storage_lock(self.get_job, project_id, job_id)
+        if self._undispatched(job):
+            reservation = await retry_storage_lock(self._reserve_first_dispatch, project_id, job_id)
+            if reservation is None:
+                return
+            lock, marker, fresh = reservation
+            try:
+                if not fresh:
+                    try:
+                        await retry_storage_lock(self._record_dispatch_failure, project_id, job_id)
+                    except Exception as error:
+                        logger.warning('generation.dispatch_reconciliation_deferred project_id=%s job_id=%s error_type=%s',
+                                       project_id, job_id, type(error).__name__)
+                    return
+                await self.recover(project_id, job_id, queued_only=True)
+                worker = self.jobs.get(job_id)
+                if worker is not None:
+                    cleanup = asyncio.create_task(self._settle_first_dispatch(project_id, job_id, worker, lock, marker))
+                    self.dispatch_cleanup.add(cleanup)
+                    cleanup.add_done_callback(self.dispatch_cleanup.discard)
+                    lock = None
+                else:
+                    await retry_storage_lock(marker.unlink, missing_ok=True)
+            finally:
+                if lock is not None:
+                    lock.release()
+        elif (job and not job.cancelRequested and job.resumeAllowed
+              and job.recovery in {'remote', 'download', 'local'}):
+            await self.recover(project_id, job_id, allow_submit=False)
+
+    def _record_dispatch_failure(self, project_id, job_id):
+        claim = self._dispatch_claim(project_id, job_id)
+        try:
+            claim.acquire()
+        except Timeout:
+            return
+        try:
+            job = self.get_job(project_id, job_id)
+            if not self._undispatched(job):
+                return
+            failure = GenerationFailure(category='local', stage='prepare',
+                message='本地生成准备失败。', suggestion='请检查本地工程和磁盘，再恢复原任务。')
+            updated = job.model_copy(update={'status': 'interrupted', 'resumeAllowed': True,
+                                             'errorDetails': failure, 'revision': job.revision + 1})
+            command = parse_command(dict(commandId=uuid4(), projectId=project_id, type='job.checkpoint',
+                expectedVersions=[version('job', job)], payload=dict(job=updated)))
+            self.projects.commit(command, lambda before: before.model_copy(
+                update={'jobs': tuple(updated if current.id == job.id else current for current in before.jobs)}),
+                source='background')
+        finally:
+            claim.release()
+
 
     def checkpoint(self, project_id, task, pinned):
         before = self.projects.snapshot(project_id)
@@ -1164,7 +1314,7 @@ class CreationGeneration(GenerationRuntime):
             position={'x': x, 'y': y}, width=width, height=height, parentId=origin.parentId,
             binding={'role': 'material', 'objectRef': asset_ref(asset)})
 
-    async def recover(self, project_id, job_id, session=None, *, explicit=False, wait=False):
+    async def recover(self, project_id, job_id, session=None, *, explicit=False, wait=False, allow_submit=True, queued_only=False):
         job = await retry_storage_lock(self.get_job, project_id, job_id)
         if job is None or job.status == 'succeeded':
             return job
@@ -1183,12 +1333,23 @@ class CreationGeneration(GenerationRuntime):
         task = await retry_storage_lock(self.task, job)
         pinned = str(await retry_storage_lock(self.directory, project_id))
         mode = await retry_storage_lock(self.recovery, task, pinned)
+        if mode == 'submit':
+            if not allow_submit or queued_only and not self._undispatched(job):
+                return job
+            if not explicit and not queued_only and await retry_storage_lock(self._dispatch_requires_explicit_recovery, job):
+                return job
         if job.cancelRequested and (job.remoteCancellation == 'confirmed' or mode not in {'remote', 'download', 'local'}):
             return job  # Stop intent can be reconciled, never turned into a fresh submission.
         if mode not in {'submit', 'remote', 'download', 'local'}:
             task.update(status='interrupted', recovery=mode, resumeAllowed=False)
             await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
             return job
+        if mode == 'submit' and job.inputSnapshot.spec.kind == 'video':
+            snapshot = await retry_storage_lock(self.projects.snapshot, project_id)
+            if not submission_matches(snapshot, job.inputSnapshot.spec, job.inputSnapshot.references, job.originItemId):
+                task.update(status='interrupted', recovery='review', resumeAllowed=False)
+                await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
+                return job
         config = None
         if mode != 'local':
             try:
@@ -1222,7 +1383,10 @@ class CreationGeneration(GenerationRuntime):
                     return job
         if config is not None:
             config = {**config, 'proxyMode': job.inputSnapshot.model.proxyMode}
-        self._launch(task, pinned, config, mode)
+        launch_mode = mode
+        if mode == 'submit':
+            launch_mode = 'submit-explicit' if explicit else 'submit-queued' if queued_only else mode
+        self._launch(task, pinned, config, launch_mode)
         if wait:
             await asyncio.wait((self.jobs[str(job_id)].future,))
         return job
@@ -1231,7 +1395,7 @@ class CreationGeneration(GenerationRuntime):
         """Wait for an already accepted submission continuation before control."""
         pending = self.accepting.get((str(project_id),str(command_id)))
         if pending:
-            await asyncio.shield(pending)
+            await asyncio.shield(pending[1])
 
     async def cancel(self, project_id, job_id, session):
         self.cancelled.add(job_id)
@@ -1258,8 +1422,11 @@ class CreationGeneration(GenerationRuntime):
                     category='temporary', stage='cancel', message='供应商取消未确认。', suggestion='请在服务控制台核对原任务和费用。').model_dump(mode='json'))
             self.checkpoint(project_id, task, str(self.directory(project_id)))
             job = self.get_job(project_id, job_id)
-        if job and job.status in {'queued', 'running'} and job_id not in self.committing:
+        stopped_before_dispatch = job and job.status == 'interrupted' and job.phase == 'queued' and not job.externalTaskId
+        if job and (job.status in {'queued', 'running'} or stopped_before_dispatch) and job_id not in self.committing:
             task = self.task(job)
+            if stopped_before_dispatch:
+                task['errorDetails'] = None
             task.update(status='cancelled', recovery=self.recovery(task, str(self.directory(project_id))), resumeAllowed=False)
             self.checkpoint(project_id, task, str(self.directory(project_id)))
         self.cancelled.discard(job_id)
@@ -1273,14 +1440,17 @@ class CreationGeneration(GenerationRuntime):
                 if job.status in {'queued', 'running', 'interrupted'} or job.status == 'failed' and job.resumeAllowed:
                     if job.cancelRequested:
                         await self.cancel(project['id'], str(job.id), None)
+                    elif self._undispatched(job):
+                        await self._resume_accepted_job(project['id'], str(job.id))
                     else:
                         await self.recover(project['id'], str(job.id))
 
     async def close(self):
-        await asyncio.gather(*list(self.accepting.values()), return_exceptions=True)
+        await asyncio.gather(*(task for _, task in self.accepting.values()), return_exceptions=True)
         workers = list(self.jobs.values())
         for worker in workers:
             if not any(key in self.committing and value is worker for key, value in self.jobs.items()):
                 worker.future.cancel()
         await asyncio.gather(*(w.future for w in workers), return_exceptions=True)
+        await asyncio.gather(*list(self.dispatch_cleanup), return_exceptions=True)
         await self.downloads.close()

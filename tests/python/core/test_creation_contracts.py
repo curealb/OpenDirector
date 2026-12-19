@@ -343,6 +343,52 @@ def test_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence(vid
         CommitRecord.model_validate_json(json.dumps(original))
 
 
+@pytest.mark.parametrize('video_save_limit', [
+    pytest.param({}, id='before-video-save-limit'),
+    pytest.param({'videoSaveLimit': None}, id='explicit-null'),
+    pytest.param({'videoSaveLimit': {
+        'limitBytes': 1024, 'bytes': 2048, 'sizeKind': 'received'}}, id='saved-limit'),
+])
+def test_saved_error_details_preserve_video_save_limit_presence(video_save_limit):
+    from opendirector.infrastructure.creation_records import CommitRecord
+
+    def stored_digest(data):
+        return sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
+                                 separators=(',', ':')).encode()).hexdigest()
+
+    example = project_example()
+    saved = example.model_dump(mode='json')
+    job = saved['jobs'][0]
+    error_details = {
+        'category': 'local',
+        'stage': 'save',
+        'message': 'Generated video exceeds the configured limit',
+        'suggestion': 'Raise the limit and resume',
+        'providerCode': None,
+        'requestId': None,
+        'httpStatus': 413,
+        'providerStatus': None,
+        **video_save_limit,
+    }
+    failed_job = {**job, 'status': 'failed', 'phase': 'save', 'asset': None,
+                  'resumeAllowed': False, 'recovery': 'local', 'errorDetails': error_details}
+    checkpoint = command('job.checkpoint', {'job': example.jobs[0]}).model_dump(mode='json')
+    checkpoint['payload']['job'] = failed_job
+    receipt = CommandReceipt(projectId=PROJECT, commandId=uid(90), status='noop',
+                             eventCursor=saved['eventCursor'], inputFingerprint=stored_digest(checkpoint))
+    original = dict(command=checkpoint, previousHead=str(uid(89)), snapshot=saved,
+                    receipt=receipt.model_dump(mode='json'), event=None)
+
+    restored = CommitRecord.model_validate_json(json.dumps(original))
+    assert CommitRecord.model_validate_json(restored.model_dump_json()) == restored
+    assert restored.model_dump(mode='json')['command']['payload']['job']['errorDetails'] == error_details
+
+    changed = json.loads(json.dumps(original))
+    changed['command']['payload']['job']['errorDetails']['message'] = 'Changed failure'
+    with pytest.raises(ValidationError, match='Commit identity is inconsistent'):
+        CommitRecord.model_validate_json(json.dumps(changed))
+
+
 def test_snapshot_excludes_selection_credentials_and_wrong_model():
     snapshot = project_example().jobs[0].inputSnapshot.model_dump(mode='json')
     snapshot['model']['apiKey'] = 'private-key'

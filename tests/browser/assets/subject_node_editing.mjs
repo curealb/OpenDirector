@@ -78,7 +78,7 @@ try {
       );
       const locked = {
         ...createNode("subject", { x: 1180, y: 200 }, { title: "锁定主体" }),
-        locked: false,
+        locked: true,
       };
       const saved = await importWorkspaceDocument({
         ...createDocument("Subject UI " + crypto.randomUUID().slice(0, 8)),
@@ -100,34 +100,6 @@ try {
     await page.goto(base + "/ai-tool/ai-canvas/" + f.id + mode);
     await page.getByText("已保存到本机", { exact: true }).waitFor();
     const node = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
-    // Imported locks are intentionally released on first open (#415).
-    // Exercise a current API lock after that open-time policy has completed.
-    await page.waitForFunction(
-      (id) =>
-        localStorage.getItem(`opendirector.legacyLocksReleased:${id}`) === "1",
-      f.id,
-    );
-    await page.evaluate(async ({ id, locked }) => {
-      const { creationClient } = await import("/src/backend/creationClient.ts");
-      const client = creationClient(id);
-      await client.refresh();
-      const item = client.snapshot.canvasItems.find(
-        (item) => item.id === locked,
-      );
-      const receipt = await client.command(
-        "canvas.update",
-        {
-          itemId: locked,
-          locked: true,
-        },
-        [{ objectType: "canvas_item", id: item.id, revision: item.revision }],
-      );
-      if (receipt.status !== "applied") throw Error(JSON.stringify(receipt));
-      if (
-        !client.snapshot.canvasItems.find((item) => item.id === locked)?.locked
-      )
-        throw Error("Subject lock was not persisted");
-    }, f);
     await node(f.locked).locator(".cw-node-locked").waitFor();
     const summary = page.locator(".cw-node-info-trigger");
     const summaryPanel = page.getByRole("tooltip", {
@@ -315,6 +287,7 @@ try {
     }
     await page.reload();
     await page.getByText("已保存到本机", { exact: true }).waitFor();
+    assert.equal(saved.canvasItems.find((item) => item.id === f.locked).locked, true);
     assert.equal(
       await node(f.blank).locator(".cw-node-title").innerText(),
       "新的主体名称",
@@ -408,6 +381,26 @@ try {
       );
       assert.equal((await dimensions(id)).overflow, "hidden");
     }
+    const locked = node(f.locked);
+    await locked.locator(".cw-node-title").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "解锁", exact: true }).click();
+    await locked.locator(".cw-node-locked").waitFor({ state: "detached" });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const snapshot = await read();
+      if (snapshot.canvasItems.find((item) => item.id === f.locked)?.locked === false)
+        break;
+      if (attempt === 99) throw new Error("Explicit unlock did not persist");
+      await page.waitForTimeout(100);
+    }
+    await page.reload();
+    await page.getByText("已保存到本机", { exact: true }).waitFor();
+    const unlocked = node(f.locked).getByRole("textbox", {
+      name: "主体描述",
+      exact: true,
+    });
+    await unlocked.fill("解锁后可以编辑");
+    await unlocked.press("Enter");
+    assert.equal(await unlocked.inputValue(), "解锁后可以编辑");
     rows.push({
       mode: "unified",
       checks: [
@@ -420,7 +413,7 @@ try {
         "hovered summary preserves editor Escape",
         "focused summary Escape preserves selection",
         "no subject editor entry",
-        "locked controls",
+        "first-open lock, explicit unlock and reload",
         "import opens library subjects tab",
         "ordinary library keeps assets default",
         "direct local upload",

@@ -1154,11 +1154,13 @@ async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews
             assert '50% of the source brightness' in image_job.inputSnapshot.spec.prompt
         assert '50% of the source brightness' not in video.prompt
         assert video.frameReferenceRunIds == tuple(r.id for r in previews)
-        assert 'target identity and relative placement' in video.prompt
+        submitted = provider.calls[-1]['prompt']
+        assert 'target identity and relative placement' not in video.prompt
+        assert 'target identity and relative placement' in submitted
         assert 'Keep the original speed, blocking, poses, contact, camera, lighting' in video.prompt
         note = '<Picture 2> is a reference for the target identity'
-        assert video.prompt.index('detailed_description:') < video.prompt.index(note)
-        assert video.prompt.index(note) < video.prompt.index('overall_soundscape:')
+        assert submitted.index('detailed_description:') < submitted.index(note)
+        assert submitted.index(note) < submitted.index('overall_soundscape:')
         assert 'standing and leaning on the railing' in previews[0].prompt
         assert 'original striped shirt' not in previews[0].prompt
         assert 'Keep this instant for the person in box A.' in previews[0].prompt
@@ -1174,9 +1176,9 @@ async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews
             assert 'analysis 1' in previews[0].prompt and 'analysis 2' in previews[1].prompt and 'analysis 2' in video.prompt
         job = generation.get_job(doc.projectId, video.jobId)
         assert [r.asset for r in job.inputSnapshot.references[-len(previews):]] == [r.result for r in previews]
-        assert '<Picture 2>' in video.prompt
+        assert '<Picture 2>' in submitted
         if not on_failure:
-            assert 'standing without leaning' in previews[1].prompt and '<Picture 3>' in video.prompt
+            assert 'standing without leaning' in previews[1].prompt and '<Picture 3>' in submitted
             published = await action('publishPreview', runId=str(previews[0].id))
             old_node = next(c.sourceId for c in published.inputConnections if c.asset == previews[0].result)
             assert any(i.id == old_node and i.visible for i in service.projects.snapshot(doc.projectId).canvasItems)
@@ -1280,6 +1282,7 @@ async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews
             locked = (await finish())[-1]
             assert locked.status == 'succeeded' and locked.prompt == video.prompt
             assert locked.frameReferenceRunIds == video.frameReferenceRunIds
+            assert provider.calls[-1]['prompt'] == submitted
             assert len(analyses) == 1 and len(writes) == 2
             assert [call['kind'] for call in provider.calls] == ['image', 'video', 'video']
             current = service.get(doc.projectId, doc.id)
@@ -1290,6 +1293,17 @@ async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews
             assert with_fresh_frame.frameReferenceRunIds[0] == previews[0].id and len(with_fresh_frame.frameReferenceRunIds) == 2
             assert len(analyses) == 2 and [task for task, _ in writes] == ['h3', 'keyframe', 'keyframe']
             assert [call['kind'] for call in provider.calls] == ['image', 'video', 'video', 'image', 'video']
+            current = service.get(doc.projectId, doc.id)
+            manual = 'Opening continuity reference · keep my wording.\nKeyframe appearance reference · custom.'
+            await action('save', data={**current.data.model_dump(mode='json'),
+                'segments': [{**s.model_dump(mode='json'), 'promptOverride': manual} if str(s.id) == sid
+                             else s.model_dump(mode='json') for s in current.data.segments]})
+            await action('generate', segmentId=sid, useKeyframePreviews=True)
+            edited = (await finish())[-1]
+            assert edited.segment.promptLocked and edited.prompt == manual
+            assert len(edited.frameReferenceRunIds) == 2
+            assert provider.calls[-1]['prompt'].startswith(manual + '\n' + note)
+            assert '<Picture 3>' in provider.calls[-1]['prompt']
     finally:
         await service.close()
         await generation.close()
@@ -1741,7 +1755,8 @@ async def test_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewr
         assert job.inputSnapshot.references[0].asset == result.prepared
         assert job.inputSnapshot.references[0].asset.kind == 'video'
         assert job.inputSnapshot.references[-1].asset == frame.result
-        assert job.inputSnapshot.spec.prompt == result.prompt
+        assert job.inputSnapshot.spec.prompt == provider.calls[-1]['prompt']
+        assert '<Picture 2>' in job.inputSnapshot.spec.prompt and '<Picture 2>' not in result.prompt
         assert not result.analysisFrames
         assert json.loads(result.analysis)['objects'][0]['actionContinuity'] == movement
         assert scene.replace('[A]', '<Subject 1>') in result.prompt
@@ -2799,7 +2814,7 @@ async def test_optional_middle_frame_uses_image_references_without_becoming_firs
                         if 'same marked keyframe' in instruction else [])
         draft_input = next((part['text'] for part in request.messages[0]['content'] if part.get('text', '').startswith('User video prompt draft:')), '')
         assert 'is a reference for the target identity' not in draft_input
-        return json.dumps(dict(objects=[dict(sourceObjectId=mapping['sourceObjectId'],targetCharacterId=mapping['targetCharacterId'],anchorIds=[a['id'] for a in mapping['anchors']],sourceDescription='Blue shirt',targetDescription='Broad face',temporalObservations=observations)],unresolvedIssues=[],draftEdits='Add a mole on the right cheek.' if draft_input else ''))
+        return json.dumps(dict(objects=[dict(sourceObjectId=mapping['sourceObjectId'],targetCharacterId=mapping['targetCharacterId'],anchorIds=[a['id'] for a in mapping['anchors']],sourceDescription='Blue shirt',targetDescription='Broad face',temporalObservations=observations)],unresolvedIssues=[]))
     monkeypatch.setattr(OpenAIChat,'chat',chat)
     try:
         doc=await action('detect');sid=str(doc.data.segments[0].id)
@@ -2877,7 +2892,8 @@ async def test_optional_middle_frame_uses_image_references_without_becoming_firs
         assert job.inputSnapshot.references[-1].asset==row.result
         assert all(r.role=='reference' for r in job.inputSnapshot.references)
         note = '<Picture 2> is a reference for the target identity and relative placement of people A at '
-        assert f'{note}2.000s in the video.' in video.prompt
+        assert note not in video.prompt
+        assert f'{note}2.000s in the video.' in provider.calls[-1]['prompt']
         assert 'Keep the original speed, blocking, poses, contact, camera, lighting' in video.prompt
         assert 'all hair from roots to tips' in job.inputSnapshot.spec.prompt
         current=service.get(doc.projectId,doc.id)
@@ -2889,8 +2905,10 @@ async def test_optional_middle_frame_uses_image_references_without_becoming_firs
         later_frame=current.data.runs[-1]
         assert later_frame.status=='succeeded'
         draft='Add a mole on the right cheek.'
+        manual = job.inputSnapshot.spec.prompt.replace('people A at 2.000s', 'people B at 2.000s') + '\n' + draft
+        assert 'people B at 2.000s' in manual
         service.save(current,{**current.data.model_dump(),'segments':[
-            {**s.model_dump(),'promptOverride':video.prompt+'\n'+draft} for s in current.data.segments
+            {**s.model_dump(),'promptOverride':manual} for s in current.data.segments
         ]},session=project[2])
         calls_before_batch=len(analysis_requests)
         await action('generateBatch',segmentIds=[sid])
@@ -2898,16 +2916,30 @@ async def test_optional_middle_frame_uses_image_references_without_becoming_firs
         current=service.get(doc.projectId,doc.id)
         batch=current.data.runs[-1]
         assert batch.status=='succeeded' and batch.frameReferenceRunId==later_frame.id
-        assert len(analysis_requests)==calls_before_batch+1 and batch.analysisCacheRunId is None
+        assert len(analysis_requests)==calls_before_batch and batch.analysisCacheRunId is None
+        assert not current.data.segments[0].promptOverride
         batch_job=generation.get_job(doc.projectId,batch.jobId)
         assert batch_job.inputSnapshot.references[-1].asset==later_frame.result
         assert f'{note}3.000s in the video.' in batch_job.inputSnapshot.spec.prompt
         assert batch_job.inputSnapshot.spec.prompt.count(note) == 1
-        assert draft in batch_job.inputSnapshot.spec.prompt
+        assert batch.prompt == manual
+        assert provider.calls[-1]['prompt'] == batch_job.inputSnapshot.spec.prompt
+        from opendirector.integrations.character_replacement_prompt import keyframe_reference_note
+        assert provider.calls[-1]['prompt'] == manual + '\n' + keyframe_reference_note(2, 3, 'A', 'en')
+        service.save(current, {**current.data.model_dump(), 'segments': [
+            {**s.model_dump(), 'promptLocked': True} if str(s.id) == sid else s.model_dump()
+            for s in current.data.segments]}, session=project[2])
+        await action('generate', segmentId=sid)
+        await asyncio.wait_for(asyncio.gather(*list(service.workers.values())), 30)
+        current = service.get(doc.projectId, doc.id)
+        assert current.data.runs[-1].status == 'succeeded'
+        assert current.data.runs[-1].prompt == manual
+        assert provider.calls[-1]['prompt'] == batch_job.inputSnapshot.spec.prompt
+        await action('deleteRun', runId=str(current.data.runs[-1].id))
+        current = service.get(doc.projectId, doc.id)
         current=service.save(current,{**current.data.model_dump(),'replacementScope':'face'},session=project[2])
-        draft='Add a mole on the right cheek.'
         service.save(current,{**current.data.model_dump(),'segments':[
-            {**s.model_dump(),'promptOverride':video.prompt+'\n'+draft} if str(s.id)==sid else s.model_dump() for s in current.data.segments
+            {**s.model_dump(),'promptLocked':False,'promptOverride':video.prompt+'\n'+draft} if str(s.id)==sid else s.model_dump() for s in current.data.segments
         ]},session=project[2])
         await action('generate',segmentId=sid)
         await asyncio.wait_for(asyncio.gather(*list(service.workers.values())),30)
@@ -2915,10 +2947,19 @@ async def test_optional_middle_frame_uses_image_references_without_becoming_firs
         assert face.status=='succeeded' and face.replacementScope=='face' and face.frameReferenceRunId is None
         job=generation.get_job(doc.projectId,face.jobId)
         assert [r.asset.kind for r in job.inputSnapshot.references]==['video','image']
-        assert 'Preserve the original hair, hairline, ears' in job.inputSnapshot.spec.prompt
+        assert len(analysis_requests)==calls_before_batch
         assert draft in job.inputSnapshot.spec.prompt
         assert 'is a reference for the target identity' not in job.inputSnapshot.spec.prompt
+        assert not service.get(doc.projectId,doc.id).data.segments[0].promptOverride
+
+        await action('generate',segmentId=sid)
+        await asyncio.wait_for(asyncio.gather(*list(service.workers.values())),30)
+        automatic=service.get(doc.projectId,doc.id).data.runs[-1]
+        assert automatic.status=='succeeded', automatic.error
+        assert draft not in automatic.prompt
+        assert 'Preserve the original hair, hairline, ears' in automatic.prompt
         assert 'only facial features and skin inside the face' in analysis_requests[-1]
+        await action('deleteRun', runId=str(automatic.id))
         from opendirector.domain.generation import GenerationError, GenerationFailure
         monkeypatch.setattr(provider,'generate',AsyncMock(side_effect=GenerationError(GenerationFailure(
             category='reference', stage='submit', message='Input declined', suggestion='Check inputs',
@@ -3181,7 +3222,11 @@ async def test_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp
     await asyncio.wait_for(asyncio.gather(*list(service.workers.values())), 30)
     assert [call['kind'] for call in provider.calls] == ['video', 'video']
 
-    await edit(promptLocked=False)
+    await edit(promptLocked=False, promptOverride='Use this prompt once.')
+    once = await action('generate', segmentId=sid)
+    assert once.data.runs[-1].prompt == 'Use this prompt once.'
+    assert not once.data.segments[0].promptOverride and not once.data.segments[0].promptLocked
+    await asyncio.wait_for(asyncio.gather(*list(service.workers.values())), 30)
     with pytest.raises(ProjectError) as rejected:
         await action('generate', segmentId=sid)
     assert rejected.value.code == 'workshop_harness_selection'
@@ -3209,10 +3254,9 @@ async def test_prompt_drafts_languages_and_separate_clip_publication(project,tmp
         mappings=json.loads(text.split('User mapping: ', 1)[1])
         chinese='values in Chinese' in text
         draft_input = next((part['text'] for part in request.messages[0]['content'] if part.get('text', '').startswith('User video prompt draft:')), '')
-        if draft_input:
-            assert '保留原动作' in draft_input and 'Later draft' not in draft_input
+        assert not draft_input
         return json.dumps(dict(objects=[dict(sourceObjectId=m['sourceObjectId'],targetCharacterId=m['targetCharacterId'],anchorIds=[a['id'] for a in m['anchors']],
-            sourceDescription='框内原人物' if chinese else 'Source person',targetDescription='白色背心、黑发' if chinese else 'Black hair and white tank top',temporalObservations=[]) for m in mappings],unresolvedIssues=[],draftEdits='保持原有动作' if draft_input else ''))
+            sourceDescription='框内原人物' if chinese else 'Source person',targetDescription='白色背心、黑发' if chinese else 'Black hair and white tank top',temporalObservations=[]) for m in mappings],unresolvedIssues=[]))
     from opendirector.integrations.model_adapters import OpenAIChat
     monkeypatch.setattr(OpenAIChat,'chat',chat)
     async def completed():
@@ -3241,14 +3285,15 @@ async def test_prompt_drafts_languages_and_separate_clip_publication(project,tmp
         assert first.id==accepted.id and first.segment.promptOverride==edited
         assert first.promptLanguage=='zh' and first.analysisCacheRunId is None
         spec=next(s for s in service.projects.snapshot(doc.projectId).generationSpecs if s.id==first.specId)
-        assert spec.prompt==first.prompt and '保持原有动作' in spec.prompt and '白色背心' in spec.prompt
+        assert spec.prompt==first.prompt==edited
+        assert doc.data.segments[0].promptOverride=='Later draft'
         blue=tmp_path/'blue.mp4';media.ffmpeg('-f','lavfi','-i','color=blue:size=160x96:rate=25:duration=4','-c:v','libx264','-pix_fmt','yuv420p',blue);provider.content=blue.read_bytes()
         await action('generate',segmentId=str(segments[1]['id']))
         doc=await completed();second=doc.data.runs[-1]
         assert second.promptLanguage=='en' and 'Black hair and white tank top' in second.prompt
         assert second.rules=='' and prepared.rules not in second.prompt and 'Legacy project-wide instruction' not in second.prompt
         assert 'Later draft' not in second.prompt and len(provider.calls)==2
-        assert len(requests)==3
+        assert len(requests)==2
         alternate=first.model_copy(update={'id':uuid4(),'result':second.result})
         doc=service.save(doc,{**doc.data.model_dump(),'runs':[*doc.data.runs,alternate]},session=project[2])
         doc=await action('selectCandidate',segmentId=str(segments[0]['id']),runId=str(first.id))
@@ -3337,6 +3382,21 @@ def export_fixture(project, tmp_path):
     doc=service.save(doc,{**doc.data.model_dump(),'source':ref,'duration':1.6,'fps':25,'width':160,'height':96,'segments':segments},session=project[2])
     before={i.id for i in service.projects.snapshot(pid).canvasItems}
     return service, doc, segments, before
+
+
+def test_workshop_publish_requires_prepared_render_timeline(project, tmp_path):
+    from types import SimpleNamespace
+    from opendirector.application.character_workshop import download_timeline_id
+    from opendirector.application.creation.creation_canvas import CreationCanvas
+    from opendirector.domain.creation.validation import ContractError
+
+    service, doc, _, _ = export_fixture(project, tmp_path)
+    snapshot = service.projects.snapshot(doc.projectId)
+    owner = next(i for i in snapshot.canvasItems if i.kind == 'character_workshop')
+    payload = SimpleNamespace(itemId=owner.id, editorId=download_timeline_id(doc.id))
+    with pytest.raises(ContractError) as caught:
+        CreationCanvas(service.projects).publish_render(snapshot.model_dump(mode='json'), payload)
+    assert caught.value.issue.code == 'reference_invalid'
 
 
 @pytest.mark.anyio

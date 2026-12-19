@@ -303,7 +303,8 @@ export function backendReferenceIssue(
   )
     return tNow("errors.rules.firstLastReference");
   if (settings.mode === "video" && (settings.videoMode === "edit" || settings.videoMode === "extend") &&
-      kind !== "video" && kind !== "text")
+      kind !== "video" && kind !== "text" &&
+      !(settings.videoMode === "edit" && (kind === "image" || kind === "audio")))
     return tNow("errors.rules.happywanSource");
   if (kind === "subject") {
     if (!nodeDownstreamKinds(node).includes(settings.mode))

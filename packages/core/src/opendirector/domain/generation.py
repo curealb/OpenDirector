@@ -1,8 +1,8 @@
 """Generation receipt identity and execution state, independent of adoption."""
 
-from typing import Literal
+from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from opendirector.domain.projects import ProjectError
 
@@ -36,6 +36,7 @@ class GeneratedVideoTooLarge(ProjectError):
 
 class GenerationFailure(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True)
+    _optional_fields: ClassVar[frozenset[str]] = frozenset({'videoSaveLimit'})
     category: Literal['input', 'reference', 'authentication', 'permission', 'quota', 'rate_limit',
                       'temporary', 'submission_unknown', 'local', 'protocol', 'provider'] = Field(description='Stable failure category.')
     stage: FailureStage = Field(description='Execution stage where the failure occurred.')
@@ -46,6 +47,13 @@ class GenerationFailure(BaseModel):
     httpStatus: int | None = Field(default=None, ge=100, le=599, description='Provider HTTP response status.')
     videoSaveLimit: VideoSaveLimit | None = Field(default=None, description='Generated video save-limit observation when available.')
     providerStatus: Literal['failed', 'cancelled', 'expired'] | None = Field(default=None, description='Provider terminal task status.')
+
+    @model_serializer(mode='wrap')
+    def preserve_optional_field_presence(self, serialize):
+        data = serialize(self)
+        for name in self._optional_fields - self.model_fields_set:
+            data.pop(name, None)
+        return data
 
 
 class GenerationError(ProjectError):

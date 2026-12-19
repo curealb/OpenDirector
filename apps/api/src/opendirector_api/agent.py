@@ -1,6 +1,6 @@
 """Project-scoped assistant persistence and native runtime streaming."""
 import asyncio
-from contextlib import ExitStack, aclosing, contextmanager, suppress
+from contextlib import ExitStack, aclosing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 import json
 import logging
@@ -18,20 +18,24 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from opendirector.agent import memory as agent_memory
+from opendirector.agent import native, timing as agent_timing
 from opendirector.agent.budget import ContextBudgetError, fit_context
 from opendirector.agent.conversations import ConversationIndex, conversation_summary, reused_ids
+from opendirector.agent.decisions import DecisionStore
 from opendirector.agent.catalog import model_choices
 from opendirector.agent.context import RunContext, RuntimeId
 from opendirector.agent.references import TurnReference, resolve_turn_references
 from opendirector.agent.citations import referenced_sources, with_trace_sources
 from opendirector.agent.runtime import AgentRuntimes, runtime_available, configured_runtimes, runtime_spec, runtime_catalog_cached, runtime_status
 from opendirector.agent.skills import skills
-from opendirector.agent import native, timing as agent_timing
 from opendirector.application.providers.model_availability import requests_for
-from opendirector.domain.creation.base import agent_command_id
+from opendirector.domain.creation.base import agent_call_command_id, agent_command_id
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH, REFERENCE_CONTENT_PARTS
+from opendirector.infrastructure.agent_work import prune_work
 from opendirector.infrastructure.local_projects import child
+from opendirector.infrastructure.memory_store import MemoryStore
 from opendirector.integrations.chat_completions import gateway_output_limit
 from opendirector_api.localization import localized_error_for_language
 
@@ -130,7 +134,26 @@ def revision_error(messages, revision_of):
     return None
 
 
-def inherited_jobs(messages, revision_of, jobs=()):
+def _job_command_id(turn_id: UUID, call_id: str, job=None, *, receipt_ids=()) -> UUID:
+    candidate = agent_call_command_id(turn_id, call_id)
+    legacy = agent_command_id(turn_id, call_id)
+    if candidate != legacy:
+        if job is not None and job.id == uuid5(legacy, 'job'):
+            return legacy
+        if str(legacy) in receipt_ids:
+            return legacy
+    return candidate
+
+
+def _committed_command_ids(directory) -> set[str]:
+    commits = child(directory, 'commits')
+    try:
+        return {file.stem for file in commits.glob('*.json')}
+    except OSError:
+        return set()
+
+
+def inherited_jobs(messages, revision_of, jobs=(), *, receipt_ids=()):
     """Jobs the replaced turn already had accepted, so a retry does not repeat them.
 
     The command id is the idempotency key the host derives from the turn and call,
@@ -152,10 +175,11 @@ def inherited_jobs(messages, revision_of, jobs=()):
         return []
     turn = UUID(revision_of)
     by_call = {str(job.agentCallId): job for job in jobs if str(job.agentRunId) == revision_of}
+    receipts = {str(value) for value in receipt_ids}
     snapshot = []
     for tool in reply.get('tools', []):
         job = by_call.get(str(tool.get('id')))
-        snapshot.append({'commandId': str(agent_command_id(turn, tool.get('id'))),
+        snapshot.append({'commandId': str(_job_command_id(turn, tool.get('id'), job, receipt_ids=receipts)),
                          'callId': tool.get('id'), 'name': tool.get('name'),
                          'jobId': str(job.id) if job else None})
     return snapshot
@@ -219,6 +243,16 @@ def _timestamp(value):
 
 
 TIMED_STATUSES = {'complete', 'stopped', 'interrupted'}
+
+
+@dataclass(frozen=True)
+class MemoryRequest:
+    conversation_id: UUID
+    turn_id: UUID
+    preferences: dict
+    config_fingerprint: str
+    mode: str
+    injected_version: str | None = None
 
 
 class Conversations:
@@ -307,8 +341,10 @@ class Conversations:
                     blocked = revision_error(value['messages'], str(revision_of))
                     if blocked:
                         raise ProjectError(blocked, 409)
-                    begin['inheritedJobs'] = inherited_jobs(value['messages'], str(revision_of),
-                        self.projects._current(None, project_id, directory, manifest).snapshot.jobs)
+                    begin['inheritedJobs'] = inherited_jobs(
+                        value['messages'], str(revision_of),
+                        self.projects._current(None, project_id, directory, manifest).snapshot.jobs,
+                        receipt_ids=_committed_command_ids(directory))
                 if before_begin is not None:
                     before_begin()
                 value['messages'].append(begin)
@@ -373,6 +409,136 @@ class Conversations:
             result = public_conversation(value)
         return with_trace_sources(result, directory)
 
+    def record_memory(self, project_id: UUID, request: MemoryRequest,
+                      cancel=None, deadline: float | None = None) -> dict | None:
+        try:
+            agent_memory.check_deadline(cancel, deadline)
+            directory = self.path(project_id)
+            store = MemoryStore(directory)
+            with self.projects.local.transaction() as db:
+                self.projects._recover()
+                current, _ = self.projects._find(db, project_id)
+                if current != directory:
+                    return None
+                store.ensure()
+            with agent_memory.memory_lock(
+                store, cancel, deadline, lambda: self._project_guard(project_id, directory),
+            ):
+                agent_memory.check_deadline(cancel, deadline)
+                with self.projects.local.transaction() as db:
+                    agent_memory.check_deadline(cancel, deadline)
+                    self.projects._recover()
+                    current, manifest = self.projects._find(db, project_id)
+                    if current != directory:
+                        return None
+                    index = self.index(directory, project_id)
+                    try:
+                        found = index.get(request.conversation_id)
+                    except ProjectError:
+                        return None
+                    conversation_id = UUID(str(found['conversationId']))
+                    messages = found.get('messages', [])
+                    message = next(
+                        (item for item in messages
+                         if item.get('role') == 'user' and item.get('id') == str(request.turn_id)),
+                        None,
+                    )
+                    if message is None:
+                        return None
+                    reply_id = str(uuid5(request.turn_id, 'assistant'))
+                    reply = next(
+                        (item for item in messages
+                         if item.get('role') == 'assistant' and item.get('id') == reply_id),
+                        None,
+                    )
+                    if reply is None:
+                        reply = {'status': 'missing'}
+                    snapshot = None
+                    if reply.get('status') == 'complete':
+                        snapshot = self.projects._current(db, project_id, directory, manifest).snapshot
+                    decisions = DecisionStore(self.projects).decisions_for_turn(
+                        project_id, request.turn_id, directory=directory,
+                    )
+                    published = reply.get('publishedAssets') or {}
+                    assets = published.get('assets') if isinstance(published, dict) else None
+                    refs = tuple(
+                        dict(item) for item in (message.get('turnReferences') or []) if isinstance(item, dict)
+                    )
+                    agent_memory.check_deadline(cancel, deadline)
+                    return agent_memory.record_turn(
+                        store,
+                        project_id=project_id,
+                        conversation_id=conversation_id,
+                        turn_id=request.turn_id,
+                        message=message,
+                        reply=reply,
+                        preferences=request.preferences,
+                        published_assets=tuple(assets or ()),
+                        decisions=tuple(decisions),
+                        snapshot=snapshot,
+                        config_fingerprint=request.config_fingerprint,
+                        refs=refs,
+                        mode=request.mode,
+                        injected_version=request.injected_version,
+                        cancel=cancel,
+                        deadline=deadline,
+                    )
+        except ProjectError as error:
+            logger.warning('agent.memory.project_unavailable project_id=%s turn_id=%s error=%s',
+                           project_id, request.turn_id, error)
+            return None
+
+    @contextmanager
+    def _project_guard(self, project_id: UUID, directory):
+        with self.projects.local.transaction() as db:
+            self.projects._recover()
+            current, _ = self.projects._find(db, project_id)
+            if current != directory:
+                raise ProjectError('工程目录已变更，请刷新后重试。', 409, code='storage_busy')
+            yield
+
+    def _write_memory_event(self, project_id: UUID, event: dict,
+                            failure: str, *failure_args) -> None:
+        try:
+            directory = self.path(project_id)
+            store = MemoryStore(directory)
+            with self.projects.local.transaction() as db:
+                self.projects._recover()
+                current, _ = self.projects._find(db, project_id)
+                if current != directory:
+                    return
+                store.ensure()
+
+            with agent_memory.memory_lock(
+                store, guard=lambda: self._project_guard(project_id, directory),
+            ):
+                with self.projects.local.transaction() as db:
+                    self.projects._recover()
+                    current, _ = self.projects._find(db, project_id)
+                    if current != directory:
+                        return
+                    agent_memory.record_event(store, event)
+        except ProjectError as error:
+            logger.warning('agent.memory.project_unavailable project_id=%s error=%s',
+                           project_id, error)
+        except Exception:
+            logger.exception(failure, *failure_args)
+
+    def record_memory_error(self, project_id: UUID, request: MemoryRequest, error: str) -> None:
+        self._write_memory_event(project_id, {
+            'type': 'extract_error',
+            'at': _utc_now(),
+            'mode': request.mode,
+            'conversationId': str(request.conversation_id),
+            'turnId': str(request.turn_id),
+            'error': error[:500],
+        }, 'agent.memory.error_event.failed project_id=%s turn_id=%s', project_id, request.turn_id)
+
+    def record_memory_event(self, project_id: UUID, event: dict) -> None:
+        self._write_memory_event(
+            project_id, event, 'agent.memory.envelope_event.failed project_id=%s', project_id,
+        )
+
     def queue(self, project_id: UUID, session: str, message: dict, conversation_id: UUID | None = None) -> dict:
         """Store a supplementary message that runs after the active turn.
 
@@ -398,8 +564,10 @@ class Conversations:
                 blocked = revision_error(value['messages'], str(revision_of))
                 if blocked:
                     raise ProjectError(blocked, 409)
-                message['inheritedJobs'] = inherited_jobs(value['messages'], str(revision_of),
-                    self.projects._current(None, project_id, directory, manifest).snapshot.jobs)
+                message['inheritedJobs'] = inherited_jobs(
+                    value['messages'], str(revision_of),
+                    self.projects._current(None, project_id, directory, manifest).snapshot.jobs,
+                    receipt_ids=_committed_command_ids(directory))
             if 'queueSeq' in value:
                 value['_queueSeq'] = value.pop('queueSeq')
             value['_queueSeq'] = value.get('_queueSeq', 0) + 1
@@ -484,18 +652,55 @@ class Conversations:
             return self.index(directory, project_id).listing()
 
     def delete(self, project_id: UUID, conversation_id: UUID, session: str) -> dict:
-        with self._conv_scope(project_id) as (directory, _):
-            with self.projects.local.lease_db_read() as db:
-                self.projects._lease(db, project_id, directory, session, browser_only=True)
-            index = self.index(directory, project_id)
-            cid = index.get(conversation_id)['conversationId']
-            replacement = None
-            if len(index.data['items']) == 1:
-                replacement = {'messages': [], **Draft().model_dump(mode='json'), 'conversationId': str(uuid4())}
-            guard = self._lease_write_guard(project_id, directory, session)
-            index.save(replacement, remove=cid, publish_guard=guard)
-        pending = index.cleanup()
-        pending.extend(self._cleanup_sessions(index.root.parent, set(index.data['deletingIds'])))
+        directory = self.path(project_id)
+        memory_on = agent_memory.memory_mode() != 'off'
+        store = None
+        if memory_on:
+            try:
+                store = MemoryStore(directory)
+            except (ProjectError, OSError):
+                logger.warning('agent.memory.journal_delete.skipped project_id=%s reason=invalid_store',
+                               project_id)
+        locked = store is not None and store.exists()
+        with agent_memory.memory_lock(
+            store, guard=lambda: self._project_guard(project_id, directory),
+        ) if locked else nullcontext():
+            with self._conv_scope(project_id) as (current_directory, _):
+                if current_directory != directory:
+                    raise ProjectError('工程目录已变更，请刷新后重试。', 409, code='storage_busy')
+                with self.projects.local.lease_db_read() as db:
+                    self.projects._lease(db, project_id, directory, session, browser_only=True)
+                index = self.index(directory, project_id)
+                cid = index.get(conversation_id)['conversationId']
+                replacement = None
+                if len(index.data['items']) == 1:
+                    replacement = {'messages': [], **Draft().model_dump(mode='json'), 'conversationId': str(uuid4())}
+                guard = self._lease_write_guard(project_id, directory, session)
+                index.save(replacement, remove=cid, publish_guard=guard)
+                if locked:
+                    try:
+                        agent_memory.remove_conversation_memory(store, cid)
+                    except Exception:
+                        logger.exception('agent.memory.journal_delete.failed project_id=%s conversation_id=%s',
+                                         project_id, cid)
+            pending = index.cleanup()
+            pending.extend(self._cleanup_sessions(index.root.parent, set(index.data['deletingIds'])))
+        if store is not None and not locked and store.exists():
+            try:
+                with agent_memory.memory_lock(
+                    store, guard=lambda: self._project_guard(project_id, directory),
+                ):
+                    try:
+                        agent_memory.remove_conversation_memory(store, cid)
+                    except Exception:
+                        logger.exception('agent.memory.journal_delete.failed project_id=%s conversation_id=%s',
+                                         project_id, cid)
+            except ProjectError as error:
+                logger.warning('agent.memory.journal_delete.skipped project_id=%s conversation_id=%s error=%s',
+                               project_id, cid, error)
+            except Exception:
+                logger.exception('agent.memory.journal_delete.failed project_id=%s conversation_id=%s',
+                                 project_id, cid)
         return {**index.listing(), 'cleanupPending': pending}
 
     def rename(self, project_id: UUID, conversation_id: UUID, title: str | None, session: str) -> dict:
@@ -663,6 +868,53 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     router = APIRouter(prefix='/api/creation/projects/{project_id}/assistant')
     conversations = Conversations(projects)
     runtimes = AgentRuntimes(projects, generation, configs, provider)
+    memory_tasks: set[asyncio.Task] = set()
+
+    def schedule_memory_extraction(project_id: UUID, request: MemoryRequest) -> asyncio.Task:
+        cancel = threading.Event()
+        deadline = time.monotonic() + agent_memory.EXTRACTION_TIMEOUT_SECONDS
+
+        async def run() -> None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        conversations.record_memory, project_id, request, cancel, deadline,
+                    ),
+                    timeout=agent_memory.EXTRACTION_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                cancel.set()
+                logger.warning('agent.memory.extract.timeout project_id=%s turn_id=%s',
+                               project_id, request.turn_id)
+                with suppress(Exception):
+                    await asyncio.to_thread(
+                        conversations.record_memory_error, project_id, request, 'TimeoutError',
+                    )
+            except Exception as error:
+                cancel.set()
+                logger.exception('agent.memory.extract.failed project_id=%s turn_id=%s',
+                                 project_id, request.turn_id)
+                with suppress(Exception):
+                    await asyncio.to_thread(
+                        conversations.record_memory_error, project_id, request,
+                        f'{type(error).__name__}: {error}',
+                    )
+        task = asyncio.create_task(run())
+        memory_tasks.add(task)
+        task.add_done_callback(memory_tasks.discard)
+        return task
+
+    def schedule_memory_event(project_id: UUID, event: dict) -> asyncio.Task:
+        async def run() -> None:
+            try:
+                await asyncio.to_thread(conversations.record_memory_event, project_id, event)
+            except Exception:
+                logger.exception('agent.memory.envelope_event.failed project_id=%s', project_id)
+
+        task = asyncio.create_task(run())
+        memory_tasks.add(task)
+        task.add_done_callback(memory_tasks.discard)
+        return task
 
     def running(project_id, cid):
         return active.get(project_id, {}).get(cid)
@@ -757,7 +1009,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         # It reads the committed snapshot and never starts, resumes or replays a command.
         jobs = sorted((job for job in projects.snapshot(project_id).jobs if job.agentRunId == turn_id),
                       key=lambda job: (job.createdAt, str(job.id)))
-        return [dict(jobId=job.id, callId=job.agentCallId, commandId=agent_command_id(turn_id, job.agentCallId),
+        return [dict(jobId=job.id, callId=job.agentCallId, commandId=_job_command_id(turn_id, job.agentCallId, job),
                      status=job.status, phase=job.phase, recovery=job.recovery, resumeAllowed=job.resumeAllowed,
                      cancelRequested=job.cancelRequested, remoteCancellation=job.remoteCancellation,
                      errorDetails=job.errorDetails, asset=job.asset, adopted=job.adopted)
@@ -990,6 +1242,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         renewal: asyncio.Task | None = None
         stop_renewal = threading.Event()
         in_flight_renewal: asyncio.Task[bool] | None = None
+        memory_mode_value = agent_memory.memory_mode()
+        config_fingerprint_value: str | None = None
+        memory_injected_version: str | None = None
 
         async def renew_session() -> None:
             """Keep the project writable while a turn outlives the lease it started under."""
@@ -1018,6 +1273,18 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     in_flight_renewal = None
 
         try:
+            if memory_mode_value != 'off':
+                try:
+                    config_fingerprint_value = await asyncio.to_thread(
+                        agent_memory.turn_config_fingerprint,
+                        message['runtime'], plan.get('config'),
+                        model_config_id=message.get('modelConfigId'),
+                        selected_skills=message.get('skills') or [],
+                        available_skills=plan.get('available') or [],
+                    )
+                except Exception:
+                    logger.exception(f'agent.memory.fingerprint.failed project_id={project_id} turn_id={turn_id}')
+                    config_fingerprint_value = agent_memory.turn_config_fingerprint(message['runtime'], None)
             saved = plan['start']
             chain.conversation_id = UUID(saved['conversationId'])
             chain.events.put({'type': 'start', 'conversation': saved})
@@ -1058,13 +1325,45 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             if plan['preferences']:
                 context[-1]['content'] += '\nUser model preferences for this turn: ' + json.dumps(plan['preferences'], ensure_ascii=False)
                 context[-1]['content'] += '\nUse these models for new generation unless the user explicitly requests another. If unavailable or unsuitable, explain and ask before substituting. Keep existing nodes on their configured models unless the user requests a change.'
+            memory_prefix = ''
+            memory_reserve = 0
+            memory_version_candidate = None
+            memory_event = None
+            if memory_mode_value != 'off':
+                memory_store = None
+                try:
+                    memory_store = MemoryStore(plan['directory'])
+                    memory_context = await asyncio.to_thread(
+                        agent_memory.prepare_memory_context,
+                        memory_store,
+                        memory_mode_value,
+                        references=tuple(message.get('turnReferences') or ()),
+                        conversation_id=chain.conversation_id,
+                        turn_id=turn_id,
+                    )
+                except Exception:
+                    logger.exception(f'agent.memory.context.failed project_id={project_id} turn_id={turn_id}')
+                    memory_context = agent_memory.MemoryContext('', 0, None, {})
+                memory_event = memory_context.event
+                if memory_event and memory_event.get('type') == 'shadow_envelope':
+                    schedule_memory_event(project_id, memory_event)
+                    memory_event = None
+                memory_prefix = memory_context.prefix
+                memory_reserve = memory_context.reserve
+                memory_version_candidate = memory_context.version
             try:
-                context, budget_stats = fit_context(context)
+                context, budget_stats = fit_context(context, reserve=memory_reserve)
             except ContextBudgetError as failure:
                 budget_stats = failure.stats
                 raise
+            if memory_prefix:
+                context[-1]['content'] = memory_prefix + agent_memory.MEMORY_SEPARATOR + (context[-1].get('content') or '')
+                memory_injected_version = memory_version_candidate
+            if memory_event and memory_prefix:
+                schedule_memory_event(project_id, memory_event)
             run = RunContext(runtime=message['runtime'], project_id=project_id, turn_id=turn_id,
-                session=run_session, directory=plan['directory'], config=plan['config'], messages=context,
+                session=run_session, directory=plan['directory'], runtime_root=projects.local.state_dir / 'agent-work',
+                config=plan['config'], messages=context,
                 selected_skills=message.get('skills') or [], thinking=plan['thinking'],
                 model_selections=plan['model_selections'], runtime_model=message.get('runtimeModel'),
                 skills=plan['available'], conversation_id=chain.conversation_id, edited_documents=edited_documents,
@@ -1161,6 +1460,25 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                                             details=({'contextBudget': budget_stats} if budget_stats else None))
                 except Exception:
                     logger.exception(f'agent.turn.timing.failed project_id={project_id} turn_id={turn_id}')
+                try:
+                    await asyncio.to_thread(prune_work, plan['directory'],
+                                            projects.local.state_dir / 'agent-work' / str(project_id),
+                                            protected={turn_id})
+                except Exception:
+                    logger.exception(f'agent.turn.prune.failed project_id={project_id} turn_id={turn_id}')
+                if saved is not None and memory_mode_value != 'off' and config_fingerprint_value:
+                    raw_conversation = chain.conversation_id or (
+                        saved.get('conversationId') if isinstance(saved, dict) else None
+                    )
+                    if raw_conversation is not None:
+                        schedule_memory_extraction(project_id, MemoryRequest(
+                            conversation_id=UUID(str(raw_conversation)),
+                            turn_id=turn_id,
+                            preferences=dict(plan.get('preferences') or {}),
+                            config_fingerprint=config_fingerprint_value,
+                            mode=memory_mode_value,
+                            injected_version=memory_injected_version,
+                        ))
             chain.last = saved
         return saved, error, status
 
