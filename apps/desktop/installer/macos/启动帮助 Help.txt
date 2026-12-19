@@ -1,0 +1,43 @@
+OpenDirector  ·  macOS 首次打开
+English below
+
+将 OpenDirector 拖入「应用程序」，再从那里打开。当前版本采用临时签名，未经 Apple 公证。
+如果 Mac 由单位管理，或系统提示“会损坏你的电脑”或检测到恶意软件，请停止并联系管理员或维护者。
+
+无法验证开发者
+确认来自官方 Release 且信任该版本后，前往「系统设置 → 隐私与安全性」，为 OpenDirector 选择「仍要打开」。
+
+提示“已损坏”
+1. 从官方 Release 重新下载 DMG 和对应的 .dmg.sha256 文件。在终端输入 shasum -a 256 和一个空格，拖入 DMG 后按回车。对比输出和文件中的哈希值。校验文件缺失、结果不符或 DMG 打不开时，请停止。
+2. 从已核对的 DMG 重新复制 App 到「应用程序」，替换旧副本。运行以下命令，报错即停止。临时签名不能证明开发者身份。
+
+codesign --verify --deep --strict /Applications/OpenDirector.app
+
+3. 检查通过后重试。仅当仍只提示“已损坏”、信任来源并接受跳过下载隔离检查的风险时，才可手动移除这个 App 的隔离标记。此操作无法修复损坏的文件。
+
+xattr -d com.apple.quarantine /Applications/OpenDirector.app
+
+4. 从「应用程序」重新打开。如果命令报错或仍打不开，请停止并反馈，不要加 sudo。
+
+官方发布 / Official releases
+https://github.com/ThinkFlowLab/OpenDirector/releases
+
+OpenDirector  ·  First launch on macOS
+
+Drag OpenDirector into Applications and open it there. This build is ad hoc signed and not notarized by Apple.
+If your Mac is managed, macOS detects malware or says the app will damage your computer, stop and contact your administrator or the maintainers.
+
+Unverified developer
+If you trust the build and confirmed it came from the official release, choose System Settings → Privacy & Security → Open Anyway for OpenDirector.
+
+Damaged app alert
+1. Download the DMG again with its matching .dmg.sha256 file from the official release. In Terminal, type shasum -a 256 followed by a space, drag in the DMG and press Return. Compare the hash with the one in the file. Stop if the checksum is missing, the hashes differ or the DMG won’t open.
+2. Replace the app in Applications with the copy from the verified DMG. Run the command below. Stop if it fails. An ad hoc signature cannot establish developer identity.
+
+codesign --verify --deep --strict /Applications/OpenDirector.app
+
+3. Retry opening the app. Only if the same damaged app alert persists with no other warning, you trust the source and you accept the risk of skipping the download quarantine check, you may remove this app’s quarantine flag. This cannot repair corrupted files.
+
+xattr -d com.apple.quarantine /Applications/OpenDirector.app
+
+4. Reopen from Applications. If the command fails or the app still won’t open, stop and report the error. Do not retry with sudo.

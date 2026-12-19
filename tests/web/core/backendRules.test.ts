@@ -719,3 +719,13 @@ test("first-frame local model maps a single image to first-last mode", () => {
   assert.equal(settings.videoMode, "first-last");
   assert.equal(backendBlocker(settings, [media("image")], [local]), null);
 });
+
+test("HappyWan accepts image and audio guides during edits only, not extensions", () => {
+  const model = { ...config("video", {
+    profile: "happywan", maxVideos: 10, videoModes: ["edit", "extend"],
+  }), protocol: "happywan_video" as const, modelId: "happywan" };
+  for (const guide of [media("image"), media("audio")]) {
+    assert.equal(backendReferenceIssue(guide, video({ videoMode: "edit" }), model), null);
+    assert.ok(backendReferenceIssue(guide, video({ videoMode: "extend" }), model));
+  }
+});

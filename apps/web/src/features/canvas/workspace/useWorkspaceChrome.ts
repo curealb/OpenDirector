@@ -31,19 +31,19 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
 
   useEffect(() => {
     if (setupChecked.current || !ready) return;
-    const lan = isLanWorkspace();
-    if (lan && backendCatalog.loading) return;
+    const checkHost = isLanWorkspace() || rt.doc.nodes.length > 0;
+    if (checkHost && backendCatalog.loading) return;
     setupChecked.current = true;
     const preview = new URLSearchParams(window.location.search).get("setup");
     if (preview === "models") {
       setSettingsCategory("models");
       setSettingsOpen(true);
     }
-    const configuredHost = lan && backendCatalog.connected && backendCatalog.models.length > 0;
+    const configuredHost = checkHost && backendCatalog.connected && backendCatalog.models.length > 0;
     if (preview === "welcome" || (!configuredHost && shouldShowModelSetup())) {
       setWelcomeOpen(true);
     }
-  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, setupChecked, setSettingsCategory, setSettingsOpen, setWelcomeOpen]);
+  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, rt.doc.nodes.length, setupChecked, setSettingsCategory, setSettingsOpen, setWelcomeOpen]);
   const showAssistant = () => {
     setAssistantOpen(true);
     if (selected.length) setAssistantSelectionRequest((n) => n + 1);

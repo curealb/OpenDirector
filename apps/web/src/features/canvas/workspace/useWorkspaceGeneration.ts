@@ -29,7 +29,6 @@ import {
   appendPendingResult,
   removePendingResult,
   validateNodeActionSource,
-  type GenerationResultMode,
   type LinkedMediaResult,
   type ResultSource,
 } from "../linkedResults";
@@ -207,7 +206,7 @@ export function useWorkspaceGeneration(
     request: GenerationRequest,
     origin: ResultSource,
     _title: string,
-    resultMode: GenerationResultMode = "replace",
+    count = 1,
   ): Promise<string[]> => {
     const id = crypto.randomUUID();
     let jobIds: string[] = [];
@@ -267,16 +266,21 @@ export function useWorkspaceGeneration(
       refreshRunning();
       const receipt = await creationClient(origin.documentId).submit(
         origin.nodeId,
-        resultMode === "additional" ? "candidate_only" : "if_current",
-        request.batchId,
+        "if_current",
+        count > 1 ? crypto.randomUUID() : undefined,
         run.controller.signal,
-        request.executionSlot,
+        undefined,
+        count > 1 ? count : undefined,
       );
       if (run.controller.signal.aborted) {
         // Once sent, await the original receipt before cancelling its jobs.
         // Never abort delivery and mint a replacement command.
-        for (const jobId of receipt.jobIds)
-          await creationClient(origin.documentId).control(jobId, "cancel");
+        const client = creationClient(origin.documentId);
+        const cancellations = await Promise.allSettled(
+          receipt.jobIds.map((jobId) => client.control(jobId, "cancel")),
+        );
+        const failure = cancellations.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
       } else if (receipt.status === "accepted") {
         jobIds = [...(receipt.jobIds ?? [])];
         notify(t("canvas.workspace.toast.generationSubmitted"));
@@ -686,18 +690,7 @@ export function useWorkspaceGeneration(
       notify(plan.message ?? t("canvas.workspace.error.modelUnavailable"));
       return Promise.resolve<string[]>([]);
     }
-    const batchId = plan.count > 1 ? crypto.randomUUID() : undefined;
-    const runs: Promise<string[]>[] = [];
-    for (let index = 0; index < plan.count; index++)
-      runs.push(
-        runServiceTask(
-          { ...plan.request, batchId, executionSlot: index },
-          plan.origin,
-          plan.label,
-          index === 0 ? "replace" : "additional",
-        ),
-      );
-    return Promise.all(runs).then((ids) => ids.flat());
+    return runServiceTask(plan.request, plan.origin, plan.label, plan.count);
   };
   const cancelServiceRuns = (nodeId: string) => {
     for (const job of jobs)

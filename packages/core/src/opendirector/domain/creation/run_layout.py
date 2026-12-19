@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from math import isfinite
 from uuid import UUID
 
+from .canvas import GroupCanvasItem, TextCanvasItem
 from .project import ProjectSnapshot
 from .validation import ContractError
 
@@ -41,6 +42,14 @@ class _Bounds:
     def overlaps(self, other, gap):
         return (self.left < other.right + gap and self.right + gap > other.left
                 and self.top < other.bottom + gap and self.bottom + gap > other.top)
+
+
+def _visible_children(items):
+    children = defaultdict(list)
+    for item in items:
+        if item['visible']:
+            children[item['parentId']].append(item)
+    return children
 
 
 def _footprint(item, children):
@@ -111,10 +120,7 @@ def _layout_contents(run, children):
 
 def layout_runs(data: dict):
     """Reflow visible, unlocked Run groups before calculating object revisions."""
-    children = defaultdict(list)
-    for item in data['canvasItems']:
-        if item['visible']:
-            children[item['parentId']].append(item)
+    children = _visible_children(data['canvasItems'])
 
     runs, fixed, locked_runs = [], [], []
     for item in children[None]:
@@ -131,6 +137,48 @@ def layout_runs(data: dict):
                 locked_runs.append((item, bounds))
             fixed.append(bounds)
     _pack(runs, fixed, left=0, top=0, right=_RUN_ROW_WIDTH, gap=_RUN_GAP)
+
+
+def _stack(items, left, gap):
+    boxes = [(item, _Bounds(0, 0, item['width'], item['height'])) for item in items]
+    _pack(boxes, [], left=left, top=0, right=left, gap=gap)
+
+
+def storyboard_parts(draft):
+    groups = {item.id for item in draft if isinstance(item, GroupCanvasItem)}
+    for item in draft:
+        if item.locked or not item.visible:
+            raise ValueError('Storyboard drafts require visible, unlocked nodes')
+        if isinstance(item, GroupCanvasItem):
+            if item.parentId or item.autoLayout or item.assembly or item.draftRunPlan or item.runPlan:
+                raise ValueError('Storyboard scenes require ordinary root groups')
+        elif not isinstance(item, TextCanvasItem) or (item.parentId and item.parentId not in groups):
+            raise ValueError('Storyboard text must be at the root or inside a new scene')
+
+    items = [item.model_dump(mode='json') for item in draft]
+    children = _visible_children(items)
+    sidebar = [item for item in children[None] if item['kind'] == 'text']
+    scenes = [item for item in children[None] if item['kind'] == 'group']
+    if not sidebar or not scenes or any(not children[scene['id']] for scene in scenes):
+        raise ValueError('A storyboard needs source notes and scenes with shots')
+    return items, children, sidebar, scenes
+
+
+def layout_storyboard(
+    project: ProjectSnapshot, draft: tuple[TextCanvasItem | GroupCanvasItem, ...],
+) -> tuple[TextCanvasItem | GroupCanvasItem, ...]:
+    ProjectSnapshot.model_validate({**dict(project), 'canvasItems': project.canvasItems + draft})
+    items, children, sidebar, scenes = storyboard_parts(draft)
+    for scene in scenes:
+        _layout_contents(scene, children)
+
+    existing = _visible_children(item.model_dump(mode='json', include={
+        'id', 'visible', 'parentId', 'position', 'width', 'height'}) for item in project.canvasItems)
+    edges = (_positioned(root, _footprint(root, existing)).right for root in existing[None])
+    left = max(0, max(edges, default=-_RUN_GAP) + _RUN_GAP)
+    _stack(sidebar, left, _CONTENT_GAP)
+    _stack(scenes, left + max(item['width'] for item in sidebar) + _RUN_GAP, _RUN_GAP)
+    return tuple(type(node).model_validate(item) for node, item in zip(draft, items, strict=True))
 
 
 def _validate_membership(canvas, managed, original):

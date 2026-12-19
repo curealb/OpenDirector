@@ -144,12 +144,11 @@ class JiuwenSwarmRuntime:
         runs = run.directory / 'agent-runs'
         work_turn_id = run.turn_id
         session_id = None
-        if saved and saved.get('workTurnId'):
-            previous_turn_id = UUID(saved['workTurnId'])
-            if (runs / str(previous_turn_id) / 'work').is_dir():
-                work_turn_id = previous_turn_id
-                session_id = saved['sessionId']
-        work = (runs / str(work_turn_id) / 'work').resolve()
+        resume_directory = run.native_session_directory() if saved and saved.get('workTurnId') else None
+        if resume_directory is not None:
+            work_turn_id = UUID(resume_directory.parent.name)
+            session_id = saved['sessionId']
+        work = resume_directory or run.work_directory(work_turn_id)
         work.mkdir(parents=True, exist_ok=session_id is not None)
         gateway.execution_directory = work
         gateway.roots = prepare_skills(work, run.skills)

@@ -32,13 +32,19 @@ async def empty_skills(*args):
 
 
 @pytest.fixture
-def assistant(tmp_path, monkeypatch):
+def tool_emitted():
+    return threading.Event()
+
+
+@pytest.fixture
+def assistant(tmp_path, monkeypatch, tool_emitted):
     contexts = []
     release = threading.Event()
 
     async def stream(self, run):
         contexts.append(run.messages)
         yield {'type': 'tool', 'id': 'call-known', 'name': 'run_command', 'status': 'complete'}
+        tool_emitted.set()
         while not release.is_set():
             import asyncio
             await asyncio.sleep(0.01)
@@ -193,10 +199,11 @@ def test_expected_revision_blocks_a_concurrent_write(assistant):
     assert error_of(stale), 'a stale expectedRevision must not overwrite'
 
 
-def test_revision_snapshots_the_stopped_turns_tool_records(assistant):
+def test_revision_snapshots_the_stopped_turns_tool_records(assistant, tool_emitted):
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
     thread, original, captured = open_turn(client, path, active, 'OLD-标记')
+    assert tool_emitted.wait(5)
     finish(client, path, thread, original, captured)
     assert conversation(client, path)['messages'][-1]['status'] == 'stopped'
 
@@ -210,6 +217,86 @@ def test_revision_snapshots_the_stopped_turns_tool_records(assistant):
     from uuid import UUID
     expected = str(agent.agent_command_id(UUID(original), 'call-known'))
     assert [job['commandId'] for job in new_turn['inheritedJobs']] == [expected]
+
+
+def test_revision_resolves_legacy_non_job_cli_receipt_for_inherited_jobs(assistant, monkeypatch, tool_emitted):
+    import asyncio
+    from uuid import UUID
+
+    client, path, contexts, release = assistant
+    active = conversation(client, path)['conversationId']
+    operation_id = uuid4()
+    call_id = f'cli:{operation_id}'
+
+    async def stream(self, run):
+        yield {'type': 'tool', 'id': call_id, 'name': 'opendirector asset write-text', 'status': 'complete'}
+        tool_emitted.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        yield {'type': 'delta', 'text': 'ok'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    thread, original, captured = open_turn(client, path, active, 'OLD')
+    assert tool_emitted.wait(5)
+    finish(client, path, thread, original, captured)
+    root = path.removesuffix('/assistant')
+    pid = root.rsplit('/', 1)[-1]
+    legacy = str(agent.agent_command_id(UUID(original), call_id))
+    created = client.post(root + '/commands', json={
+        'type': 'asset.writeText', 'projectId': pid, 'commandId': legacy,
+        'payload': {'name': 'legacy.md', 'text': 'old'},
+    })
+    assert created.status_code == 200, created.text
+    release.set()
+    revised = client.post(path + '/turns', json={'id': str(uuid4()), 'runtime': 'default',
+        'conversationId': active, 'text': 'NEW', 'revisionOf': original})
+    assert error_of(revised) is None, error_of(revised)
+    new_turn = frames(revised)[0]['conversation']['messages'][-2]
+    assert new_turn['inheritedJobs'] == [{
+        'commandId': legacy, 'callId': call_id,
+        'name': 'opendirector asset write-text', 'jobId': None,
+    }]
+
+
+def test_inherited_jobs_cli_operation_id_uses_the_operation_uuid():
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    turn = str(uuid4())
+    reply_id = str(agent.uuid5(UUID(turn), 'assistant'))
+    operation_id = uuid4()
+    call_id = f'cli:{operation_id}'
+    messages = [
+        {'id': turn, 'role': 'user', 'text': 'OLD'},
+        {'id': reply_id, 'role': 'assistant', 'status': 'stopped',
+         'tools': [{'id': call_id, 'name': 'opendirector generation submit', 'status': 'complete'}]},
+    ]
+    job = SimpleNamespace(id=uuid4(), agentRunId=turn, agentCallId=call_id, status='succeeded',
+                          asset=None, errorDetails=None)
+    [item] = agent.inherited_jobs(messages, turn, [job])
+    assert item['callId'] == call_id
+    assert item['commandId'] == str(operation_id)
+    assert item['jobId'] == str(job.id)
+
+
+def test_inherited_jobs_resolves_legacy_non_job_cli_command_id_from_receipts():
+    from uuid import UUID
+
+    turn = str(uuid4())
+    reply_id = str(agent.uuid5(UUID(turn), 'assistant'))
+    operation_id = uuid4()
+    call_id = f'cli:{operation_id}'
+    messages = [
+        {'id': turn, 'role': 'user', 'text': 'OLD'},
+        {'id': reply_id, 'role': 'assistant', 'status': 'stopped',
+         'tools': [{'id': call_id, 'name': 'opendirector asset write-text', 'status': 'complete'}]},
+    ]
+    legacy = str(agent.agent_command_id(UUID(turn), call_id))
+    [old] = agent.inherited_jobs(messages, turn, [], receipt_ids={legacy})
+    assert old == {'commandId': legacy, 'callId': call_id,
+                   'name': 'opendirector asset write-text', 'jobId': None}
+    [current] = agent.inherited_jobs(messages, turn, [], receipt_ids={str(operation_id)})
+    assert current['commandId'] == str(operation_id) and current['jobId'] is None
 
 
 def test_inherited_jobs_resolves_the_job_receipt_by_call_id():

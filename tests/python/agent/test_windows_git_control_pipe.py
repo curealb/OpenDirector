@@ -25,9 +25,11 @@ def run_host(directory):
 
     threading.Thread(target=read_control, daemon=True).start()
     assert reading.wait(5)
+    runtime_root = directory / '.opendirector' / 'agent-work'
     run = RunContext(runtime='default', project_id=uuid4(), turn_id=uuid4(),
-                     session='test', directory=directory, config=None, messages=[], selected_skills=[])
-    work = directory / 'agent-runs' / str(run.turn_id) / 'work'
+                     session='test', directory=directory, runtime_root=runtime_root,
+                     config=None, messages=[], selected_skills=[])
+    work = runtime_root / str(run.project_id) / str(run.turn_id) / 'work'
 
     class Initialized(Exception):
         pass
@@ -51,7 +53,7 @@ def test_git_init_finishes_while_desktop_reads_control_pipe(tmp_path):
             # Keep the writer open and idle, as Electron does between commands.
             assert host.wait(timeout=15) == 0
         except subprocess.TimeoutExpired:
-            work, = (tmp_path / 'agent-runs').glob('*/work')
+            work, = (tmp_path / '.opendirector' / 'agent-work').glob('*/*/work')
             assert not (work / '.git' / 'HEAD').exists(), 'host stalled after git init'
             pytest.fail('git init stalled while the desktop control pipe was open')
         finally:

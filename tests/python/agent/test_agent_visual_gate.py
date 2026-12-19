@@ -300,7 +300,7 @@ def test_harness_native_visual_input(runtime, tmp_path, monkeypatch, bounded_run
                 'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
             base, assets = prepare_project(client, still, clip)
             directory = project_dir(local, base.rsplit('/', 1)[-1])
-            work = directory / 'agent-runs' / turn / 'work'
+            work = local.state_dir / 'agent-work' / base.rsplit('/', 1)[-1] / turn / 'work'
             frame = work / 'gate-frame.png'
             paths = {asset['kind']: directory / asset['path'] for asset in client.get(base).json()['assets']}
             steps = visual_steps(runtime, paths['image'], paths['video'], work)
@@ -400,7 +400,7 @@ def test_real_opencode_native_visual_input(vision, tmp_path, monkeypatch, real_o
             'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
         base, assets = prepare_project(client, still, clip)
         directory = project_dir(local, base.rsplit('/', 1)[-1])
-        frame = directory / 'agent-runs' / turn / 'work' / 'frame.png'
+        frame = local.state_dir / 'agent-work' / base.rsplit('/', 1)[-1] / turn / 'work' / 'frame.png'
         paths = {asset['kind']: directory / asset['path'] for asset in client.get(base).json()['assets']}
         choices = [('read', {'filePath': str(paths['image'])})]
         if vision:
@@ -460,7 +460,7 @@ def test_live_runtime_visual_input(runtime, tmp_path, bounded_runtime, request):
         pattern = r'still\s*=\s*(\w+),\s*(\w+)\s+frame\s*=\s*(\w+),\s*(\w+)'
         results = re.findall(pattern, reply.lower())
         assert results and results[-1] == STILL + FRAME, f'{runtime} did not read both images correctly'
-        frame, = local.root.glob('*/agent-runs/*/work/gate-frame.png')
+        frame, = local.state_dir.glob('agent-work/*/*/work/gate-frame.png')
         with Image.open(frame) as image:
             assert half_colors(image) == FRAME
         snapshot = client.get(base).json()

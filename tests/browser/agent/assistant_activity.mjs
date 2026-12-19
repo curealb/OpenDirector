@@ -234,6 +234,34 @@ try {
   assert.doesNotMatch(copied, /[\uE200-\uE202]|turn\d/);
   assert.ok(copied.includes(sourceA.url) && copied.includes(sourceB.url));
 
+  const project = crypto.randomUUID();
+  const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const placement = message([], "Placed.\n\n[opendirector-canvas]: #" + [project, ...ids].join("/"));
+  const showPlacement = (status, projectId = project) =>
+    page.evaluate(({ value, projectId, ids }) => {
+      window.replyFixture.renderPlacement(value, projectId, ids.slice(0, 2).map(id =>
+        ({ id, type: "text", data: { title: "037" } })));
+    }, { value: { ...placement, status }, projectId, ids });
+  const targets = page.getByRole("group", { name: "Locate on canvas" });
+  await showPlacement("complete");
+  await targets.waitFor();
+  await targets.getByRole("button", { name: "Show 037 on canvas (1/2)" }).waitFor();
+  await targets.getByRole("button", { name: "Show 037 on canvas (2/2)" }).click();
+  assert.equal(await page.locator("#activity-test").getAttribute("data-located"), ids[1]);
+  assert.equal(await targets.getByRole("button", { name: "Item unavailable" }).isDisabled(), true);
+  await page.locator(".cw-chat-message-actions button").click();
+  await page.waitForFunction(() => window.copiedReply === "Placed.");
+  for (const status of ["streaming", "interrupted", "stopped"]) {
+    await showPlacement("complete");
+    await targets.waitFor();
+    await showPlacement(status);
+    await targets.waitFor({ state: "detached" });
+  }
+  await showPlacement("complete");
+  await targets.waitFor();
+  await showPlacement("complete", crypto.randomUUID());
+  await targets.waitFor({ state: "detached" });
+
   const listOnly = suggestionList.trim();
   const marker = "\n\n[opendirector-replies]: #";
   const copyReply = page.locator(".cw-chat-message-actions button");
@@ -468,7 +496,7 @@ try {
   await page.locator('.cw-chat-message-actions').click();
   await modal.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, checks: ["single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
+  console.log(JSON.stringify({ passed: true, checks: ["canvas placement links and copy", "single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
 } finally {
   await page.evaluate(() => window.replyFixture?.unmount()).catch(() => {});
   await browser.close();

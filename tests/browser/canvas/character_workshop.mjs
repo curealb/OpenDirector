@@ -1125,8 +1125,8 @@ try {
   await waitWorkshop((d) => Boolean(d.data.segments[0].adoptedRunId));
   mark("adopted");
   const freshPrompt = (await workshop()).data.runs.find((r) => r.kind === "video").prompt;
-  assert.match(freshPrompt, /Target character in the reference image/);
-  assert.match(freshPrompt, /Keep the source action and camera/);
+  assert.equal(freshPrompt, editedPrompt);
+  assert.ok(!(await workshop()).data.segments[0].promptOverride);
   await openPrompt();
   assert.equal(await prompt.inputValue(), editedPrompt);
   assert.equal(await prompt.isEditable(), true);
@@ -1161,55 +1161,30 @@ try {
   const videoBeforeExport = new Set(
     (await state()).canvasItems.filter((item) => item.kind === "video").map((item) => item.id),
   );
-  const timelinesBeforeExport = new Set((await timelineDocuments()).map((d) => d.id));
-  const workshopBeforeExport = await workshop();
-  let requestedTimelineId;
-  const interleaveExport = async (route) => {
-    const request = route.request();
-    if (requestedTimelineId || request.method() !== "POST" ||
-        request.postDataJSON()?.action !== "exportTimeline") {
-      await route.continue();
-      return;
-    }
-    const response = await route.fetch();
-    const session = request.headers()["x-opendirector-session"];
-    assert.ok(session, "Workshop request carries its edit session");
-    const projectState = await (await page.request.get(
-      `${base}/api/creation/projects/${fixture.project}`,
-      { headers: { "X-OpenDirector-Request": "1" }, maxRetries: 2 },
-    )).json();
-    const created = projectState.editorDocuments.filter((doc) =>
-      doc.kind === "timeline" && !timelinesBeforeExport.has(doc.id));
-    assert.equal(created.length, 1);
-    requestedTimelineId = created[0].id;
-    const currentWorkshop = projectState.editorDocuments.find(
-      (entry) => entry.id === workshopBeforeExport.id,
-    );
-    const other = await page.request.post(
-      `${base}/api/creation/projects/${fixture.project}/workshops/${workshopBeforeExport.id}`,
-      {
-        headers: { "X-OpenDirector-Request": "1", "X-OpenDirector-Session": session },
-        data: {
-          action: "exportTimeline",
-          operationId: crypto.randomUUID(),
-          revision: currentWorkshop.revision,
-        },
-      },
-    );
-    assert.ok(other.ok(), await other.text());
-    await route.fulfill({ response });
-  };
-  await page.route("**/api/creation/projects/*/workshops/*", interleaveExport);
+  const canvasBefore = (await state()).canvasItems;
+  const timelineCount = canvasBefore.filter((item) => item.kind === "timeline").length;
+  await dialog.getByRole("button", { name: "Export to timeline", exact: true }).click();
+  const withTimeline = await waitState((value) =>
+    value.canvasItems.filter((item) => item.kind === "timeline").length === timelineCount + 1);
+  const beforeIds = new Set(withTimeline.canvasItems.map((item) => item.id));
   let exportDownloaded = false;
   const observeDownload = () => { exportDownloaded = true; };
   page.on("download", observeDownload);
+  assert.deepEqual(
+    await dialog.locator(".cw-domain-header .cw-ws-exports button").allTextContents(),
+    ["Download video", "Export video", "Export to timeline"],
+  );
+  const renderHint = dialog.locator(".cw-ws-render-hint");
+  assert.equal(await renderHint.count(), 0);
+  const rendering = page.waitForFunction(() =>
+    document.querySelector(".cw-ws-render-hint")?.getBoundingClientRect().width > 0);
   await dialog.getByRole("button", { name: "Export video", exact: true }).click();
   mark("export-clicked");
+  await rendering;
   let snapshot = await waitState((value) =>
     value.canvasItems.some((item) => item.kind === "video" && !videoBeforeExport.has(item.id)));
-  await page.unroute("**/api/creation/projects/*/workshops/*", interleaveExport);
-  assert.ok(requestedTimelineId, "The export action was interleaved with another timeline creation");
   assert.equal(exportDownloaded, false);
+  assert.equal(await renderHint.count(), 0);
   page.off("download", observeDownload);
   const workshopDoc = await workshop();
   assert.equal(
@@ -1224,20 +1199,13 @@ try {
   assert.ok(output, "Export publishes a normal video node");
   assert.equal(output.binding.role, "material");
   assert.ok(output.title.includes(snapshot.canvasItems.find((i) => i.id === fixture.node).title));
-  const exportedTimeline = snapshot.canvasItems.find((item) =>
-    item.kind === "timeline" && item.binding.objectRef.id === requestedTimelineId);
-  assert.ok(exportedTimeline);
-  assert.equal(
-    snapshot.canvasItems.filter((item) => item.kind === "timeline" &&
-      !timelinesBeforeExport.has(item.binding.objectRef.id)).length,
-    2,
-    "Interleaving creates a second timeline that must not be selected for this export",
-  );
+  assert.deepEqual(snapshot.canvasItems.filter((item) => !beforeIds.has(item.id)).map((item) => item.id), [output.id]);
+  assert.equal(snapshot.canvasItems.filter((item) => item.kind === "timeline").length, timelineCount + 1);
   const exportedAsset = snapshot.assets.find(
     (a) => a.id === output.binding.objectRef.assetId,
   );
-  assert.equal(exportedAsset.provenance.sourceItemId, exportedTimeline.id);
-  assert.equal(exportedAsset.provenance.editorDocumentId, exportedTimeline.binding.objectRef.id);
+  assert.equal(exportedAsset.provenance.sourceItemId, fixture.node);
+  assert.equal(exportedAsset.provenance.editorDocumentId, firstDownloadTimeline.id);
   mark("exported");
   assert.equal(
     await dialog
@@ -1432,6 +1400,11 @@ try {
       return { x, y, width, height };
     }));
   const boundPlayerBounds = await playerBounds();
+  const selectedSource = sourceTrack.locator('.cw-ws-clip[aria-pressed="true"]');
+  await dragHead(0.65);
+  assert.equal(await selectedSource.getAttribute("data-segment-id"), splitDocument.data.segments[1].id);
+  await dragHead(-0.4);
+  assert.equal(await selectedSource.getAttribute("data-segment-id"), splitDocument.data.segments[0].id);
   await assertClipPlayback(resultTrack, 1, 1.6);
   assert.deepEqual(await playerBounds(), boundPlayerBounds, "Switching clips keeps both players the same size");
   await assertClipPlayback(sourceTrack, 0, 0);
@@ -1479,9 +1452,10 @@ try {
     .first()
     .click({ position: { x: 20, y: 10 } });
   await dialog.getByLabel("Source playhead", { exact: true }).fill("1.6");
+  assert.equal(await selectedSource.getAttribute("data-segment-id"), splitDocument.data.segments[1].id);
   await sourceTrack
     .locator(".cw-ws-clip")
-    .nth(1)
+    .first()
     .click({ modifiers: ["Control"], position: { x: 20, y: 10 } });
   assert.equal(await sourceTrack.locator('[aria-pressed="true"]').count(), 2);
   await interactive();
@@ -1517,6 +1491,13 @@ try {
   const canvasTransform = await page
     .locator(".react-flow__viewport")
     .evaluate((el) => el.style.transform);
+  const zoomSlider = dialog.getByRole("slider", { name: "Timeline zoom" });
+  await zoomSlider.fill("3");
+  assert.ok(Math.abs(await sourceTrack.evaluate((el) => el.clientWidth) - laneWidth * 3) < 3);
+  await zoomSlider.press("ArrowRight");
+  assert.equal(await zoomSlider.inputValue(), "3.1");
+  await assertPlayheadAligned();
+  await zoomSlider.fill("1");
   await pane.hover();
   await page.keyboard.down("Control");
   await page.mouse.wheel(0, -350);
@@ -1831,6 +1812,8 @@ try {
     if (mode === "current") {
       const video = latestVideo(started);
       assert.ok(video.useKeyframePreviews);
+      assert.ok(video.prompt.includes("Expanded auto-save draft"));
+      assert.ok(!started.data.segments[0].promptOverride);
       const keyframe = started.data.runs.find((run) => run.id === video.frameReferenceRunIds[0]);
       assert.ok(keyframe?.keyframeOnly && keyframe.status === "succeeded");
       const sourcePlayhead = dialog.getByLabel("原片播放头", { exact: true });
@@ -2136,6 +2119,17 @@ try {
   await ruleClips.nth(1).click();
   assert.equal(await segmentRules.inputValue(), "Second segment only");
   await waitWorkshop((d) => !d.data.segments[0].rules && d.data.segments[1].rules === "Second segment only");
+  const applyRules = dialog.locator(".cw-ws-rules-actions button:first-child");
+  await ruleClips.first().click();
+  assert.ok(await applyRules.isDisabled());
+  await segmentRules.fill("Shared requirement");
+  await applyRules.click();
+  const updatedRules = await waitWorkshop((d) =>
+    d.data.segments[1].rules === "Second segment only\nShared requirement");
+  assert.equal(updatedRules.data.segments[0].rules, "Shared requirement");
+  await applyRules.click();
+  await interactive();
+  assert.equal((await workshop()).data.segments[1].rules, "Second segment only\nShared requirement");
   const crossSegment = await page.evaluate(async (projectId) => {
     const { request, json } = await import("/src/backend/api.ts");
     const root = `/creation/projects/${projectId}`;

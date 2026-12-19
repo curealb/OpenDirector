@@ -29,6 +29,7 @@ from opendirector.domain.creation.project import Project, ProjectSnapshot, ViewS
 from opendirector.domain.creation.validation import ContractError, validate_command
 from opendirector.domain.projects import ProjectError, identifier, project_name
 from opendirector.infrastructure import recycle
+from opendirector.infrastructure.agent_work import remove_project_work
 from opendirector.infrastructure.execution_scheduler import ExecutionScheduler
 from opendirector.infrastructure.creation_catalog import ProjectCatalog
 from opendirector.infrastructure.creation_commit_log import CommitLog
@@ -527,6 +528,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 receipt = self._make_record(command, manifest.head, before, [], source).receipt
                 db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
                 self.local.bump_project_fence(db, command.projectId, '', state='trashing')
+            recoverable = self.delete_mode == 'recycle_bin'
             try:
                 if self.delete_mode == 'recycle_bin':
                     recycle.remove(path, recoverable=True)
@@ -542,4 +544,6 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 raise ProjectError(str(error), 409, code='storage_unavailable') from error
             with self.local.lease_db_write() as db:
                 self.local.bump_project_fence(db, command.projectId, '', state='active')
+            if not recoverable:
+                remove_project_work(self.local.state_dir / 'agent-work', command.projectId)
             return receipt

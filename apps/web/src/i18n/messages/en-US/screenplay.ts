@@ -1,6 +1,6 @@
 export const screenplay = {
   "script.skillDescription":
-    "Adapt text into a screenplay, revise scenes, or review dialogue and continuity.",
+    "Preview a text storyboard with sources, check shot lists and sound cues, or adapt and review a screenplay.",
   "script.mode": "Script",
   "script.scenes": { one: "{count} scene", other: "{count} scenes" },
   "script.cast": { one: "{count} character", other: "{count} characters" },

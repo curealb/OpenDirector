@@ -176,9 +176,9 @@ def test_events_endpoint_resumes_from_the_cursor_the_viewer_sent(assistant, monk
     seen = []
     original = agent.RunEvents.follow
 
-    async def recorded(self, after=0):
+    async def recorded(self, after=0, **kwargs):
         seen.append(after)
-        async for item in original(self, after):
+        async for item in original(self, after, **kwargs):
             yield item
 
     monkeypatch.setattr(agent.RunEvents, 'follow', recorded)
@@ -321,8 +321,8 @@ def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gat
         attached = threading.Event()
         follow = agent.RunEvents.follow
 
-        async def observe(events, after=0):
-            async for chunk in follow(events, after):
+        async def observe(events, after=0, **kwargs):
+            async for chunk in follow(events, after, **kwargs):
                 yield chunk
                 attached.set()
 

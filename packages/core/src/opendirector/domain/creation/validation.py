@@ -2,12 +2,17 @@
 from typing import get_args
 from uuid import UUID
 
+from pydantic import Field
+
 from opendirector.domain.projects import ProjectError
 
+from .base import Contract, digest
 from .canvas import GroupCanvasItem, MediaCanvasItem, role_after
-from .commands import Command, ContractIssue, IssueCode
+from .commands import BatchPayload, Command, ContractIssue, IssueCode
 from .contract_messages import contract_text
+from .plan_guides import GUIDE_MISMATCH, invalid_guides
 from .project import ProjectSnapshot
+from .replacement_prompts import PICTURE_MISMATCH, invalid_pictures
 
 
 class ContractError(ValueError):
@@ -23,6 +28,12 @@ class ContractError(ValueError):
         return cls(code, str(error), object_id)
 
 
+class BatchPreview(Contract):
+    projectId: UUID = Field(description='Project that owns the preview.')
+    eventCursor: int = Field(strict=True, ge=0, description='Project event cursor at preview time.')
+    payload: BatchPayload = Field(description='Exact ordered operations for confirmation.')
+
+
 def validate_command(command: Command, project: ProjectSnapshot):
     """Validate scope, versions and role intent; C03/C06 execute and persist.
 
@@ -31,6 +42,10 @@ def validate_command(command: Command, project: ProjectSnapshot):
     """
     if command.projectId != project.project.id:
         raise ContractError('missing_object', 'Command belongs to a different project')
+    if command.type == 'creation.batch' and command.expectedPreview is not None:
+        current = BatchPreview(projectId=command.projectId, eventCursor=project.eventCursor, payload=command.payload)
+        if digest(current) != command.expectedPreview:
+            raise ContractError('preview_expired', contract_text('preview_expired'), command.projectId)
     index = {('project', project.project.id): project.project}
     for kind, collection in [('asset', project.assets), ('generation_spec', project.generationSpecs),
         ('reference', project.references), ('canvas_item', project.canvasItems),
@@ -109,12 +124,24 @@ def validate_command(command: Command, project: ProjectSnapshot):
 
 
 def validate_published_plans(command: Command, before: ProjectSnapshot, after: ProjectSnapshot) -> None:
+    invalid = invalid_pictures(after)
+    if invalid:
+        previous = invalid_pictures(before)
+        for key, binding in invalid.items():
+            if previous.get(key) != binding:
+                raise ContractError('reference_invalid', PICTURE_MISMATCH, key)
     old_plans = {item.id: item for item in before.canvasItems if isinstance(item, GroupCanvasItem) and item.runPlan}
     publication = command.payload.groupId if command.type == 'group.publishRun' else None
     for item in after.canvasItems:
         if isinstance(item, GroupCanvasItem) and item.runPlan is not None:
             if item.id not in old_plans and item.id != publication:
                 raise ContractError('role_restricted', '请使用发布命令生成已发布计划。', item.id)
+    invalid = invalid_guides(after)
+    if invalid:
+        previous = invalid_guides(before)
+        for key, binding in invalid.items():
+            if key not in previous or binding != previous[key]:
+                raise ContractError('reference_invalid', GUIDE_MISMATCH, key)
     if not old_plans:
         return
     old_items = {item.id: item for item in before.canvasItems}

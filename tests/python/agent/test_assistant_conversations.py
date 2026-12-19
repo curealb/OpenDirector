@@ -2,7 +2,9 @@ import asyncio
 from opendirector.agent import conversations as disk_store
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import shutil
 import threading
 import time
 from uuid import UUID, uuid4, uuid5
@@ -13,7 +15,7 @@ import pytest
 from opendirector.agent.budget import estimate_context
 from opendirector.agent.decisions import AskUserInput, UpdatePlanInput
 from opendirector.agent.native import NativeRuntime
-from opendirector.infrastructure import local_projects
+from opendirector.infrastructure import local_projects, recycle
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
@@ -54,7 +56,11 @@ def assistant(tmp_path, monkeypatch):
     from opendirector.infrastructure.model_configs import ModelConfigs
     config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
               'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args: dict(config))
+
+    def resolve(self, config_id, kind):
+        return dict(config, id=str(config_id) if config_id not in (None, 'None', '') else config['id'])
+
+    monkeypatch.setattr(ModelConfigs, 'resolve', resolve)
     with TestClient(create_app(LocalProjects(tmp_path)), headers={
         'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
         pid = str(uuid4())
@@ -70,6 +76,60 @@ def send(client, path, conversation_id, text, headers=None, turn_id=None):
         'runtime': 'default', 'conversationId': conversation_id, 'text': text})
     assert response.status_code == 200, response.text
     return response
+
+
+def test_agent_turns_use_the_runtime_work_root(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    seen = {}
+
+    async def stream(self, run):
+        seen.update(root=run.runtime_root, turn=run.turn_id, work=run.work_directory())
+        yield {'type': 'delta', 'text': 'ok'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    cid = client.get(path).json()['conversationId']
+    events = frames(send(client, path, cid, 'hello'))
+    assert events[-1]['conversation']['messages'][-1]['status'] == 'complete'
+    root = tmp_path / '.opendirector' / 'agent-work'
+    project_id = path.rsplit('/', 2)[-2]
+    assert seen['root'] == root
+    assert seen['work'] == root / project_id / str(seen['turn']) / 'work'
+    assert not list(tmp_path.glob('projects/*/agent-runs/*/work'))
+    conversations = next(tmp_path.glob('projects/*/agent-runs/conversations'))
+    assert (conversations / 'index.json').is_file()
+    assert (conversations / f'{cid}.json').is_file()
+
+
+def test_agent_turns_prune_old_runtime_work(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    project = next(tmp_path.glob('projects/*'))
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    scope = runtime_root / path.rsplit('/', 2)[-2]
+    stamps = []
+    for index in range(22):
+        turn = uuid4()
+        work = scope / str(turn) / 'work'
+        work.mkdir(parents=True)
+        trace = project / 'agent-runs' / f'{turn}.pi.jsonl'
+        trace.parent.mkdir(exist_ok=True)
+        trace.write_text('{}', encoding='utf-8')
+        stamp = time.time() - 1000 + index
+        stamps.append((stamp, str(turn)))
+        for item in (work, work.parent, trace):
+            os.utime(item, (stamp, stamp))
+
+    async def stream(self, run):
+        yield {'type': 'delta', 'text': 'ok'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    cid = client.get(path).json()['conversationId']
+    frames(send(client, path, cid, 'hello'))
+    removed = [turn for _, turn in sorted(stamps)[:2]]
+    assert not any((scope / turn).exists() for turn in removed)
+    timing_only = len(list((project / 'agent-runs' / 'timing').glob('*.json')))
+    assert len([item for item in scope.iterdir() if item.is_dir()]) == 20 - timing_only
+    state = json.loads((scope / 'prune-state.json').read_text(encoding='utf-8'))
+    assert state['removedTurns'] == 2 + timing_only
 
 
 def test_a_replaced_reply_streams_and_persists_the_final_text(assistant, monkeypatch, tmp_path):
@@ -882,7 +942,7 @@ time.sleep(6)
         end = frames(pending.result(timeout=3))[-1]
         assert end['type'] == 'end' and 'may still be running' in end['error']
         assert [('/T' in cmd, '/F' in cmd) for cmd in signals] == [(True, False), (True, True)]
-    saved = client.get(path).json()
+    saved = client.get(path, headers={'Accept-Language': 'en-US'}).json()
     assert not saved.get('activeTurnId')
     reply = saved['messages'][-1]
     assert reply['status'] == 'interrupted' and reply['text'] == 'partial'
@@ -937,11 +997,11 @@ def test_sse_disconnect_keeps_the_run_and_a_new_stream_resumes_it(assistant, mon
         yield {'type': 'delta', 'text': '，返回后完成'}
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
     follow, calls = agent.RunEvents.follow, []
-    async def counted(self, after=0):
+    async def counted(self, after=0, **kwargs):
         calls.append(self)
         if len(calls) > 1:
             attached.set()
-        async for item in follow(self, after):
+        async for item in follow(self, after, **kwargs):
             yield item
     monkeypatch.setattr(agent.RunEvents, 'follow', counted)
     turn_id = str(uuid4())
@@ -2021,3 +2081,763 @@ def test_context_budget_does_not_resume_native_session_after_trimming(assistant,
     send(client, path, cid, 'c' * 2500)
 
     assert resumed == [None, None, None]
+
+
+@pytest.mark.parametrize('sender,reader', [('zh-CN', 'en-US'), ('en-US', 'zh-CN')])
+@pytest.mark.parametrize('mode', ['auto', 'ask'])
+def test_turn_failure_follows_reader_language(assistant, monkeypatch, sender, reader, mode):
+    client, path, _ = assistant
+    turn_id = str(uuid4())
+    started = threading.Event()
+    attached = threading.Event()
+    follow = agent.RunEvents.follow
+
+    async def observe(self, after=0, *, language=None):
+        if language == reader:
+            attached.set()
+        async for frame in follow(self, after, language=language):
+            yield frame
+
+    async def fail(self, run):
+        yield {'type': 'delta', 'text': 'partial'}
+        started.set()
+        assert await asyncio.to_thread(attached.wait, 5)
+        raise agent.ProjectError('请登录 CLI。', 401, code='agent_cli_login')
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', fail)
+    monkeypatch.setattr(agent.RunEvents, 'follow', observe)
+    with ThreadPoolExecutor() as pool:
+        request = pool.submit(client.post, path + '/turns', headers={'Accept-Language': sender},
+                              json={'id': turn_id, 'runtime': 'codex', 'mode': mode, 'text': 'write'})
+        assert started.wait(5)
+        watcher = client.get(path + f'/turns/{turn_id}/events', headers={'Accept-Language': reader})
+        original = request.result()
+    for language, response in ((reader, watcher), (sender, original)):
+        end = frames(response)[-1]
+        assert end['type'] == 'end'
+        conversation = client.get(path, headers={'Accept-Language': language}).json()
+        saved = conversation['messages'][-1]
+        if mode == 'ask':
+            assert conversation['tasks'][0]['error'] == end['conversation']['tasks'][0]['error'] == saved['error']
+        assert saved == end['conversation']['messages'][-1]
+        assert saved['errorCode'] == 'agent_cli_login' and saved['text'] == 'partial'
+        assert saved['error'] == end['error']
+        assert ('请登录 CLI。' if language == 'zh-CN' else 'not signed in') in saved['error']
+        assert '_errorStatus' not in saved and '_failure' not in end
+
+
+def _memory_wait(predicate, timeout=8.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def _memory_project(client, name):
+    pid = str(uuid4())
+    root = f'/api/creation/projects/{pid}'
+    response = client.post(root + '/commands', json={'type': 'project.create', 'projectId': pid,
+        'commandId': str(uuid4()), 'payload': {'name': name}})
+    assert response.status_code == 200 and response.json()['status'] == 'applied', response.text
+    assert client.post(root + '/open').status_code == 200
+    return root
+
+
+def _memory_directory(tmp_path, root):
+    project_id = UUID(root.rsplit('/', 1)[1])
+    for folder in (tmp_path / 'projects').iterdir():
+        if folder.is_dir() and (folder / 'project.json').is_file():
+            manifest = json.loads((folder / 'project.json').read_text(encoding='utf-8'))
+            if str(manifest.get('id')) == str(project_id):
+                return folder, project_id
+    raise AssertionError('project directory missing')
+
+
+def _memory_store(directory):
+    from opendirector.infrastructure.memory_store import MemoryStore
+    return MemoryStore(directory)
+
+
+def _memory_events(store):
+    if not store.events_path.is_file():
+        return []
+    events = []
+    for line in store.events_path.read_text(encoding='utf-8').split('\n'):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            events.append(value)
+    return events
+
+
+def _memory_records(directory):
+    from opendirector.agent.memory import fold
+    return fold(_memory_store(directory).read_versions()[0])
+
+
+def _seed_preference(directory, project_id, text='image → Model X'):
+    from opendirector.domain.memory import MemoryEvidence, MemoryRecord, MemoryScope
+    record = MemoryRecord(
+        seq=1,
+        id=uuid4(),
+        projectId=project_id,
+        kind='preference',
+        status='active',
+        scope=MemoryScope(),
+        subject='model.image',
+        text=text,
+        summary=text,
+        evidence=(MemoryEvidence(
+            turnId=uuid4(),
+            conversationId=uuid5(project_id, 'assistant'),
+            configFingerprint='sha256:' + 'a' * 64,
+            source='preference-change',
+        ),),
+        confidence=0.9,
+        source='test',
+        createdAt='2026-01-01T00:00:00Z',
+        updatedAt='2026-01-01T00:00:00Z',
+    )
+    _memory_store(directory).append_record(record)
+    return record
+
+
+def _memory_turn(client, path, conversation_id, text, **extra):
+    response = client.post(path + '/turns', json={
+        'id': extra.pop('turn_id', str(uuid4())),
+        'runtime': 'default',
+        'conversationId': conversation_id,
+        'text': text,
+        **extra,
+    })
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_memory_off_creates_no_sidecar_and_shadow_matches_off_context(assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    root_a = _memory_project(client, f'Memory Off {uuid4().hex[:8]}')
+    root_b = _memory_project(client, f'Memory Shadow {uuid4().hex[:8]}')
+    root_c = _memory_project(client, f'Memory Unused {uuid4().hex[:8]}')
+    dir_a, pid_a = _memory_directory(tmp_path, root_a)
+    dir_b, pid_b = _memory_directory(tmp_path, root_b)
+    _seed_preference(dir_a, pid_a)
+    _seed_preference(dir_b, pid_b)
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'off')
+    assert client.post(root_a + '/open').status_code == 200
+    cid_a = client.get(root_a + '/assistant').json()['conversationId']
+    _memory_turn(client, root_a + '/assistant', cid_a, 'hello off')
+    off_context = contexts[-1]
+    records_a = _memory_store(dir_a).records_path.read_bytes()
+    assert list((dir_a / 'memory' / 'journal').iterdir()) == []
+    assert not (dir_a / 'memory' / 'state.json').exists()
+    assert not (dir_a / 'memory' / 'events.jsonl').exists()
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    assert client.post(root_b + '/open').status_code == 200
+    cid_b = client.get(root_b + '/assistant').json()['conversationId']
+    _memory_turn(client, root_b + '/assistant', cid_b, 'hello off')
+    shadow_context = contexts[-1]
+    assert json.dumps(shadow_context, ensure_ascii=False, sort_keys=True) == json.dumps(
+        off_context, ensure_ascii=False, sort_keys=True)
+    assert '<memory' not in json.dumps(shadow_context, ensure_ascii=False)
+    assert _memory_store(dir_a).records_path.read_bytes() == records_a
+    store_b = _memory_store(dir_b)
+    assert _memory_wait(lambda: len(store_b.read_journal(cid_b)[0]) == 1)
+    envelope_events = [event for event in _memory_events(store_b) if event.get('type') == 'shadow_envelope']
+    assert len(envelope_events) == 1
+    assert envelope_events[0]['injected'] is False
+    assert envelope_events[0]['bytes'] > 0
+    assert envelope_events[0]['records'] == 1
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'off')
+    dir_c, _ = _memory_directory(tmp_path, root_c)
+    assert client.post(root_c + '/open').status_code == 200
+    cid_c = client.get(root_c + '/assistant').json()['conversationId']
+    _memory_turn(client, root_c + '/assistant', cid_c, 'plain off')
+    assert not (dir_c / 'memory').exists()
+
+
+def test_memory_shadow_extracts_signals_without_modifying_context_or_conversation(assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Shadow Signals {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    turn_id = str(uuid4())
+    response = _memory_turn(client, path, cid, '记住：wide shots', turn_id=turn_id,
+                            modelSelections={'image': 'cfg-a'})
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    assert '<memory' not in json.dumps(contexts[-1], ensure_ascii=False)
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        store.read_state().counts.active >= 1 and
+                        store.read_state().counts.candidate >= 1)
+    index = _memory_records(directory)
+    preferences = [item for item in index.records.values() if item.kind == 'preference']
+    remembers = [item for item in index.records.values() if item.kind == 'fact']
+    assert len(preferences) == 1 and preferences[0].status == 'active'
+    assert preferences[0].subject == 'model.image' and 'cfg-a' in preferences[0].text
+    assert len(remembers) == 1 and remembers[0].status == 'candidate'
+    assert remembers[0].text == 'wide shots'
+    journal, corrupt = store.read_journal(cid)
+    assert not corrupt and len(journal) == 1
+    assert (journal[0].turnId, journal[0].status) == (UUID(turn_id), 'complete')
+    assert journal[0].preferences == {'image': {'modelConfigId': 'cfg-a', 'modelName': None}}
+    state = store.read_state()
+    assert state.conversations[cid].lastTurnId == UUID(turn_id)
+    assert state.conversations[cid].journalEvents == 1
+    saved_user = next(item for item in client.get(path).json()['messages'] if item['role'] == 'user')
+    assert saved_user['text'] == '记住：wide shots'
+    disk = json.loads((directory / 'agent-runs' / 'conversations' / f'{cid}.json').read_text(encoding='utf-8'))
+    assert all('<memory' not in str(item.get('text', '')) for item in disk['messages'])
+    follow_up = _memory_turn(client, path, cid, 'plain follow up')
+    assert frames(follow_up)[-1]['conversation']['messages'][-1]['status'] == 'complete'
+    assert '<memory' not in json.dumps(contexts[-1], ensure_ascii=False)
+    assert _memory_wait(lambda: any(event.get('type') == 'shadow_envelope'
+                                    for event in _memory_events(store)))
+    shadow_events = [event for event in _memory_events(store) if event.get('type') == 'shadow_envelope']
+    assert shadow_events and shadow_events[-1]['injected'] is False
+    assert shadow_events[-1]['records'] == 1 and shadow_events[-1]['bytes'] > 0
+
+
+def test_memory_auto_injects_envelope_before_user_text_and_does_not_persist_it(assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Auto {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _memory_turn(client, path, cid, '记住：candidate only', modelSelections={'image': 'cfg-a'})
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        store.read_state().counts.active == 1 and
+                        store.read_state().counts.candidate == 1)
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    turn_id = str(uuid4())
+    response = _memory_turn(client, path, cid, 'next cut', turn_id=turn_id,
+                            modelSelections={'video': 'cfg-v'})
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    content = contexts[-1][-1]['content']
+    assert content.startswith('<memory version="sha256:')
+    assert 'image → cfg-a' in content
+    assert 'candidate only' not in content
+    assert '</memory>\n\nnext cut\nUser model preferences for this turn: ' in content
+    assert content.index('</memory>') < content.index('next cut') < content.index('User model preferences')
+    messages = client.get(path).json()['messages']
+    user_turns = [item for item in messages if item['role'] == 'user']
+    assert user_turns[-1]['text'] == 'next cut'
+    disk = json.loads((directory / 'agent-runs' / 'conversations' / f'{cid}.json').read_text(encoding='utf-8'))
+    assert '<memory' not in json.dumps(disk, ensure_ascii=False)
+    timing = json.loads((directory / 'agent-runs' / 'timing' / f'{turn_id}.json').read_text(encoding='utf-8'))
+    assert timing['summary']['contextBudget']['reserve'] > 0
+    assert timing['summary']['contextBudget']['reserve'] <= 2048
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        store.read_state().conversations.get(cid) is not None and
+                        store.read_state().conversations[cid].lastInjectedVersion is not None)
+    auto_events = [event for event in _memory_events(store) if event.get('type') == 'auto_envelope']
+    assert auto_events and auto_events[-1]['injected'] is True
+
+
+def test_memory_auto_does_not_schedule_injected_event_when_context_budget_fails(
+        assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = _memory_project(client, f'Memory Auto Budget {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    _seed_preference(directory, pid)
+    cid = client.get(path).json()['conversationId']
+    recorded = []
+    arrived = threading.Event()
+
+    def record(self, project_id, event):
+        recorded.append(event)
+        arrived.set()
+
+    monkeypatch.setattr(agent.Conversations, 'record_memory_event', record)
+    last = 'budget failure turn'
+    bare = estimate_context([{'role': 'user', 'content': last}]).bytes
+    monkeypatch.setenv('OPENDIRECTOR_CONTEXT_BUDGET_BYTES', str(bare))
+    turn_id = str(uuid4())
+    response = _memory_turn(client, path, cid, last, turn_id=turn_id)
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'interrupted'
+    assert reply['errorCode'] == 'context_budget_exceeded'
+    assert contexts == []
+    arrived.wait(0.5)
+    assert not [event for event in recorded
+                if event.get('type') == 'auto_envelope' and event.get('turnId') == turn_id]
+
+
+def test_memory_auto_does_not_schedule_envelope_event_when_prefix_is_empty(
+        assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = _memory_project(client, f'Memory Auto Empty {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, _ = _memory_directory(tmp_path, root)
+    _memory_store(directory).ensure()
+    cid = client.get(path).json()['conversationId']
+    recorded = []
+    arrived = threading.Event()
+
+    def record(self, project_id, event):
+        recorded.append(event)
+        arrived.set()
+
+    monkeypatch.setattr(agent.Conversations, 'record_memory_event', record)
+    turn_id = str(uuid4())
+    response = _memory_turn(client, path, cid, 'empty memory turn', turn_id=turn_id)
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    assert '<memory' not in contexts[-1][-1]['content']
+    arrived.wait(0.5)
+    assert not [event for event in recorded
+                if event.get('type') == 'auto_envelope' and event.get('turnId') == turn_id]
+
+
+def test_memory_conversation_delete_does_not_recreate_a_trashed_project(
+        assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Delete Trash {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _seed_preference(directory, pid)
+    store = _memory_store(directory)
+    monkeypatch.setattr(recycle, 'recyclable', lambda path: False)
+    monkeypatch.setattr(recycle, 'remove', lambda path, *, recoverable: shutil.rmtree(path))
+    store.lock.acquire(timeout=0)
+    pool = ThreadPoolExecutor()
+    try:
+        pending = pool.submit(client.delete, path + f'/conversations/{cid}')
+        time.sleep(0.2)
+        assert not pending.done()
+        session = client.headers['X-OpenDirector-Session']
+        assert client.delete('/api/creation/sessions/' + session).status_code == 200
+        revision = client.get(root).json()['project']['revision']
+        trashed = client.post(root + '/commands', json={
+            'type': 'project.trash',
+            'commandId': str(uuid4()),
+            'projectId': str(pid),
+            'payload': {},
+            'expectedVersions': [{'objectType': 'project', 'id': str(pid), 'revision': revision}],
+        })
+        assert trashed.status_code == 200, trashed.text
+        assert trashed.json()['status'] != 'rejected', trashed.text
+        assert not directory.exists()
+    finally:
+        store.lock.release()
+    result = pending.result(timeout=10)
+    pool.shutdown()
+    assert result.status_code in {404, 409}
+    time.sleep(0.2)
+    assert not directory.exists()
+
+
+def test_memory_config_change_downgrades_active_record_on_next_extraction(assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Config {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _memory_turn(client, path, cid, 'first preference', modelId=str(uuid4()),
+                 modelSelections={'image': 'cfg-a'})
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: store.read_state() is not None and store.read_state().counts.active >= 1)
+    first_fingerprint = store.read_state().configFingerprint
+    assert first_fingerprint and first_fingerprint.startswith('sha256:')
+    _memory_turn(client, path, cid, 'second plain turn', modelId=str(uuid4()))
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        store.read_state().configFingerprint not in {None, first_fingerprint} and
+                        all(item.status == 'candidate'
+                            for item in _memory_records(directory).records.values()))
+    response = client.get(root + '/memory')
+    assert response.status_code == 200
+    body = response.json()
+    assert body['stats']['configFingerprint'] == store.read_state().configFingerprint
+    preference = next(row for row in body['records'] if row['kind'] == 'preference')
+    assert preference['status'] == 'candidate'
+    assert preference['configMismatch'] is True
+
+
+def test_memory_asset_delete_reconciles_tombstone_and_read_reports_missing(assistant, monkeypatch, tmp_path):
+    client, _, contexts = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Asset {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+
+    async def publish(self, run):
+        receipt = await self.business.execute(run.project_id, run.turn_id, run.session,
+            'write', 'execute_command',
+            {'type': 'asset.writeText', 'payload': {'name': 'shot.md', 'text': 'wide shot'}},
+            [], run.config)
+        assert receipt['status'] == 'applied'
+        yield {'type': 'delta', 'text': 'Written'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', publish)
+    response = _memory_turn(client, path, cid, 'write an asset')
+    assert frames(response)[-1]['conversation']['messages'][-1]['status'] == 'complete'
+    assert _memory_wait(lambda: any(item.kind == 'fact' and item.status == 'active'
+                                    for item in _memory_records(directory).records.values()))
+    snapshot = client.get(root).json()
+    asset = snapshot['assets'][0]
+    active = next(item for item in _memory_records(directory).records.values()
+                  if item.kind == 'fact' and item.status == 'active')
+    assert active.evidence[0].assetRef.assetId == UUID(asset['id'])
+    assert active.evidence[0].assetRef.fingerprint == asset['fingerprint']
+    preview = client.post(root + '/asset-delete-preview', json={
+        'assetIds': [asset['id']], 'clearHistory': True,
+    }).json()
+    assert preview['canDelete']
+    deleted = client.post(root + '/commands', json={
+        'type': 'asset.delete', 'commandId': str(uuid4()), 'projectId': str(pid),
+        'payload': {'assetIds': [asset['id']], 'clearHistory': preview['clearsAllUndoRedo']},
+        'expectedVersions': [{'objectType': 'asset', 'id': asset['id'], 'revision': asset['revision']}],
+        'expectedPreview': preview['fingerprint'],
+    }).json()
+    assert deleted['status'] == 'applied', deleted
+    before_next = client.get(root + '/memory').json()
+    row = next(item for item in before_next['records'] if item['id'] == str(active.id))
+    assert row['status'] == 'active' and row['validity'] == 'missing'
+    assert _memory_records(directory).records[str(active.id)].status == 'active'
+
+    async def simple(self, run):
+        yield {'type': 'delta', 'text': 'ok'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', simple)
+    _memory_turn(client, path, cid, 'continue after delete')
+    assert _memory_wait(lambda: _memory_records(directory).records[str(active.id)].status == 'tombstone')
+    after = client.get(root + '/memory').json()
+    row = next(item for item in after['records'] if item['id'] == str(active.id))
+    assert row['status'] == 'tombstone' and row['validity'] == 'missing'
+
+
+def test_memory_conversation_delete_removes_journal_and_state_cursor(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Delete {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _memory_turn(client, path, cid, '记住：keep this project record')
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        cid in store.read_state().conversations and
+                        store.journal_path(cid).is_file())
+    records_before = _memory_records(directory).records
+    assert records_before
+    deleted = client.delete(path + f'/conversations/{cid}')
+    assert deleted.status_code == 200, deleted.text
+    assert not store.journal_path(cid).exists()
+    state = store.read_state()
+    assert cid not in state.conversations
+    assert set(_memory_records(directory).records) == set(records_before)
+    response = client.get(root + '/memory')
+    assert response.status_code == 200
+    assert {row['id'] for row in response.json()['records']} == {str(key) for key in records_before}
+
+
+def test_memory_off_conversation_delete_leaves_existing_journal_untouched(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Off Delete {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _memory_turn(client, path, cid, '记住：keep this journal')
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        cid in store.read_state().conversations and
+                        store.journal_path(cid).is_file() and
+                        any(event.get('type') == 'extract' and event.get('conversationId') == str(cid)
+                            for event in _memory_events(store)))
+    before = {item.relative_to(store.directory).as_posix(): item.read_bytes()
+              for item in store.directory.rglob('*') if item.is_file()}
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'off')
+    deleted = client.delete(path + f'/conversations/{cid}')
+    assert deleted.status_code == 200, deleted.text
+    after = {item.relative_to(store.directory).as_posix(): item.read_bytes()
+             for item in store.directory.rglob('*') if item.is_file()}
+    assert after == before
+    assert store.journal_path(cid).is_file()
+    state = store.read_state()
+    assert cid in state.conversations
+
+
+def test_memory_shadow_reply_does_not_wait_for_the_memory_lock(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Lock Reply {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _seed_preference(directory, pid)
+    store = _memory_store(directory)
+    store.lock.acquire(timeout=0)
+    try:
+        started = time.monotonic()
+        response = _memory_turn(client, path, cid, 'reply with held memory lock')
+        elapsed = time.monotonic() - started
+        reply = frames(response)[-1]['conversation']['messages'][-1]
+        assert reply['status'] == 'complete'
+        assert elapsed < 5
+        assert not any(event.get('type') == 'shadow_envelope' for event in _memory_events(store))
+    finally:
+        store.lock.release()
+    assert _memory_wait(lambda: any(
+        event.get('type') == 'shadow_envelope' and event.get('records') == 1
+        for event in _memory_events(store)
+    ))
+
+
+def test_memory_event_task_does_not_recreate_a_trashed_project(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Trash Event {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _seed_preference(directory, pid)
+    store = _memory_store(directory)
+    store.lock.acquire(timeout=0)
+    try:
+        response = _memory_turn(client, path, cid, 'reply with held memory lock')
+        reply = frames(response)[-1]['conversation']['messages'][-1]
+        assert reply['status'] == 'complete'
+        time.sleep(0.2)
+        assert not any(event.get('type') == 'shadow_envelope' for event in _memory_events(store))
+        monkeypatch.setattr(recycle, 'recyclable', lambda path: False)
+        monkeypatch.setattr(recycle, 'remove', lambda path, *, recoverable: shutil.rmtree(path))
+        session = client.headers['X-OpenDirector-Session']
+        assert client.delete('/api/creation/sessions/' + session).status_code == 200
+        revision = client.get(root).json()['project']['revision']
+        trashed = client.post(root + '/commands', json={
+            'type': 'project.trash',
+            'commandId': str(uuid4()),
+            'projectId': str(pid),
+            'payload': {},
+            'expectedVersions': [{'objectType': 'project', 'id': str(pid), 'revision': revision}],
+        })
+        assert trashed.status_code == 200, trashed.text
+        assert trashed.json()['status'] != 'rejected', trashed.text
+        assert not directory.exists()
+    finally:
+        store.lock.release()
+    time.sleep(0.3)
+    assert not directory.exists()
+
+
+def test_memory_conversation_delete_waits_for_memory_lock_without_holding_catalog_lock(
+        assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Delete Lock {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _seed_preference(directory, pid)
+    store = _memory_store(directory)
+    store.lock.acquire(timeout=0)
+    pool = ThreadPoolExecutor()
+    try:
+        pending = pool.submit(client.delete, path + f'/conversations/{cid}')
+        time.sleep(0.2)
+        started = time.monotonic()
+        draft = client.put(path + '/draft', json={'draft': 'Concurrent edit'})
+        elapsed = time.monotonic() - started
+        assert draft.status_code == 200, draft.text
+        assert elapsed < 5
+        assert not pending.done()
+    finally:
+        store.lock.release()
+    deleted = pending.result(timeout=10)
+    pool.shutdown()
+    assert deleted.status_code == 200, deleted.text
+    assert not store.journal_path(cid).exists()
+
+
+def test_memory_off_does_not_compute_config_fingerprint(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'off')
+    from opendirector.agent import memory as agent_memory
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('fingerprint must not run when memory is off')
+
+    monkeypatch.setattr(agent_memory, 'turn_config_fingerprint', forbidden)
+    root = _memory_project(client, f'Memory Off Fingerprint {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, _ = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    response = _memory_turn(client, path, cid, 'off turn skips fingerprint')
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    assert not (directory / 'memory').exists()
+
+
+@pytest.mark.parametrize('mode', ['shadow', 'auto'])
+@pytest.mark.parametrize('entry', ['memory', 'journal'])
+def test_memory_invalid_sidecar_path_does_not_block_conversation_delete(
+        assistant, monkeypatch, tmp_path, mode, entry):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', mode)
+    root = _memory_project(client, f'Memory Delete Link {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, _ = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    target = tmp_path / f'outside-delete-{mode}-{entry}'
+    target.mkdir()
+    try:
+        if entry == 'memory':
+            (directory / 'memory').symlink_to(target, target_is_directory=True)
+        else:
+            (directory / 'memory').mkdir()
+            (directory / 'memory' / 'journal').symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip('the platform does not create symbolic links for this user')
+    deleted = client.delete(path + f'/conversations/{cid}')
+    assert deleted.status_code == 200, deleted.text
+    assert cid not in {item['id'] for item in deleted.json()['items']}
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize('mode', ['shadow', 'auto'])
+def test_memory_symlink_does_not_abort_turn(assistant, monkeypatch, tmp_path, mode):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', mode)
+    root = _memory_project(client, f'Memory Symlink {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, _ = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    target = tmp_path / f'outside-{mode}'
+    target.mkdir()
+    (directory / 'memory').symlink_to(target, target_is_directory=True)
+    response = _memory_turn(client, path, cid, f'continue with symlink {mode}')
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    assert list(target.iterdir()) == []
+
+
+def test_memory_extraction_timeout_preempts_worker_without_late_writes(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Preempt {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    _seed_preference(directory, pid)
+    store = _memory_store(directory)
+    from opendirector.agent import memory as agent_memory
+    monkeypatch.setattr(agent_memory, 'EXTRACTION_TIMEOUT_SECONDS', 0.2)
+    before = store.records_path.read_bytes()
+    store.lock.acquire(timeout=0)
+    try:
+        started = time.monotonic()
+        response = _memory_turn(client, path, cid, 'timeout while memory lock is held')
+        elapsed = time.monotonic() - started
+        reply = frames(response)[-1]['conversation']['messages'][-1]
+        assert reply['status'] == 'complete'
+        assert elapsed < 5
+        time.sleep(0.5)
+        assert store.records_path.read_bytes() == before
+        assert not store.state_path.exists()
+        assert store.read_journal(cid) == ([], False)
+    finally:
+        store.lock.release()
+    assert _memory_wait(lambda: any(
+        event.get('type') == 'extract_error' and event.get('error') == 'TimeoutError'
+        for event in _memory_events(store)
+    ))
+    time.sleep(0.2)
+    assert store.records_path.read_bytes() == before
+    assert not store.state_path.exists()
+    assert store.read_journal(cid) == ([], False)
+
+
+def test_memory_extraction_timeout_does_not_affect_reply(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Timeout {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    from opendirector.agent import memory as agent_memory
+    monkeypatch.setattr(agent_memory, 'EXTRACTION_TIMEOUT_SECONDS', 0.005)
+
+    def slow_memory(self, *args, **kwargs):
+        time.sleep(0.05)
+        return None
+
+    monkeypatch.setattr(agent.Conversations, 'record_memory', slow_memory)
+    response = _memory_turn(client, path, cid, 'plain timeout turn')
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: any(
+        event.get('type') == 'extract_error' and event.get('error') == 'TimeoutError'
+        for event in _memory_events(store)
+    ))
+
+
+def test_memory_extraction_error_does_not_affect_reply(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Error {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+    from opendirector.agent import memory as agent_memory
+
+    def explode(*args, **kwargs):
+        raise RuntimeError('boom')
+
+    monkeypatch.setattr(agent_memory, 'record_turn', explode)
+    response = _memory_turn(client, path, cid, 'plain error turn')
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'complete'
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: any(
+        event.get('type') == 'extract_error'
+        and 'RuntimeError: boom' in event.get('error', '')
+        for event in _memory_events(store)
+    ))
+
+
+def test_memory_extraction_skips_incomplete_turn_records(assistant, monkeypatch, tmp_path):
+    client, _, _ = assistant
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = _memory_project(client, f'Memory Incomplete {uuid4().hex[:8]}')
+    path = root + '/assistant'
+    directory, pid = _memory_directory(tmp_path, root)
+    cid = client.get(path).json()['conversationId']
+
+    async def interrupted(self, run):
+        yield {'type': 'delta', 'text': 'partial'}
+        raise RuntimeError('stream failed')
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', interrupted)
+    response = _memory_turn(client, path, cid, '记住：must not extract')
+    reply = frames(response)[-1]['conversation']['messages'][-1]
+    assert reply['status'] == 'interrupted'
+    store = _memory_store(directory)
+    assert _memory_wait(lambda: store.read_state() is not None and
+                        cid in store.read_state().conversations)
+    journal, corrupt = store.read_journal(cid)
+    assert not corrupt and len(journal) == 1 and journal[0].status == 'interrupted'
+    assert store.read_versions() == ([], False)
+    assert store.read_state().counts.active == 0
+    assert store.read_state().counts.candidate == 0

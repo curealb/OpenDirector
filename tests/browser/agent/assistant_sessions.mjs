@@ -746,10 +746,29 @@ try {
   const review = panel.getByRole("button", { name: "审稿", exact: true });
   await review.waitFor();
   await editor.click();
+  await panel.locator("[data-pending-references]").waitFor({ state: "hidden" });
+  await until(
+    () => editor.evaluate((element) =>
+      element.isContentEditable && element.getAttribute("aria-disabled") !== "true"),
+    Boolean,
+    "The editor must be editable after inserting the pending reference",
+  );
+  await editor.focus();
+  await until(
+    () => editor.evaluate((element) => element === document.activeElement),
+    Boolean,
+    "The editor must regain focus after inserting the pending reference",
+  );
   const chip = editor.locator("[data-reference]");
   const originalChip = await chip.getAttribute("data-reference");
   const updatedScript = script.replace("明天见", "周日见");
   await page.keyboard.insertText("请重点看时间。");
+  await until(
+    () => editorText(),
+    (text) => text.includes("请重点看时间。"),
+    "The typed draft must be written into the editor",
+  );
+  assert.match(await editorText(), /请重点看时间/);
   await page.locator(".cw-script-card").click();
   await page.getByRole("button", { name: "展开编辑", exact: true }).click();
   await page.getByRole("button", { name: "编辑本场", exact: true }).click();

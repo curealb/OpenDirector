@@ -56,7 +56,9 @@ def validate_intent(intent, kinds, *, submitting, model='', default='1080P'):
     if mode not in {'edit', 'extend'}:
         return
     media = [kind for kind in kinds if kind != 'text']
-    if (media and media != ['video']) or (submitting and not media):
+    allowed = {'video', 'image', 'audio'} if mode == 'edit' else {'video'}
+    if (any(kind not in allowed for kind in media) or media.count('video') > 1
+            or submitting and 'video' not in media):
         raise ProjectError('视频编辑和续写需要一个源视频。', 422, code='happywan_source')
     if ratio is not None:
         raise ProjectError('HappyWan 视频编辑和续写使用自适应画幅。', 422, code='happywan_options')

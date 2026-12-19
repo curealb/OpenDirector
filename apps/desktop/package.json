@@ -60,7 +60,7 @@
       "target": "dir",
       "category": "AudioVideo"
     },
-    "icon": "../../src/assets/open_director_logo.png"
+    "icon": "../web/src/assets/open_director_logo.png"
   },
   "allowScripts": {
     "electron@45.3.3": true,

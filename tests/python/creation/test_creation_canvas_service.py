@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import CreationCanvas, asset_ref, resolved_inputs
 from opendirector.domain.creation.base import digest
+from opendirector.domain.creation.canvas import GroupCanvasItem, TextCanvasItem
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.creation.run_layout import layout_storyboard
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_records import CommitRecord
@@ -80,6 +82,57 @@ def image_material(project, title):
         projectId=project_id, kind='image', title=title,
         binding=dict(role='material', objectRef=asset_ref(asset)))).status == 'applied'
     return store.snapshot(project_id).canvasItems[-1], asset
+
+
+def test_storyboard_layout_round_trips_through_existing_canvas_commands(project):
+    store, pid, session = project
+    source, asset = text_material(project, title='Script', text='Keep this source')
+    assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', source)],
+                itemId=source.id, locked=True).status == 'applied'
+    before = store.snapshot(pid)
+
+    def text(title, parent=None):
+        return TextCanvasItem(id=uuid4(), projectId=pid, kind='text', title=title, parentId=parent,
+                              binding=dict(role='empty', manualText=title))
+
+    draft = [text('Source'), text('Overview')]
+    for title in ('Scene A', 'Scene B'):
+        group = GroupCanvasItem(id=uuid4(), projectId=pid, kind='group', title=title, width=800)
+        draft.append(group)
+        draft.extend(text(shot, group.id) for shot in ('01', '02', '03'))
+    placed = layout_storyboard(before, tuple(draft))
+    assert store.snapshot(pid) == before
+
+    operations = [dict(type='canvas.show', payload=dict(
+        item=item.model_dump(mode='json'), positionSpace='parent' if item.parentId else 'canvas',
+    )) for item in placed]
+    batch = parse_command(dict(type='creation.batch', commandId=uuid4(), projectId=pid,
+                               payload=dict(operations=operations)))
+    receipt = store.execute(batch, session=session)
+    assert receipt.status == 'applied', receipt.issues
+    assert store.execute(batch, session=session) == receipt
+
+    reopened = CreationProjects(store.local)
+    saved = reopened.snapshot(pid)
+    assert saved.canvasItems == before.canvasItems + placed
+    assert saved.assets == (asset,)
+    assert saved.jobs == before.jobs
+    assert saved.editorDocuments == before.editorDocuments
+    assert saved.generationSpecs == before.generationSpecs
+    assert set(CreationCanvas(reopened).projection(pid)['visibleItemIds']) == {
+        source.id, *(item.id for item in placed)}
+
+    last = saved.canvasItems[-1]
+    assert last.position.y > saved.canvasItems[-2].position.y
+    assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', last)],
+                items=[dict(itemId=last.id, positionSpace='parent', position=dict(x=30, y=310))]).status == 'applied'
+    edited = reopened.snapshot(pid)
+    assert edited.canvasItems[:-1] == saved.canvasItems[:-1]
+    moved = edited.canvasItems[-1]
+    assert (moved.id, moved.parentId, moved.binding) == (last.id, last.parentId, last.binding)
+    assert (moved.position.x, moved.position.y) == (30, 310)
+    assert store.execute(batch, session=session) == receipt
+    assert reopened.snapshot(pid) == edited
 
 
 def test_hidden_follow_source_reopens_with_stable_identity_and_duplicate_reference_is_noop(project):
@@ -739,6 +792,32 @@ def test_group_color_is_set_reset_and_validated(project):
     with pytest.raises(ValueError, match='color'):
         send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', group)],
             itemId=group.id, color='blue')
+
+
+@pytest.mark.parametrize('batched', [False, True])
+@pytest.mark.parametrize('explicit', [False, True])
+def test_canvas_update_replay_preserves_parent_intent(project, batched, explicit):
+    store, pid, session = project
+    item, _ = text_material(project)
+    payload = dict(itemId=item.id, locked=True)
+    if explicit:
+        payload['parentId'] = None
+    update = dict(type='canvas.update', payload=payload)
+    command = dict(type='creation.batch', payload=dict(operations=[update])) if batched else update
+    args = dict(projectId=pid, commandId=uuid4(), expectedVersions=[ver('canvas_item', item)], **command)
+    receipt = store.execute(parse_command(args), session=session)
+    assert receipt.status == 'applied'
+    before = store.snapshot(pid)
+    reopened = CreationProjects(LocalProjects(store.local.repository))
+    assert reopened.execute(parse_command(args)) == receipt
+    if explicit:
+        del payload['parentId']
+    else:
+        payload['parentId'] = None
+    with pytest.raises(ProjectError) as conflict:
+        reopened.execute(parse_command(args))
+    assert conflict.value.code == 'command_conflict'
+    assert reopened.snapshot(pid) == before
 
 
 def test_canvas_update_without_color_keeps_its_historical_fingerprint():

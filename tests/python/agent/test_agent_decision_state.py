@@ -10,6 +10,7 @@ import pytest
 from filelock import Timeout
 from pydantic import ValidationError
 
+from opendirector.agent.conversations import ConversationIndex
 from opendirector.agent.decisions import (
     AnswerItemInput, AskUserInput, CompleteStepInput, DecisionAnswerSubmit, DecisionStore,
     PlanAdjustInput, PlanConfirmInput, PlanDraftInput, QuestionItemModel,
@@ -62,6 +63,32 @@ def task(project):
     return store, tid
 
 
+def test_command_id_for_write_preserves_stored_cli_identity_and_uses_operation_uuid(project, task):
+    projects, pid, session = project
+    store, tid = task
+    turn = tid
+    accepted_op, pending_op, new_op = uuid4(), uuid4(), uuid4()
+    accepted_call, pending_call = f'cli:{accepted_op}', f'cli:{pending_op}'
+    accepted_id, pending_id = agent_command_id(turn, accepted_call), agent_command_id(turn, pending_call)
+    with store._open_store(pid) as (_, directory, _, data):
+        current = data['tasks'][str(tid)]
+        current['acceptedReceipts'] = [{
+            'commandId': str(accepted_id), 'callId': accepted_call, 'turnId': str(turn),
+            'type': 'asset.writeText', 'status': 'applied', 'receipt': {},
+        }]
+        current['pendingWrites'] = [{
+            'commandId': str(pending_id), 'callId': pending_call, 'turnId': str(turn),
+            'type': 'asset.writeText', 'inputFingerprint': 'f', 'command': {}, 'dispatchState': 'reserved',
+        }]
+        store._write_raw(directory, data)
+    assert store.command_id_for_write(pid, turn, accepted_call) == accepted_id
+    assert store.command_id_for_write(pid, turn, pending_call) == pending_id
+    assert store.command_id_for_write(pid, turn, f'cli:{new_op}') == new_op
+    assert store.command_id_for_write(pid, turn, 'call-1') == agent_command_id(turn, 'call-1')
+    malformed = 'cli:not-a-uuid'
+    assert store.command_id_for_write(pid, turn, malformed) == agent_command_id(turn, malformed)
+
+
 def _write_text_asset(projects, pid, session, name):
     receipt = projects.execute(parse_command({
         'type': 'asset.writeText', 'commandId': uuid4(), 'projectId': pid,
@@ -87,7 +114,7 @@ def _record_completed_plan_write(project, store, task_id, turn_id, *, stage):
     projects, pid, session = project
     operation_id = str(uuid5(task_id, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(turn_id, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     receipt = projects.execute(parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Saved storyboard'},
@@ -704,6 +731,55 @@ def test_decision_reads_remain_available_during_canvas_publication(project, monk
         persisted = json.loads(file.read_text())
         assert persisted['decisions'][decision['requestId']]['status'] == 'invalidated'
         assert persisted['tasks'][str(tid)] == state['tasks'][0]
+
+
+@pytest.mark.parametrize('operation', ['answer', 'continue', 'read', 'dispatched', 'completed'])
+def test_revised_followup_uses_question_turn_before_any_refresh(project, task, tmp_path, operation):
+    _, pid, session = project
+    store, original = task
+    cid, followup = uuid5(pid, 'assistant'), uuid4()
+    store.save_plan(pid, original, UpdatePlanInput(summary='First draft'))
+    store.begin_task(pid, cid, followup, mode='ask', runtime='default', referenced_asset_ids=[], continue_existing=True)
+    decision = store.record_question(pid, followup, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
+    assert decision['turnId'] == str(followup) and decision['taskId'] == str(original)
+    if operation in {'continue', 'dispatched', 'completed'}:
+        decision = store.submit_answer(pid, session, decision['requestId'], CUSTOM_SUBMISSION)['decision']
+    if operation in {'dispatched', 'completed'}:
+        continuation = UUID(decision['continuationId'])
+        store.claim_continuation(pid, session, continuation)
+        store.mark_model_dispatched(pid, original, continuation)
+    if operation == 'completed':
+        store.save_plan(pid, continuation, UpdatePlanInput(summary='Finished draft'))
+        store.finalize_segment(pid, continuation, reply_text='Done', segment_status='complete')
+    with store._open_store(pid) as (_, directory, _, _):
+        index = ConversationIndex(directory, pid)
+        conversation = index.get(cid)
+        conversation['messages'] = [
+            {'id': str(followup), 'role': 'user', 'text': 'Earlier'},
+            {'id': str(uuid4()), 'role': 'user', 'text': 'Replacement', 'status': 'queued', 'revisionOf': str(followup)},
+        ]
+        index.save(conversation)
+    reopened = DecisionStore(CreationProjects(LocalProjects(tmp_path)))
+    if operation == 'dispatched':
+        assert reopened.public_state(pid, cid)['decisions'][0]['status'] == 'status_unknown'
+        with pytest.raises(ProjectError) as uncertain:
+            reopened.claim_continuation(pid, session, continuation)
+        assert uncertain.value.code == 'continuation_status_unknown'
+        return
+    if operation == 'completed':
+        assert reopened.claim_continuation(pid, session, continuation)['state'] == 'already_completed'
+        replay = reopened.submit_answer(pid, session, decision['requestId'], CUSTOM_SUBMISSION)
+        assert replay['replayed'] and replay['decision'] == {**decision, 'status': 'completed'}
+        assert reopened.public_state(pid, cid)['decisions'] == [replay['decision']]
+        return
+    if operation in {'answer', 'continue'}:
+        with pytest.raises(ProjectError) as rejected:
+            if operation == 'answer':
+                reopened.submit_answer(pid, session, decision['requestId'], CUSTOM_SUBMISSION)
+            else:
+                reopened.claim_continuation(pid, session, decision['continuationId'])
+        assert rejected.value.code == 'decision_version_invalidated'
+    assert reopened.public_state(pid, cid)['decisions'] == [{**decision, 'status': 'invalidated'}]
 
 
 def test_switched_conversation_rejects_mutations_and_filters_public_state(project, task):
@@ -1456,7 +1532,7 @@ def test_revised_plan_keeps_unambiguous_step_receipt(
     execution_turn = uuid5(tid, 'execute:1')
     operation_id = str(uuid5(tid, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(execution_turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': '8-second storyboard'},
@@ -1518,7 +1594,7 @@ def test_revised_plan_keeps_unambiguous_step_receipt(
     for index, step in enumerate(reopened['plan']['steps']):
         if index == retained_index:
             assert step['content'] == 'Write storyboard'
-            assert step['status'] == step_status
+            assert step['status'] == 'completed'
             assert f"cli:{step['operationId']}" == reopened['acceptedReceipts'][0]['callId']
         else:
             assert step['status'] == 'pending'
@@ -1536,7 +1612,7 @@ def test_reintroducing_removed_write_requires_a_choice_for_the_current_revision(
     turn = uuid5(tid, 'execute:1')
     operation_id = str(uuid5(tid, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Original storyboard'},
@@ -1601,7 +1677,7 @@ def test_forced_plan_revision_requires_choice_with_unmatched_write_receipt(proje
     store.save_plan(pid, tid, draft)
     turn = uuid5(tid, 'execute:1')
     call_id = f'cli:{uuid4()}'
-    command_id = agent_command_id(turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Original storyboard'},
@@ -1651,7 +1727,7 @@ def test_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_e
         current.update(stage='executing', confirmedPlanRevision=1, executionContinuationId=str(turn))
         current['segmentTurnIds'].append(str(turn))
         current[journal].append({
-            'commandId': str(agent_command_id(turn, call_id)), 'callId': call_id, 'turnId': str(turn), **entry,
+            'commandId': str(UUID(call_id.removeprefix('cli:'))), 'callId': call_id, 'turnId': str(turn), **entry,
         })
         store._write_raw(directory, data)
     write = PlanAdjustInput(planRevision=1, steps=[review, 'Write storyboard'], retainStepIds=[])
@@ -1683,7 +1759,7 @@ def test_adjusted_plan_retains_only_selected_executed_steps(project, task, tmp_p
     execution_turn = uuid5(tid, 'execute:1')
     operation_id = str(uuid5(tid, 'plan:1:step-1'))
     call_id = f'cli:{operation_id}'
-    command_id = agent_command_id(execution_turn, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'commandId': command_id, 'projectId': pid,
         'payload': {'name': 'storyboard.md', 'text': 'Storyboard'},
@@ -2103,6 +2179,10 @@ def test_background_authority_is_scoped_to_one_running_turn(project, task):
         durable_json(directory / 'agent-runs' / 'conversation.json', {
             'conversationId': str(uuid4()), 'messages': [],
             'archivedConversations': [{'conversationId': str(cid), 'messages': []}]})
+    assert store.begin_task(pid, cid, tid, mode='ask', runtime='default', referenced_asset_ids=[])['taskId'] == str(tid)
+    with pytest.raises(ProjectError) as unaccepted:
+        store.begin_task(pid, cid, uuid4(), mode='ask', runtime='default', referenced_asset_ids=[])
+    assert unaccepted.value.code == 'task_conversation_changed'
     assert store.save_plan(pid, tid, UpdatePlanInput(summary='Background'))['task']['planRevision'] == 1
     with pytest.raises(ProjectError) as denied:
         store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1))

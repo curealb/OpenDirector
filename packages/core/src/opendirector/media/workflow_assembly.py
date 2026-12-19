@@ -61,9 +61,10 @@ def probe_video_frames(path: Path, *, fps: int, width: int | None = None,
 
 
 def prepare_clip(source: Path, output: Path, *, fps: int, width: int, height: int,
-                 in_frame: int, out_frame: int, reverse: bool = False, frame_limit: int | None = None) -> None:
+                 in_frame: int, out_frame: int, reverse: bool = False, frame_limit: int | None = None,
+                 fit_source: bool = False) -> None:
     """Write a silent MP4 from a half-open window in the capped, oriented clip."""
-    total = probe_video_frames(source, fps=fps, width=width, height=height)
+    total = probe_video_frames(source, fps=fps, width=None if fit_source else width, height=None if fit_source else height)
     capped_end = total if frame_limit is None else min(frame_limit, total)
     if not 0 <= in_frame < out_frame <= capped_end:
         raise _invalid('裁切范围超出了工作流片段的有效帧数。')
@@ -73,6 +74,9 @@ def prepare_clip(source: Path, output: Path, *, fps: int, width: int, height: in
     filters = [f'trim=start_frame={start}:end_frame={end}']
     if reverse:
         filters.append('reverse')
+    if fit_source:
+        filters.extend([f'scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2',
+                        f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2'])
     filters.extend([f'settb=1/{fps}', 'setpts=N', 'setsar=1'])
     count = out_frame - in_frame
     _execute(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-n', '-protocol_whitelist', 'file,pipe',
@@ -112,6 +116,11 @@ def assemble_clips(clips: Sequence[Path], soundtrack: Path, output: Path, *,
                   '-t', duration, '-i', str(soundtrack.resolve()), '-map', '0:v:0', '-map', '1:a:0',
                   '-c:v', 'copy', '-c:a', audio_codec, '-video_track_timescale', str(fps),
                   '-movflags', '+faststart', str(output.resolve())])
+    verify_workflow_output(output, fps=fps, width=width, height=height, frames=frames)
+
+
+def verify_workflow_output(output: Path, *, fps: int, width: int, height: int, frames: int) -> None:
+    expected_duration = Fraction(frames, fps)
     if (probe_video_frames(output, fps=fps, width=width, height=height, exact_duration=True) != frames
             or abs(_duration(_stream(output, 'a:0')) - expected_duration) > Fraction(1, fps)):
         raise _invalid('成片的视频帧数或原声时长与配置不一致。')

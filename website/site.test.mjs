@@ -282,7 +282,7 @@ try {
     assert.equal(promoPosterResponse.status(), 200);
     assert.ok((await promoPosterResponse.body()).length > 0);
     assert.equal(
-      await staticPage.locator('.install a[href*="/docs/guides/installation"]').getAttribute("href"),
+      await staticPage.locator('.install a[href*="/docs/guides/installation"][href$=".md"]').getAttribute("href"),
       `${repository}/blob/main/docs/guides/${locale.guide}`,
     );
     for (const section of await staticPage.locator("[data-reveal]").all()) {
@@ -604,6 +604,11 @@ try {
       assert.equal(summary.backgroundImage, "none");
       assert.equal(summary.backgroundColor, "rgb(255, 90, 77)");
       await client.locator(".hero summary").click();
+      for (const area of [".hero details", ".scroll-actions", ".method-desktop"]) {
+        const help = client.locator(`${area} a[href$="#macos-first-launch"]`);
+        assert.equal(await help.getAttribute("href"),
+          `${repository}/blob/main/docs/guides/${locale.guide}#macos-first-launch`);
+      }
       const detail = await client.locator(`.hero details [data-system="${system}"] small`).innerText();
       assert.ok(detail.includes(release.version));
       assert.equal(detail.includes(locale.testLabel), release.test);

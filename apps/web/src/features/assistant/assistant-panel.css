@@ -396,7 +396,10 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.cw-chat-suggestions button:hover,
+.cw-chat-suggestions button:disabled {
+  cursor: not-allowed;
+}
+.cw-chat-suggestions button:enabled:hover,
 .cw-chat-suggestions button:focus-visible {
   background: var(--chat-hover);
 }

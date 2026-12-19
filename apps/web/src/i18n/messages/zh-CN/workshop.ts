@@ -147,7 +147,7 @@ export const workshop = {
   "workshop.tip.replacementScope":
     "选择替换人物的哪一部分。",
   "workshop.tip.export":
-    "发布新的可编辑结果时间线，在本浏览器中按原音轨渲染，并把成片添加到画布。渲染完成前请保持浏览器打开。没有结果的区间使用原视频。",
+    "在本浏览器中按原音轨渲染，将成片作为视频素材添加到画布。渲染完成前请保持浏览器打开。没有结果的区间使用原视频。",
   "workshop.tip.exportTimeline":
     "新建时间线节点，按源顺序包含可编辑的原片和结果片段、原有切分以及原音轨。不会替换已有时间线。",
   "workshop.tip.download": "在本浏览器中按原音轨渲染当前结果时间线并下载。渲染完成前请保持浏览器打开。",
@@ -174,8 +174,11 @@ export const workshop = {
   "workshop.changeCandidateSingleOnly": "更换候选需要只选中一个片段",
   "workshop.confirmReplace":
     "结果视频轨中已有片段，确定替换为对应的原视频片段吗？",
+  "workshop.timelineZoom": "时间线缩放",
   "workshop.zoomHint": "Ctrl + 滚轮缩放",
   "workshop.partialResult": "部分结果",
+  "workshop.applyRulesToAll": "将补充要求应用到全部片段",
+  "workshop.rulesTooLong": "追加后有片段的补充要求超过 4000 字，请缩短后重试。",
   "workshop.expandRules": "展开补充替换要求",
   "workshop.expandAnalysis": "展开人物分析记录",
   "workshop.expandPrompt": "展开视频生成提示词",
@@ -188,9 +191,9 @@ export const workshop = {
   "workshop.unlockPrompt": "解锁提示词",
   "workshop.promptLockedHelp": "已锁定 · 生成片段时直接使用当前提示词。",
   "workshop.promptHelp":
-    "可编辑 · 修改内容作为下次重新分析和编写视频提示词的要求。",
+    "未锁定 · 手动修改后，下次生成直接使用。若不锁定，再下次会自动覆写；锁定后则可重复使用。",
   "workshop.manualPromptHint":
-    "未配置多模态模型。请在此填写提示词并锁定，即可不经过自动人物分析直接生成。",
+    "未配置多模态模型。填写提示词即可直接生成，锁定后可重复使用。",
   "workshop.promptPlaceholder":
     "先生成提示词再修改，也可以直接填写；留空时按当前片段自动编写。",
   "workshop.analysisRecord": "人物分析记录",

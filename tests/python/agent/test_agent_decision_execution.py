@@ -459,7 +459,6 @@ def test_late_answer_finalizer_settles_its_own_receipt_after_followups_finish(dr
 
 
 def test_historical_execution_finalizer_leaves_new_approval_and_real_receipt_intact(draft_plan):
-    from opendirector.domain.creation.base import agent_command_id
     from opendirector.domain.creation.commands import command_fingerprint
 
     projects, tools, project_id, task_id, session = draft_plan()
@@ -470,7 +469,7 @@ def test_historical_execution_finalizer_leaves_new_approval_and_real_receipt_int
     active_task = store.get_task(project_id, task_id)
     call_id = f"cli:{step_operation_id(active_task, active_task['plan']['steps'][0])}"
     command = parse_command({
-        'type': 'asset.writeText', 'commandId': agent_command_id(current, call_id), 'projectId': project_id,
+        'type': 'asset.writeText', 'commandId': UUID(call_id.removeprefix('cli:')), 'projectId': project_id,
         'payload': {'name': 'storyboard.md', 'text': 'The revised storyboard.'},
     })
     receipt = projects.execute(command, session=session, source='agent')
@@ -596,8 +595,8 @@ async def test_plan_revision_revokes_old_execution_and_preserves_pending_identit
     await gateway.close()
 
 
-def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
-    from opendirector.domain.creation.base import agent_command_id
+@pytest.mark.parametrize('adjusted', [None, 'late_receipt', 'restart'])
+def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan, adjusted):
     from opendirector.domain.creation.commands import command_fingerprint
 
     projects, tools, project_id, task_id, session = draft_plan(('Write A', 'Write B'))
@@ -606,7 +605,7 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     turn_id = claim_execution(store, project_id, task_id, session)
     task = store.get_task(project_id, task_id)
     call_id = f"cli:{step_operation_id(task, task['plan']['steps'][0])}"
-    command_id = agent_command_id(turn_id, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'projectId': project_id, 'commandId': command_id,
         'payload': {'name': 'a.md', 'text': 'Deliverable A'},
@@ -618,9 +617,20 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     receipt = projects.execute(command, session=session, source='agent')
     assert receipt.status == 'applied'
 
+    if adjusted:
+        revised = store.adjust_plan(project_id, session, task_id, PlanAdjustInput(planRevision=1))
+        assert revised['planRevision'] == 2 and revised['pendingWrites']
+        assert step_operation_id(revised, revised['plan']['steps'][0]) == step_operation_id(task, task['plan']['steps'][0])
+    if adjusted == 'late_receipt':
+        store.record_accepted_receipt(
+            project_id, turn_id, call_id, command.model_dump(mode='json'), command_fingerprint(command),
+            receipt.model_dump(mode='json'),
+        )
+        assert store.get_task(project_id, task_id)['plan']['steps'][0]['status'] == 'completed'
+
     restarted = CreationProjects(LocalProjects(tmp_path))
     restored = DecisionStore(restarted).public_state(project_id, conversation_id)['tasks'][0]
-    assert restored['stage'] == 'status_unknown'
+    assert restored['stage'] == ('waiting_confirmation' if adjusted else 'status_unknown')
     assert [step['status'] for step in restored['plan']['steps']] == ['completed', 'pending']
     assert restored['pendingWrites'] == []
     assert [record['commandId'] for record in restored['acceptedReceipts']] == [str(command_id)]
@@ -817,7 +827,11 @@ async def test_read_output_survives_interrupted_receipt_save(project, tmp_path, 
         conversation = uuid5(pid, 'assistant')
         active = UUID(original['executionContinuationId'] if mode == 'ask' else original['taskId'])
         assert not store.public_state(pid, conversation, active)['tasks'][0]['acceptedReceipts']
+        preview, = store.public_state(pid, conversation, read_only=True)['tasks']
+        assert not preview.get('pendingReads') and preview['acceptedReceipts'][0]['status'] == 'verified'
+        assert not get_task()['acceptedReceipts']
         restored, = store.public_state(pid, conversation)['tasks']
+        assert restored['acceptedReceipts'] == preview['acceptedReceipts']
         assert not restored.get('pendingReads')
         entry, = restored['acceptedReceipts']
         assert entry['turnId'] == str(active) and entry['status'] == 'verified'

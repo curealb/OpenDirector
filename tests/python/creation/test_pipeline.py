@@ -379,7 +379,8 @@ async def test_pipeline_cancel_marks_pending_steps_cancelled(project):
 
 @pytest.mark.anyio
 @pytest.mark.requires_ffmpeg
-async def test_pipeline_assembles_and_reuses_other_video_segments(project, tmp_path):
+@pytest.mark.parametrize('hybrid', [False, True])
+async def test_pipeline_assembles_and_reuses_other_video_segments(project, tmp_path, hybrid):
     from pathlib import Path
     import subprocess
 
@@ -437,14 +438,39 @@ async def test_pipeline_assembles_and_reuses_other_video_segments(project, tmp_p
                          start=0, inPoint=0, outPoint=2),
                 ]),
             ])))),
-        dict(type='canvas.show', payload=dict(item=dict(id=timeline, projectId=pid, kind='timeline', title='Delivery',
-            binding=dict(role='editor', objectRef=dict(id=document, kind='timeline'))))),
+        dict(type='canvas.show', payload=dict(item=dict(id=timeline, projectId=pid, kind='timeline', title='Delivery', parentId=group,
+            binding=dict(role='editor', objectRef=dict(id=document, kind='timeline'))), positionSpace='parent')),
     ]).status == 'applied'
     group_item = next(i for i in store.snapshot(pid).canvasItems if i.id == group)
-    assert send(store, pid, 'group.configureAssembly', session=session, versions=[ver('canvas_item', group_item)],
-                groupId=group, assembly=dict(timelineItemId=timeline, outputItemId=output, clips=[
-                    dict(itemId=item, inFrame=0, outFrame=24) for item, _ in segments
-                ])).status == 'applied'
+    length = 12 if hybrid else 24
+    assembly = dict(timelineItemId=timeline, outputItemId=output, clips=[
+        dict(itemId=item, inFrame=0, outFrame=length) for item, _ in segments])
+    if hybrid:
+        master = tmp_path / 'source.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=24',
+                        '-vf', "drawbox=color=lime:t=fill:enable='between(n,12,35)'",
+                        '-frames:v', '48', '-pix_fmt', 'yuv420p', str(master)], check=True)
+        handle = uuid4()
+        upload = generation.assets.uploads.begin(pid, handle, session, master.name, expected_kind='video')
+        upload.write(master.read_bytes())
+        upload.finish()
+        assert send(store, pid, 'asset.import', session=session, uploadHandle=handle,
+                    name=master.name, expectedKind='video').status == 'applied'
+        original = store.snapshot(pid).assets[-1]
+        plan = dict(source=asset_ref(original), frameCount=48, fps=24, entries=[
+            dict(kind='generated', itemId=segments[0][0], shot='opening', step=dict(kind='anchor'), sourceStart=0, sourceEnd=12),
+            dict(kind='source', sourceStart=12, sourceEnd=36),
+            dict(kind='generated', itemId=segments[1][0], shot='closing', step=dict(kind='anchor'), sourceStart=36, sourceEnd=48)])
+        assert send(store, pid, 'group.saveRunPlan', session=session, versions=[ver('canvas_item', group_item)],
+                    groupId=group, plan=plan, assembly=assembly).status == 'applied'
+        draft = await pipelines.plan(pid, GroupPipelineScope(kind='group', groupId=group))
+        assert any(issue['code'] == 'pipeline_assembly_invalid' for issue in draft['issues'])
+        group_item = next(i for i in store.snapshot(pid).canvasItems if i.id == group)
+        assert send(store, pid, 'group.publishRun', session=session, versions=[ver('canvas_item', group_item)],
+                    groupId=group, plan=plan, assembly=assembly).status == 'applied'
+    else:
+        assert send(store, pid, 'group.configureAssembly', session=session, versions=[ver('canvas_item', group_item)],
+                    groupId=group, assembly=assembly).status == 'applied'
 
     async def run():
         command = parse_command(dict(type='pipeline.start', projectId=pid, commandId=uuid4(),
@@ -459,6 +485,7 @@ async def test_pipeline_assembles_and_reuses_other_video_segments(project, tmp_p
     await generation.start()
     await pipelines.start()
     try:
+        baseline = store.snapshot(pid)
         first_id, first = await run()
         assert sorted(provider.calls) == ['S1', 'S2']
         reopened = PipelineExecutor(store, generation, generation.configs)
@@ -521,6 +548,16 @@ async def test_pipeline_assembles_and_reuses_other_video_segments(project, tmp_p
             return subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(path), '-map', '0:a:0',
                                             '-f', 's16le', 'pipe:1'])
         assert decoded_audio(evidence) == decoded_audio(soundtrack)
+        if hybrid:
+            visual = next(doc for doc in snapshot.editorDocuments if doc.id == document).data.tracks[0]
+            assert [clip.outPoint for clip in visual.clips] == [.5, 1, .5]
+            middle = next(a for a in snapshot.assets if a.id == visual.clips[1].resource.asset.assetId)
+            assert middle.provenance.sources == (asset_ref(original),)
+            pixels = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(evidence), '-vf', 'scale=1:1',
+                                              '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'])
+            assert [i for i, green in enumerate(pixels[1::3]) if green > 220] == list(range(12, 36))
+            check_delivery_files(tmp_path, baseline, snapshot, group, soundtrack, evidence, raw)
+            return
         spec = next(s for s in snapshot.generationSpecs if s.id == segments[0][1])
         assert send(store, pid, 'generationSpec.update', session=session, versions=[ver('generation_spec', spec)],
                     spec=spec.model_copy(update={'prompt': 'S1 held for recipe change'})).status == 'applied'
@@ -575,3 +612,45 @@ async def test_cancelled_pipeline_does_not_submit_saved_generation_without_recei
     finally:
         await reopened.close()
         await generation.close()
+
+
+def check_delivery_files(tmp_path, baseline, snapshot, group, soundtrack, evidence, raw):
+    import json
+    import runpy
+    import subprocess
+    import sys
+
+    from opendirector.installation import builtin_skills
+
+    script = builtin_skills() / 'character-replacement/scripts/verify_delivery.py'
+    before, after, inspection = [tmp_path / name for name in ('published.json', 'delivered.json', 'inspection.json')]
+    before.write_text(baseline.model_dump_json(), encoding='utf-8')
+    after.write_text(json.dumps({**snapshot.model_dump(mode='json'), 'turnReferences': []}), encoding='utf-8')
+    shots = dict(shots=[dict(source=[0, 12], selectedTracks=['a']), dict(source=[12, 36], selectedTracks=[]),
+                        dict(source=[36, 48], selectedTracks=['a'])])
+    inspection.write_text(json.dumps(shots), encoding='utf-8')
+    result = subprocess.run([sys.executable, script, before, after, '--group-id', str(group), '--output', evidence,
+                             '--soundtrack', soundtrack, '--inspection', inspection], check=True,
+                            capture_output=True, text=True)
+    receipt = json.loads(result.stdout)
+    assert receipt['frames'] == 48 and receipt['cuts'] == [12, 36] and receipt['fps'] == 24
+    verify = runpy.run_path(str(script))['verify']
+    with pytest.raises(ValueError, match='soundtrack'):
+        verify(baseline, snapshot, group, evidence, raw, shots)
+    with pytest.raises(ValueError, match='output'):
+        verify(baseline, snapshot, group, raw, soundtrack, shots)
+    shots['shots'][0]['source'][1] = shots['shots'][1]['source'][0] = 13
+    with pytest.raises(ValueError, match='13'):
+        verify(baseline, snapshot, group, evidence, soundtrack, shots)
+    edited = snapshot.model_dump(mode='json')
+    timeline = next(doc for doc in edited['editorDocuments'] if doc['kind'] == 'timeline')
+    first = timeline['data']['tracks'][0]['clips'][0]
+    first['outPoint'] = .25
+    with pytest.raises(ValueError, match='clip 1'):
+        verify(baseline, type(snapshot).model_validate(edited), group, evidence, soundtrack)
+    first['outPoint'] = .5
+    timeline['revision'] += 1
+    with pytest.raises(ValueError, match='clip 1'):
+        verify(baseline, type(snapshot).model_validate(edited), group, evidence, soundtrack)
+    with pytest.raises(ValueError, match='published'):
+        verify(baseline, snapshot, uuid4(), evidence, soundtrack)

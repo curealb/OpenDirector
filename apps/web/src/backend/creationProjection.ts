@@ -1090,7 +1090,9 @@ export class CreationProjection {
       const sourceId =
         asset?.provenance.sourceItemId ??
         (timelineSources.length === 1 ? timelineSources[0].id : undefined);
-      if (sourceId && snapshot.canvasItems.some((i) => i.id === sourceId && i.kind !== "character_workshop"))
+      if (sourceId && snapshot.canvasItems.some((i) =>
+        i.id === sourceId && (i.kind !== "character_workshop" || asset?.provenance.source === "rendered"),
+      ))
         document.edges.push({
           id: `publication:${item.id}:${asset!.id}`,
           source: sourceId,

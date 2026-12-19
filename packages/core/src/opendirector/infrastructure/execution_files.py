@@ -98,7 +98,7 @@ def execution_file(execution_directory: Path, path: str, *, create=False, allow_
             os.fsync(stream.fileno())
 
 
-def _is_reparse_or_link(path: Path) -> bool:
+def is_reparse_or_link(path: Path) -> bool:
     if path.is_symlink():
         return True
     is_junction = getattr(path, 'is_junction', None)
@@ -131,12 +131,12 @@ def validate_execution_subdir(execution_directory: Path, path: str, *, create: b
     ancestor = Path(work.anchor)
     for part in work.parts[1:]:
         ancestor = ancestor / part
-        if _is_reparse_or_link(ancestor):
+        if is_reparse_or_link(ancestor):
             raise ProjectError('执行文件目录不能包含符号链接。', 403)
     cur = work
     for seg in target.relative_to(work).parts:
         cur = cur / seg
-        if _is_reparse_or_link(cur):
+        if is_reparse_or_link(cur):
             raise ProjectError('执行文件目录不能包含符号链接。', 403)
         try:
             if not stat.S_ISDIR(cur.stat().st_mode):

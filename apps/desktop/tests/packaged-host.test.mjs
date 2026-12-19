@@ -10,6 +10,12 @@ import desktop from '../package.json' with { type: 'json' };
 import { createUpdates } from '../src/updates.mjs';
 import { Host } from '../src/host.mjs';
 
+test('Desktop packaging uses the shared OpenDirector logo', async () => {
+  const project = new URL('../', import.meta.url);
+  const logo = new URL('../web/src/assets/open_director_logo.png', project);
+  assert.equal(await realpath(new URL(desktop.build.icon, project)), await realpath(logo));
+});
+
 const runtime = process.env.OPENDIRECTOR_DESKTOP_RUNTIME;
 const executable = process.env.OPENDIRECTOR_DESKTOP_EXECUTABLE ?? (runtime && resolve(runtime, '../..',
   process.platform === 'darwin' ? 'MacOS/OpenDirector' : process.platform === 'win32' ? 'OpenDirector.exe' : 'opendirector-desktop'));

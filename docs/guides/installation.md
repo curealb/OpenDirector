@@ -14,9 +14,24 @@ The desktop DMG is for Apple silicon Macs. Download it from [OpenDirector's offi
 
 If **Open Anyway** is missing, try opening OpenDirector from **Applications** once and return to **Privacy & Security**. If your organization manages the Mac, contact your administrator.
 
-If Finder can't open the DMG, download it again and compare its SHA-256 with the `.sha256` file next to that exact installer on GitHub Releases. Run `shasum -a 256` followed by the path to the downloaded DMG to print its checksum. If the DMG still won't open, report the exact message and the macOS version.
+### The DMG won’t open or “OpenDirector is damaged and can’t be opened”
 
-If macOS says the **app** is damaged, reports malware, or says the app will damage your computer, stop and report the alert.
+**Stop and contact your administrator or the maintainers if macOS says the app will damage your computer, detects malware, or your Mac is managed.** A damaged app alert can also mean the files were modified. Do not remove quarantine based on that alert alone.
+
+1. Download a fresh DMG and its matching `.dmg.sha256` file from the official release above. In Terminal, type `shasum -a 256` followed by a space, drag the DMG into Terminal and press Return. Compare the first 64 characters with the hash in the checksum file. Stop and report a missing checksum, a mismatch or a DMG that Finder cannot open.
+2. Replace the copy in **Applications** with OpenDirector from the verified DMG. Run the following command in Terminal to check the app signature, then try opening the app again only if the check succeeds. This build uses an ad hoc signature, so this check cannot establish developer identity.
+
+   ```sh
+   codesign --verify --deep --strict /Applications/OpenDirector.app
+   ```
+
+3. Stop if signature verification fails. If verification succeeds but the damaged app alert persists with no other warning, you can remove the quarantine flag from this app. Do this only if you trust the source and accept the risk of skipping the download quarantine check. This cannot repair corrupted files.
+
+   ```sh
+   xattr -d com.apple.quarantine /Applications/OpenDirector.app
+   ```
+
+4. Reopen OpenDirector from **Applications**. If the command fails or the app still won’t open, do not retry with `sudo`. Report the exact message, macOS version and installer filename to the maintainers.
 
 ## Install the Desktop terminal command
 

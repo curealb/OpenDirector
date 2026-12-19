@@ -13,10 +13,12 @@ from opendirector.domain.timeline_errors import timeline_error_message
 from opendirector.domain.library.url_import import url_import_message
 
 from opendirector.domain.creation.commands import CommandReceipt
+from opendirector.domain.creation.replacement_prompts import PICTURE_MISMATCH
 from opendirector.domain.creation.contract_messages import contract_message
 from opendirector.domain.providers.capabilities import Capability
 from opendirector.domain.providers.capability_messages import english_capability_message, missing_tool_model_message
 
+from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH
 from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
@@ -379,6 +381,8 @@ ENGLISH_BY_CODE = {
     "plan_step_kind_mismatch": "Only inspection steps can record an inspection result.",
     "continuation_status_unknown": "Verify the status of the previous operation before running a revised plan.",
     "continuation_resume_failed": "The assistant could not start the continuation. Retry using the saved answer.",
+    "plan_execution_already_claimed": "Plan execution has already been accepted. Check the original execution segment.",
+    "plan_execution_start_failed": "The assistant could not start plan execution. Retry by confirming the plan again.",
     "continuation_plan_missing": "The assistant did not save an updated plan. Retry using the saved answer.",
     "preview_expired": "The preview expired. Generate it again.",
     "reference_invalid": "A reference is no longer valid. Select it again and retry.",
@@ -408,6 +412,8 @@ ENGLISH_BY_CODE = {
     "local_only": "Only this computer can access the project service.",
     "cross_origin": "File access from another site is not allowed.",
     "invalid_local_request": "This is not a valid local app request.",
+    "task_model_unavailable": "The original Agent model configuration could not be resolved.",
+    "project_assistant_busy": "Another reply is currently running in this project. Wait for it to finish and then continue.",
 }
 
 ENGLISH_BY_STATUS = {
@@ -473,6 +479,8 @@ def localized_error_for_language(
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
 ) -> str:
+    if code == 'reference_invalid' and chinese == PICTURE_MISMATCH and wants_english_language(language):
+        return 'The picture numbers in the prompt do not match this segment’s image references.'
     if code == 'agent_dependency_unavailable' and 'git' in chinese.lower():
         return (chinese if not wants_english_language(language) else
                 'Bundled Agent requires Git. Install Git and ensure git is on PATH, then restart the service.')
@@ -492,6 +500,8 @@ def localized_error_for_language(
         translated = english_capability_message(chinese)
         if translated:
             return translated
+    if code == 'reference_invalid' and chinese == GUIDE_MISMATCH:
+        return 'Restore the anchor, guide source and frame order from the published plan.'
     if code == 'reference_invalid':
         segment = re.fullmatch(r'组装片段「(.+)」的生成任务缺少来源画布节点（originItemId）。', chinese, re.DOTALL)
         if segment:
@@ -555,6 +565,21 @@ def localized_error(
         code=code,
         required_capability=required_capability,
     )
+
+
+DECISION_ERRORS = {
+    "continuation_resume_failed": "接续启动失败，请使用已保存的答案重试。",
+    "plan_execution_start_failed": "计划执行启动失败，请重新确认计划后重试。",
+    "continuation_status_unknown": "请先核对上次操作的状态，再继续执行。",
+    "continuation_plan_missing": "助手未保存新版计划，请使用已保存的答案重试。",
+}
+
+
+def localized_decision_record(record: dict, language: str | None) -> dict:
+    code = record.get("errorCode")
+    if code not in DECISION_ERRORS:
+        return record
+    return {**record, "error": ENGLISH_BY_CODE[code] if wants_english_language(language) else DECISION_ERRORS[code]}
 
 
 def localized_receipt(request: Request, receipt: CommandReceipt) -> CommandReceipt:

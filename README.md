@@ -127,6 +127,8 @@ https://github.com/user-attachments/assets/11babc03-e35c-40e7-b5f6-7d476b6bf11a
 
 [Download the installer](https://thinkflowlab.github.io/OpenDirector/en/#download) for macOS (Apple Silicon) or Windows (x64). Install the app, then open OpenDirector.
 
+If macOS can’t verify OpenDirector or says it’s damaged, follow the [macOS first-launch guide](docs/guides/installation.md#macos-first-launch) to check the installer and identify the alert.
+
 ### Install with AI
 
 Send the installation prompt below to your AI assistant.

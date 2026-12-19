@@ -186,9 +186,12 @@ def test_native_events_real_cli_and_shared_write(tmp_path, monkeypatch, runtime,
         trace = next(local.root.rglob(f'*.{"opencode" if runtime == "default" else runtime}.jsonl')).read_text()
         assert 'test-native' in trace
         assert 'Native saved.' in trace
-        work = next(local.root.rglob(f'agent-runs/{turn["id"]}/work'))
+        runtime_root = local.state_dir / 'agent-work'
+        project_id = path.rsplit('/', 1)[-1]
+        work = runtime_root / project_id / turn['id'] / 'work'
         assert work.is_dir()
         assert (work / 'environment-check.txt').read_text() == 'native execution works'
+        assert not list(local.root.rglob('agent-runs/*/work'))
         response = client.post(path + '/assistant/turns', json={**turn, 'id': str(uuid4()), 'text': 'Continue plan'})
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
         assert events[-1]['error'] is None, events
@@ -196,7 +199,7 @@ def test_native_events_real_cli_and_shared_write(tmp_path, monkeypatch, runtime,
             saved_session = next(local.root.rglob(f'{runtime}-sessions/*/session.json'))
             saved = json.loads(saved_session.read_text())
             assert saved['sessionId'] == 'test-native' and saved['directory'] == str(work)
-        workspaces = list(local.root.rglob('agent-runs/*/work'))
+        workspaces = list((runtime_root / project_id).glob('*/work'))
         assert len(workspaces) == (1 if runtime in {'codex', 'claude', 'workbuddy'} else 2)
         assert all((directory / 'environment-check.txt').read_text() == 'native execution works' for directory in workspaces)
 

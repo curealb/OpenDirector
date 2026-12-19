@@ -501,7 +501,7 @@ class PipelineExecutor:
                         raise ProjectError('找不到组装时间线文档。', 409, code='pipeline_assembly_invalid')
                     steps_by_id = {s['itemId']: s for s in record['steps']}
                     upstream_fingerprints = [steps_by_id[up]['inputFingerprint'] for up in step['upstreamItemIds']]
-                    fingerprint = assembly_input_fingerprint(group.id, group.assembly, upstream_fingerprints)
+                    fingerprint = assembly_input_fingerprint(group, upstream_fingerprints)
                     if fingerprint != step['inputFingerprint']:
                         raise ProjectError('分组组装配置在执行期间改变。', 409, code='pipeline_assembly_changed')
                     job_ids = [steps_by_id[up]['jobId'] for up in step['upstreamItemIds'] if steps_by_id[up].get('jobId')]

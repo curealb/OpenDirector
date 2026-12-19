@@ -268,16 +268,6 @@ def action_key(time, description):
     return round(time * 1000), ' '.join(normalized.split()).rstrip(' .。;；')
 
 
-def update_preview_instruction(prompt, preview, language):
-    """Rebind a generated instruction in an edited or cached video prompt."""
-    instruction = preview_instruction(preview, language).strip()
-    existing = _PREVIEW_INSTRUCTION_PATTERN.search(prompt)
-    if existing:
-        tail = _PREVIEW_INSTRUCTION_PATTERN.sub('', prompt[existing.end():])
-        return (prompt[:existing.start()] + instruction + tail).strip()
-    return f'{prompt}\n{instruction}' if instruction else prompt
-
-
 def keyframe_references(prompt, references, language):
     """Rebind the generated reference lines to the accepted video inputs."""
     lines = prompt.splitlines()
@@ -286,7 +276,8 @@ def keyframe_references(prompt, references, language):
                and not _PREVIEW_INSTRUCTION_PATTERN.fullmatch(line)]
     if len(content) != len(lines):
         prompt = '\n'.join(content)
-    prompt = update_preview_instruction(prompt, None, language)
+    if _PREVIEW_INSTRUCTION_PATTERN.search(prompt):
+        prompt = _PREVIEW_INSTRUCTION_PATTERN.sub('', prompt).strip()
     notes = [keyframe_reference_note(picture, time, labels, language) for picture, time, labels in references]
     if not notes:
         return prompt
@@ -635,17 +626,24 @@ def compile_prompt(objects, mappings, *, start, end, seconds, rules='', h3=False
                     f'At about {first:.2f}–{last:.2f}s, only {speaker} speaks this line in sync with the source audio.')
             if h3:
                 listeners = [track for key, track in tracks.items() if key != source_id]
+                listener_rule = ''
                 if listeners:
                     names = ('、' if language == 'zh' else ', ').join(listeners)
-                    line += (f'这一时段，若 {names} 在画面中可见，保持原片的无声听者反应，不做说话口型。' if language == 'zh' else
-                             f' Throughout this interval, keep {names} silent whenever visible, with the original listening reactions and no speech lip movement.')
+                    listener_rule = (f'这一时段，若 {names} 在画面中可见，保持原片的无声听者反应，不做说话口型。' if language == 'zh' else
+                                     f' Throughout this interval, keep {names} silent whenever visible, with the original listening reactions and no speech lip movement.')
                 if caption := window.get('subtitle'):
                     line = (f'约 {first:.2f}–{last:.2f} 秒，仅 {speaker} 边做原片动作边说，'
-                            '唇形随原声连续变化，在这段时间内说完即收口，不重复：'
+                            '唇形随原声连续变化，在这段时间内说完即收口，不重复'
                             if language == 'zh' else
                             f'At about {first:.2f}–{last:.2f}s, only {speaker} speaks once during the source action, '
-                            'finishing and settling the lips within this interval: ')
+                            'finishing and settling the lips within this interval')
+                    if listeners:
+                        line += ('。' if language == 'zh' else '.') + listener_rule
+                        line += f'{speaker} 的台词' if language == 'zh' else f' Line for {speaker}'
+                    line += '：' if language == 'zh' else ': '
                     line += f"<d>[{caption['language']}] {caption['text']}"
+                else:
+                    line += listener_rule
                 scene_cues.append((first, line))
             else:
                 speech.append(line)

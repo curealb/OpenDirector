@@ -3,6 +3,42 @@ import re
 from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
+    'preview_expired': (
+        '项目或方案已更改，请重新预览并确认后再提交。',
+        'The project or plan changed. Preview again and confirm the new version before submitting.',
+    ),
+    'storyboard_save': (
+        '请在完整预览时保存草稿，去掉单镜参数并指定新的可写文件路径。',
+        'Save the full preview without --shot and choose a new writable file path.',
+    ),
+    'storyboard_revision': (
+        '请提供原草稿中的 1 至 12 个不同镜头 ID 及完整非空文本。文件上限为 524,288 字节。',
+        'Supply 1 to 12 distinct shot IDs from the original draft and their full nonblank text. Maximum 512 KiB of JSON.',
+    ),
+    'storyboard_draft': (
+        '请使用分镜预览保存的草稿和用户确认的版本。草稿文件上限为 4,194,304 字节。',
+        'Use the saved storyboard draft and its confirmed version. Draft files are limited to 4 MiB.',
+    ),
+    'canvas_run_layout_extent': (
+        '坐标或尺寸超出可排列范围，请缩小相关节点。',
+        'Canvas positions or dimensions are too large to arrange. Resize the affected items.',
+    ),
+    'storyboard_input': (
+        '请检查分镜方案格式。每场至少一镜，须填写镜号、文字和出处，时长须为正整数毫秒。文件上限为 524,288 字节。',
+        'Check the storyboard JSON, nonempty scenes, shot labels, text, citations and positive integer milliseconds. Maximum 512 KiB.',
+    ),
+    'storyboard_source': (
+        '请使用当前项目中已登记的文本或文件素材 ID。',
+        'Cite a registered text or file asset ID from this project.',
+    ),
+    'storyboard_range': (
+        '镜头序号超出范围，请按全片顺序从 1 开始选择。',
+        'Shot index out of range. Count from 1 across all scenes.',
+    ),
+    'storyboard_limit': (
+        '分镜节点超过单次批量操作上限，请按场次拆分。',
+        'Too many nodes for one batch. Split the storyboard by scene.',
+    ),
     'csv_encoding': (
         '文件编码不受支持。请另存为 UTF-8 编码的逗号分隔文件后重试。',
         'Cannot decode this CSV. Save it as UTF-8 and try again.',

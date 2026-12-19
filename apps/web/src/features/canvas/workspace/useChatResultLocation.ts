@@ -6,7 +6,7 @@ import { findAssetItem, showExistingItem, showNewAssetItem } from "../canvasAsse
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 
 export function useChatResultLocation(rt: WorkspaceRuntime, requestCanvasEntry: () => boolean | Promise<boolean>) {
-  const [destination, setDestination] = useState<{ projectId: string; itemId: string; assetId: string } | null>(null);
+  const [destination, setDestination] = useState<{ projectId: string; itemId: string; assetId?: string } | null>(null);
   const queue = useRef(Promise.resolve());
   const { doc, canvasVisible, workspaceMode } = rt;
 
@@ -20,14 +20,23 @@ export function useChatResultLocation(rt: WorkspaceRuntime, requestCanvasEntry: 
     }
     const snapshot = creationClient(doc.id).snapshot;
     const item = snapshot.canvasItems.find(candidate => candidate.id === destination.itemId);
-    if (!item || currentAsset(snapshot, item)?.id !== destination.assetId || !visibleItems(snapshot).has(item.id)) {
-      rt.notify(rt.t("canvasNodes.assets.versionChanged"));
+    if (!item || !visibleItems(snapshot).has(item.id) ||
+      (destination.assetId && currentAsset(snapshot, item)?.id !== destination.assetId)) {
+      rt.notify(rt.t(destination.assetId ? "canvasNodes.assets.versionChanged" : "assistant.reply.unavailable"));
       setDestination(null);
       return;
     }
     const node = doc.nodes.find(candidate => candidate.id === item.id);
-    if (!node) return;
-    rt.selectAndFocus(node);
+    if (!node) {
+      if (!destination.assetId) setDestination(null);
+      return;
+    }
+    if (destination.assetId) rt.selectAndFocus(node);
+    else if (rt.selected.length === 1 && rt.selected[0] === item.id) rt.selectionPresentation.fitSelection();
+    else {
+      setDestination(null);
+      return;
+    }
     rt.root.current?.focus({ preventScroll: true });
     setDestination(null);
   }, [rt, destination, doc, canvasVisible]);
@@ -54,15 +63,33 @@ export function useChatResultLocation(rt: WorkspaceRuntime, requestCanvasEntry: 
     const itemId = item ? await showExistingItem(client, item)
       : await showNewAssetItem(client, saved, rt.center());
     if (!active()) return;
+    showOnCanvas(itemId, saved.id);
+  };
+
+  const showOnCanvas = (itemId: string, assetId?: string) => {
     rt.setPanel(null);
     rt.changeWorkspaceMode("canvas");
     if (rt.assistantLayout.mobile) rt.setAssistantOpen(false);
-    setDestination({ projectId: saved.projectId, assetId: saved.id, itemId });
+    setDestination({ projectId: doc.id, itemId, assetId });
   };
 
-  return (asset: Asset, preferredId?: string | null) => {
+  const locateCanvasItem = async (itemId: string) => {
+    if (workspaceMode !== "canvas" && !await requestCanvasEntry()) return;
+    if (!rt.mounted.current || rt.switchPending.current || rt.doc.id !== doc.id || rt.workspaceMode !== workspaceMode) return;
+    const node = rt.doc.nodes.find(candidate => candidate.id === itemId);
+    if (!node || (node.type !== "text" && node.type !== "group")) {
+      rt.notify(rt.t("assistant.reply.unavailable"));
+      return;
+    }
+    rt.setSelected([itemId]);
+    rt.setDismissedComposer(null);
+    showOnCanvas(itemId);
+  };
+
+  const viewChatResult = (asset: Asset, preferredId?: string | null) => {
     const next = queue.current.then(() => locate(asset, preferredId));
     queue.current = next.catch(() => {});
     return next;
   };
+  return { viewChatResult, locateCanvasItem };
 }

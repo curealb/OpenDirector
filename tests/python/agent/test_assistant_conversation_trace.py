@@ -29,13 +29,33 @@ def test_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, t
     saved['messages'][5]['runtime'] = 'deepseek'
     file.write_text(json.dumps(saved))
 
-    result = client.get(f'{path}/conversations/{conversation}/trace')
+    trace_url = f'{path}/conversations/{conversation}/trace'
+    result = client.get(trace_url)
     assert result.status_code == 200
     body = result.json()
     assert body['conversationId'] == conversation and body['active'] is True
     assert [(turn['id'], turn['number'], turn['text'], turn['runtime']) for turn in body['turns']] == [
         (ids[0], 1, '第一轮', 'default'), (ids[1], 2, '第二轮', 'codex'), (ids[2], 3, '第三轮', 'deepseek')]
     assert all(turn['status'] == 'complete' for turn in body['turns'])
+
+    continuation, execution, orphan = (str(uuid4()) for _ in range(3))
+    for index, turn_id, kind in ((2, continuation, 'continuation'), (5, execution, 'execution'), (6, orphan, 'unknown')):
+        saved['messages'].insert(index, {
+            'id': str(uuid5(UUID(turn_id), 'assistant')), 'role': 'assistant',
+            'turnId': turn_id, 'segmentKind': kind, 'text': 'Done' if kind == 'continuation' else '', 'status': 'complete',
+        })
+    disk_store.ConversationIndex(file.parents[2], UUID(path.split('/')[-2])).save(saved)
+
+    turns = client.get(trace_url).json()['turns']
+    assert [(turn['id'], turn['number']) for turn in turns] == [
+        (ids[0], 1), (continuation, 2), (ids[1], 3), (execution, 4), (ids[2], 5),
+    ]
+    assert [turn['text'] for turn in turns] == ['第一轮', 'Done', '第二轮', '', '第三轮']
+    assert client.get(f'{path}/traces/{ids[0]}/input').json() == {'text': '第一轮'}
+    for turn_id in (continuation, execution):
+        assert client.get(f'{path}/traces/{turn_id}/conversation').json() == {'conversationId': conversation}
+        assert client.get(f'{path}/traces/{turn_id}/input').status_code == 404
+    assert client.get(f'{path}/traces/{orphan}/conversation').status_code == 404
 
 
 def test_default_trace_engine_survives_switch_between_desktop_and_source(assistant, monkeypatch):
@@ -602,3 +622,25 @@ def test_dispatch_starts_the_clock_after_its_write_and_a_failed_write_leaves_no_
     done = conversations.update(project, finish=finish_message(turn))['messages'][-1]
     assert done['startedAt'] == reply['startedAt'] and done['durationMs'] == 250
     assert conversations._started == {}
+
+
+@pytest.mark.parametrize('kind', ['continuation', 'execution'])
+def test_segment_duration_uses_monotonic_time_and_preserves_linkage(assistant, manual, tmp_path, monkeypatch, kind):
+    project, conversations = new_conversations(assistant, tmp_path)
+    slow_writes(monkeypatch, manual, [2000, 4000])
+    monkeypatch.setattr(agent, '_utc_now', lambda: '2026-01-01T00:00:00Z')
+    seg_turn, task_id = str(uuid4()), str(uuid4())
+    seg_started = conversations.update(
+        project,
+        begin_segment={'turnId': seg_turn, 'taskId': task_id, 'segmentKind': kind, 'parentRequestId': 'req-1'},
+    )['messages'][-1]
+    assert seg_started['startedAt'] and seg_started['segmentKind'] == kind
+    manual.advance(320)
+    monkeypatch.setattr(agent, '_utc_now', lambda: '2030-01-01T00:00:00Z')
+    seg_done = conversations.update(project, finish=finish_message(seg_turn))['messages'][-1]
+    assert seg_done['segmentKind'] == kind and seg_done['parentRequestId'] == 'req-1'
+    assert seg_done['turnId'] == seg_turn and seg_done['taskId'] == task_id
+    assert seg_done['startedAt'] == seg_started['startedAt'] and seg_done['durationMs'] == 320
+    assert conversations._started == {}
+    with pytest.raises(agent.ProjectError, match='这条消息已接受'):
+        conversations.update(project, begin=begin_message(seg_turn))

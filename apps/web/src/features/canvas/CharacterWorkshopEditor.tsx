@@ -250,6 +250,7 @@ export function CharacterWorkshopEditor({
     admissionDone = useRef(true);
   const [time, setTime] = useState(0),
     [busy, setBusy] = useState(false),
+    [rendering, setRendering] = useState(false),
     [error, setError] = useState("");
   const [loadedSource, setLoadedSource] = useState<{ assetId: string; duration: number }>();
   const [detecting, setDetecting] = useState(false);
@@ -1393,22 +1394,27 @@ export function CharacterWorkshopEditor({
     const timeline = await new CreationProjection(client).timelineData(timelineDoc);
     const controller = new AbortController();
     const { renderTimelineMp4 } = await import("../timeline/timelineRender");
-    const blob = await renderTimelineMp4(timeline, controller.signal, () => {});
-    return { timeline, blob, controller };
+    setRendering(true);
+    try {
+      const blob = await renderTimelineMp4(timeline, controller.signal, () => {});
+      return { timeline, blob, controller };
+    } finally {
+      setRendering(false);
+    }
+  };
+  const prepareRender = async () => {
+    const { id, renderTimeline } = await action("download");
+    if (!renderTimeline || renderTimeline.id !== await workshopTimelineDocumentId("download", id))
+      throw new Error(t("workshop.error.workshop_conflict"));
+    const snapshot = await client.refresh();
+    return { snapshot, renderTimeline };
   };
   const exportVideo = async () => {
-    const operationId = crypto.randomUUID();
-    await action("exportTimeline", {}, operationId);
-    const snapshot = await client.refresh();
-    const timelineId = await workshopTimelineDocumentId("export", operationId);
-    const timelineDoc = snapshot.editorDocuments.find((entry) => entry.id === timelineId);
-    if (timelineDoc?.kind !== "timeline") throw new Error(t("workshop.error.workshop_conflict"));
-    const { timeline, blob, controller } = await renderResultTimeline(timelineDoc);
-    const item = snapshot.canvasItems.find((entry) =>
-      entry.kind === "timeline" && entry.binding.role === "editor" &&
-      entry.binding.objectRef.id === timelineDoc.id);
-    if (!item) throw new Error(t("workshop.error.workshop_conflict"));
-    const publish = timelinePublication(client, snapshot, item.id);
+    const { snapshot, renderTimeline } = await prepareRender();
+    const item = snapshot.canvasItems.find((entry) => entry.id === nodeId);
+    if (!item || item.kind !== "character_workshop") throw new Error(t("workshop.error.workshop_conflict"));
+    const publish = timelinePublication(client, snapshot, nodeId, undefined, crypto.randomUUID(), renderTimeline);
+    const { timeline, blob, controller } = await renderResultTimeline(renderTimeline);
     const src = await mediaBlobDataUrl(blob, controller.signal);
     await publish({
       kind: "video",
@@ -1424,10 +1430,7 @@ export function CharacterWorkshopEditor({
     await client.refresh();
   };
   const download = async () => {
-    const { id, renderTimeline } = await action("download");
-    if (!renderTimeline || renderTimeline.id !== await workshopTimelineDocumentId("download", id))
-      throw new Error(t("workshop.error.workshop_conflict"));
-    await client.refresh();
+    const { renderTimeline } = await prepareRender();
     const { blob } = await renderResultTimeline(renderTimeline);
     downloadWorkshopBlob(blob, "character-replacement.mp4");
   };
@@ -1435,6 +1438,19 @@ export function CharacterWorkshopEditor({
     [data, segment, segmentRuns]);
   const promptLocked = displayedEdit?.promptLocked ?? !!segment?.promptLocked;
   const rulesValue = segment ? (autosave.drafts.rules[segment.id] ?? segment.rules ?? "") : "";
+  const applyRulesToAll = () => {
+    const text = rulesValue.trim();
+    if (!text || !segment) return;
+    void execute(() => save(({ segments }) => ({
+      segments: segments.map((shot) => {
+        const existing = shot.rules?.trim() ?? "";
+        if (shot.id === segment.id || (`\n${existing}\n`).includes(`\n${text}\n`)) return shot;
+        const rules = existing ? `${existing}\n${text}` : text;
+        if (rules.length > 4000) throw new Error(t("workshop.rulesTooLong"));
+        return { ...shot, rules };
+      }),
+    })));
+  };
   const promptValue = segment
     ? (autosave.drafts.prompts[segment.id] ??
       (segment.promptOverride || compiled?.prompt || ""))
@@ -1805,6 +1821,23 @@ export function CharacterWorkshopEditor({
       <EditorModal
         title={t("workshop.title")}
         subtitle={t("workshop.subtitle")}
+        headerActions={data && (
+          <div className="cw-ws-exports">
+            {(["download", "export", "exportTimeline"] as const).map((name) => (
+              <TooltipButton
+                key={name}
+                aria-label={t(`workshop.${name}`)}
+                label={t(`workshop.tip.${name}`)}
+                disabled={busy || generating || !data.segments.length}
+                onClick={() => void execute(
+                  name === "export" ? exportVideo : name === "download" ? download : () => action(name),
+                )}
+              >
+                {t(`workshop.${name}`)}
+              </TooltipButton>
+            ))}
+          </div>
+        )}
         onClose={() => void execute(async () => onClose())}
         hideFooter
         maximizable
@@ -2529,20 +2562,9 @@ export function CharacterWorkshopEditor({
                 </TooltipRegion>
                 {generationButton("current")}
                 {generationButton("batch")}
-                {(["export", "download", "exportTimeline"] as const).map((name) => (
-                  <TooltipButton
-                    key={name}
-                    aria-label={t(`workshop.${name}`)}
-                    label={t(`workshop.tip.${name}`)}
-                    disabled={busy || generating || !data.segments.length}
-                    onClick={() => void execute(
-                      name === "export" ? exportVideo : name === "download" ? download : () => action(name),
-                    )}
-                  >
-                    {t(`workshop.${name}`)}
-                  </TooltipButton>
-                ))}
-                <span className="cw-ws-render-hint">{t("workshop.browserRenderHint")}</span>
+                {rendering && (
+                  <span className="cw-ws-render-hint" role="status">{t("workshop.browserRenderHint")}</span>
+                )}
               </div>
             </div>
             <CharacterWorkshopTimeline
@@ -2734,7 +2756,7 @@ export function CharacterWorkshopEditor({
                 </label>
                 <label className="cw-ws-rules-field">
                   {t("workshop.rules")}
-                  <span>
+                  <span className="cw-ws-rules-input">
                     <input
                       aria-label={t("workshop.rules")}
                       value={rulesValue}
@@ -2744,7 +2766,18 @@ export function CharacterWorkshopEditor({
                       onChange={(e) => segment && autosave.rules(segment.id, e.target.value)}
                       onBlur={() => void autosave.flush().catch(() => {})}
                     />
-                    {expandButton("rules", t("workshop.expandRules"))}
+                    <span className="cw-ws-rules-actions">
+                      <TooltipButton
+                        type="button"
+                        label={t("workshop.applyRulesToAll")}
+                        aria-label={t("workshop.applyRulesToAll")}
+                        disabled={busy || !segment || !rulesValue.trim() || data.segments.length < 2}
+                        onClick={applyRulesToAll}
+                      >
+                        <CanvasIcon name="layers" size={15} />
+                      </TooltipButton>
+                      {expandButton("rules", t("workshop.expandRules"))}
+                    </span>
                   </span>
                 </label>
               </div>

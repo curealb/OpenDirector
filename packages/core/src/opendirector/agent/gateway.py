@@ -56,21 +56,33 @@ COMMAND_CONFLICT_ZH = (
 )
 
 
-def _command_conflict(call_id: str) -> ToolResult:
-    receipt_command = None
-    if call_id.startswith('cli:'):
-        raw = call_id.removeprefix('cli:')
-        try:
-            receipt_command = f'opendirector receipt show {UUID(raw)}'
-        except ValueError:
-            receipt_command = None
-    guidance = (
+DUPLICATE_PROJECT_CONFLICT_ZH = '该工程标识已经使用。'
+
+
+def _command_conflict_receipt_command(call_id: str) -> str | None:
+    if not call_id.startswith('cli:'):
+        return None
+    raw = call_id.removeprefix('cli:')
+    try:
+        return f'opendirector receipt show {UUID(raw)}'
+    except ValueError:
+        return None
+
+
+def _command_conflict_guidance(call_id: str) -> str:
+    receipt_command = _command_conflict_receipt_command(call_id)
+    return (
         f'Reuse an operation ID only for identical retries. Omit --operation-id or pass a new UUID for changed input, '
         f'or run `{receipt_command}` to inspect the original operation receipt.'
         if receipt_command else
         'Reuse a call ID only for identical retries. Use a new call ID for changed input, '
         'or query receipt.get with the commandId from the original tool result to inspect its receipt.'
     )
+
+
+def _command_conflict(call_id: str) -> ToolResult:
+    receipt_command = _command_conflict_receipt_command(call_id)
+    guidance = _command_conflict_guidance(call_id)
     value: dict[str, JsonValue] = {
         'error': COMMAND_CONFLICT_ZH,
         'code': 'command_conflict',
@@ -464,6 +476,10 @@ class ToolGateway:
                     retryable=retryable,
                     release_id=not retryable and bool(getattr(failure, '_invalid_tool_input', False)))
             except (ProjectError, ValueError, KeyError, OSError, UnicodeError) as failure:
+                if (name == 'execute_command' and call_id.startswith('cli:')
+                        and isinstance(failure, ProjectError) and failure.code == 'command_conflict'
+                        and str(failure) != DUPLICATE_PROJECT_CONFLICT_ZH):
+                    return _command_conflict(call_id)
                 details = {'error': str(failure)}
                 if isinstance(failure, ProjectError):
                     details['code'] = failure.code

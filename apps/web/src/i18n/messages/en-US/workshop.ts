@@ -150,7 +150,7 @@ export const workshop = {
   "workshop.tip.replacementScope":
     "Choose which part of the character to replace.",
   "workshop.tip.export":
-    "Publish a new editable result timeline, render it in this browser with the source audio, and add the exported video to the canvas. Keep the browser open until rendering finishes. Use original footage where no result is available.",
+    "Render the result in this browser with the source audio and add it to the canvas as a video node. Keep the browser open until rendering finishes. Use original footage where no result is available.",
   "workshop.tip.exportTimeline":
     "Create a new timeline node with editable source and result clips in source order, the shot splits, and the original audio. Existing timelines are never replaced.",
   "workshop.tip.download":
@@ -180,8 +180,11 @@ export const workshop = {
   "workshop.changeCandidateSingleOnly": "Pick only one clip to change its candidate",
   "workshop.confirmReplace":
     "The result track already contains a clip. Replace it with the corresponding source segment?",
+  "workshop.timelineZoom": "Timeline zoom",
   "workshop.zoomHint": "Ctrl + wheel to zoom",
   "workshop.partialResult": "Partial result",
+  "workshop.applyRulesToAll": "Apply additional requirements to all segments",
+  "workshop.rulesTooLong": "The combined requirements exceed 4,000 characters in at least one segment. Shorten them and try again.",
   "workshop.expandRules": "Expand replacement requirements",
   "workshop.expandAnalysis": "Expand person analysis",
   "workshop.expandPrompt": "Expand video generation prompt",
@@ -194,9 +197,9 @@ export const workshop = {
   "workshop.unlockPrompt": "Unlock prompt",
   "workshop.promptLockedHelp": "Locked · Generate with the current prompt.",
   "workshop.promptHelp":
-    "Editable · The next analysis uses your edits as instructions when writing a fresh video prompt.",
+    "Unlocked · Your edited prompt is used directly once, then rewritten automatically. Lock it to reuse it.",
   "workshop.manualPromptHint":
-    "No multimodal model is configured. Write the prompt here and lock it to generate without automatic character analysis.",
+    "No multimodal model is configured. Enter a prompt to generate directly. Lock it to reuse it.",
   "workshop.promptPlaceholder":
     "Generate a prompt to edit, or write one directly. Leave empty to compile automatically from this segment.",
   "workshop.analysisRecord": "Person analysis record",

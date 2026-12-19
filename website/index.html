@@ -61,7 +61,7 @@
             <details{{menuHidden}}>
               <summary class="primary"><span>{{downloads}}</span></summary>
               <div class="download-panel">
-                <ul>{{desktopOptions}}</ul>
+                <ul>{{desktopOptions}}<li><a href="{{installHref}}#macos-first-launch">{{macHelp}}</a></li></ul>
               </div>
             </details>
           </div>
@@ -199,7 +199,7 @@
       <div class="install-methods" data-reveal>
         <article class="method method-desktop">
           <h3>{{desktopTitle}}</h3>
-          <p>{{desktopBody}}</p>
+          <p>{{desktopBody}} <a href="{{installHref}}#macos-first-launch">{{macHelp}}</a></p>
           <div class="desktop-list">{{desktopButtons}}</div>
         </article>
         <article class="method">

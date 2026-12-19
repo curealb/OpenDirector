@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import errno
 import json
 import os
+import stat
 from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
@@ -154,3 +155,87 @@ def test_project_internal_child_names_cannot_leave_the_directory(tmp_path):
         pytest.skip('the platform does not create symbolic links for this user')
     with pytest.raises(ProjectError):
         local.child(tmp_path, 'link')
+
+
+def test_append_jsonl_completes_partial_writes_fsyncs_and_rejects_links(tmp_path, monkeypatch):
+    path = tmp_path / 'events.jsonl'
+    path.write_text('{"existing":true}\n', encoding='utf-8')
+    original_write, original_fsync = os.write, os.fsync
+    writes, synced = [], []
+
+    def chunked_write(fd, data):
+        chunk = bytes(data)[:3]
+        writes.append(len(chunk))
+        return original_write(fd, chunk)
+
+    def recording_fsync(fd):
+        synced.append(fd)
+        return original_fsync(fd)
+
+    monkeypatch.setattr(local.os, 'write', chunked_write)
+    monkeypatch.setattr(local.os, 'fsync', recording_fsync)
+    local.append_jsonl(path, {'text': '中文', 'n': 1})
+    local.append_jsonl(path, {'text': 'two', 'n': 2})
+    assert len(writes) > 2 and len(synced) == 2
+    assert [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] == [
+        {'existing': True}, {'text': '中文', 'n': 1}, {'text': 'two', 'n': 2},
+    ]
+    target = tmp_path / 'target.jsonl'
+    target.write_text('{}\n', encoding='utf-8')
+    link = tmp_path / 'link.jsonl'
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip('the platform does not create symbolic links for this user')
+    with pytest.raises(ProjectError):
+        local.append_jsonl(link, {'n': 3})
+    assert target.read_text(encoding='utf-8') == '{}\n'
+    folder = tmp_path / 'folder.jsonl'
+    folder.mkdir()
+    with pytest.raises(ProjectError):
+        local.append_jsonl(folder, {'n': 4})
+    assert list(folder.iterdir()) == []
+    created = tmp_path / 'created.jsonl'
+    local.append_jsonl(created, {'n': 5})
+    if os.name != 'nt':
+        assert stat.S_IMODE(created.stat().st_mode) == 0o600
+
+
+def test_append_jsonl_adds_a_line_boundary_after_a_complete_line_without_newline(tmp_path):
+    path = tmp_path / 'events.jsonl'
+    path.write_text('{"existing":true}', encoding='utf-8')
+    local.append_jsonl(path, {'n': 1})
+    assert [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] == [
+        {'existing': True}, {'n': 1},
+    ]
+
+
+def test_write_jsonl_replaces_atomically_and_cleans_temp_on_failure(tmp_path, monkeypatch):
+    path = tmp_path / 'records.jsonl'
+    local.write_jsonl(path, [{'n': 1}])
+    original = path.read_bytes()
+
+    def failing_replace(source, target):
+        raise OSError(errno.EIO, 'replace failed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local, '_replace_json', failing_replace)
+        with pytest.raises(OSError):
+            local.write_jsonl(path, [{'n': 2}])
+    assert path.read_bytes() == original
+    assert list(tmp_path.glob('.opendirector-*.tmp')) == []
+    local.write_jsonl(path, [{'n': 2, 'text': '中文'}, {'n': 3}])
+    assert [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] == [
+        {'n': 2, 'text': '中文'}, {'n': 3},
+    ]
+    assert list(tmp_path.glob('.opendirector-*.tmp')) == []
+    target = tmp_path / 'target.jsonl'
+    target.write_text('{}\n', encoding='utf-8')
+    link = tmp_path / 'link.jsonl'
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip('the platform does not create symbolic links for this user')
+    with pytest.raises(ProjectError):
+        local.write_jsonl(link, [{'n': 4}])
+    assert target.read_text(encoding='utf-8') == '{}\n'

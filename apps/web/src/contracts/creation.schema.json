@@ -7789,6 +7789,21 @@
             "description": "Generation batch ID.",
             "title": "Batchid"
           },
+          "batchCount": {
+            "anyOf": [
+              {
+                "maximum": 8,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.",
+            "title": "Batchcount"
+          },
           "showAdditionalResult": {
             "default": false,
             "description": "Whether to display an additional result item.",
@@ -10445,7 +10460,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -15732,7 +15747,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -22421,7 +22436,7 @@
           },
           "promptOverride": {
             "default": "",
-            "description": "Editable video prompt, used as guidance for a rewrite or submitted directly when locked.",
+            "description": "Manual video prompt used directly for the next generation, or repeatedly while locked.",
             "maxLength": 20000,
             "title": "Promptoverride",
             "type": "string"
@@ -31119,6 +31134,21 @@
             "description": "Generation batch ID.",
             "title": "Batchid"
           },
+          "batchCount": {
+            "anyOf": [
+              {
+                "maximum": 8,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.",
+            "title": "Batchcount"
+          },
           "showAdditionalResult": {
             "default": false,
             "description": "Whether to display an additional result item.",
@@ -33870,7 +33900,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -39337,7 +39367,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -46282,7 +46312,7 @@
           },
           "promptOverride": {
             "default": "",
-            "description": "Editable video prompt, used as guidance for a rewrite or submitted directly when locked.",
+            "description": "Manual video prompt used directly for the next generation, or repeatedly while locked.",
             "maxLength": 20000,
             "title": "Promptoverride",
             "type": "string"
