@@ -1634,6 +1634,13 @@ test("assistant_sessions", async () => {
     await collapse.click();
     await reopen(earlier, earlierDraft);
     await reopen(later, customAnswer);
+    const livePreview = await context.newPage();
+    await livePreview.goto(`${base}/projects/${projectId}`);
+    await livePreview.locator('[data-edit-mode="preview"]').waitFor();
+    await livePreview.getByTestId("workspace-mode-agent").click();
+    const previewChat = livePreview.locator("#canvas-assistant");
+    const previewQuestion = `[data-question-summary-card="${later.requestId}"]`;
+    await previewChat.locator(`${previewQuestion}[data-decision-status="waiting_input"]`).waitFor();
     const answerRequest = page.waitForRequest(answersPattern);
     await send.click();
     assert.ok((await answerRequest).url().endsWith(`/decisions/${later.requestId}/answers`));
@@ -1642,6 +1649,7 @@ test("assistant_sessions", async () => {
       laterTask(state)?.stage === "waiting_confirmation", "Auto continuation requires confirmation");
     assert.equal(laterTask(planned).mode, "auto");
     assert.deepEqual(laterTask(planned).acceptedReceipts, []);
+    await previewChat.locator(`${previewQuestion}[data-decision-status="completed"]`).waitFor();
     const updatedCard = panel.locator(`[data-plan-confirmation-card="${later.taskId}"]`);
     await page.reload();
     await show();
@@ -1658,6 +1666,8 @@ test("assistant_sessions", async () => {
     assert.equal(revisedAsk.mode, "ask");
     assert.equal(revisedAsk.planRevision, laterTask(planned).planRevision + 1);
     assert.deepEqual(revisedAsk.acceptedReceipts, []);
+    await previewChat.locator(`[data-plan-confirmation-card="${later.taskId}"][data-plan-revision="${revisedAsk.planRevision}"]`).waitFor();
+    assert.equal(await previewChat.locator("[data-confirm-plan-button], [data-adjust-plan-button]").count(), 0);
     await confirmPlan.click();
     const finished = await waitForConversation((state) => !state.activeTurnId &&
       laterTask(state)?.stage === "completed", "Execute only the explicitly revised Ask plan");
@@ -1667,6 +1677,8 @@ test("assistant_sessions", async () => {
     assert.equal(execution.segmentKind, "execution");
     const written = (await api(projectPath)).assets.find((asset) => asset.provenance.agentRunId === execution.turnId);
     assert.equal(written.name, "ending.md");
+    await previewChat.locator(`.cw-chat-result[data-asset-id="${written.id}"]`).waitFor();
+    await livePreview.close();
     const resultCard = panel.locator(`.cw-chat-result[data-asset-id="${written.id}"]`);
     const verifyExecutionResult = async () => {
       await resultCard.locator(".cw-chat-result-preview").waitFor();

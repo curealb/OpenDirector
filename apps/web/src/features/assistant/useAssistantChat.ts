@@ -373,10 +373,11 @@ export function useAssistantChat(
     };
   }, [projectId, loadAttempt, refreshConversations, mode]);
 
-  const waitingForJobs = value.tasks?.some(needsJobRefresh);
   const peerRunning = !sending && value.messages.some((message) => message.status === "streaming");
+  const poll = peerRunning || value.tasks?.some(needsJobRefresh);
+  const previewRuns = readOnly && !sending ? runningIds : null;
   useEffect(() => {
-    if (!open || !loaded || (!waitingForJobs && !peerRunning) || !value.conversationId) return;
+    if (!open || !loaded || (!poll && !previewRuns) || !value.conversationId) return;
     const conversationId = value.conversationId;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -390,11 +391,14 @@ export function useAssistantChat(
           const revised = tasks?.find((task) =>
             needsJobRefresh(task) && (updated.get(task.taskId)?.planRevision ?? 0) > task.planRevision);
           if (!peerRunning && current.current.tasks !== tasks) return;
-          if (revised && (saved.revision ?? 0) >= (current.current.revision ?? 0)) syncTaskMode(updated.get(revised.taskId));
+          if ((saved.revision ?? 0) >= (current.current.revision ?? 0)) {
+            if (previewRuns) setTaskMode(restoredTaskMode(saved));
+            else if (revised) syncTaskMode(updated.get(revised.taskId));
+          }
           setValue((previous) => {
             if (previous.conversationId !== conversationId || (previous.revision ?? 0) > (saved.revision ?? 0) ||
                 (!peerRunning && previous.tasks !== tasks)) return previous;
-            if (peerRunning || revised) {
+            if (previewRuns || peerRunning || revised) {
               return {
                 ...previous,
                 messages: saved.messages,
@@ -412,15 +416,16 @@ export function useAssistantChat(
           });
         }
       } catch {} finally {
-        if (!abort.signal.aborted) timer = setTimeout(refresh, 2000);
+        if (poll && !abort.signal.aborted) timer = setTimeout(refresh, 2000);
       }
     };
-    timer = setTimeout(refresh, 2000);
+    if (previewRuns) void refresh();
+    else timer = setTimeout(refresh, 2000);
     return () => {
       abort.abort();
       clearTimeout(timer);
     };
-  }, [open, loaded, waitingForJobs, peerRunning, projectId, value.conversationId, planDrafts]);
+  }, [open, loaded, poll, peerRunning, previewRuns, projectId, value.conversationId, planDrafts]);
 
   useEffect(() => {
     if (loaded && !runtimesLoading && runtimes.length && value.runtime &&
