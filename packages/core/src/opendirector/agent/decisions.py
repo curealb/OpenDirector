@@ -814,7 +814,9 @@ class DecisionStore:
         changed = False
         for task in tasks:
             auto = task.get('mode') == 'auto' and not task.get('planOnly')
-            if not task.get('acceptedReceipts') or not (auto or task['stage'] == 'waiting_confirmation'):
+            if not task.get('acceptedReceipts') or (
+                not auto and task['stage'] not in {'waiting_confirmation', 'answer_saved', 'status_unknown'}
+            ):
                 continue
             steps = {
                 f'cli:{step_operation_id(task, step)}': step

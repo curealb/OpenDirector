@@ -1,5 +1,5 @@
 import { chatDocumentFormat, XLSX_MIME } from "../library/chatDocuments.ts";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import openDirectorLogo from "../../assets/open_director_logo.png";
 import {
   runtimeModels,
@@ -8,6 +8,8 @@ import {
   type ChatAsset,
   type ChatCanvasLink,
   type ChatMessage,
+  type DecisionRecord,
+  type LogicalTaskRecord,
   type ModelSelections,
 } from "../../backend/chat";
 import { assistantModelSelection } from "./agentPreferences";
@@ -547,17 +549,25 @@ export function AssistantPanel({
       ...(latestReply.status === "streaming" ? { live: "1" } : {}),
     });
   const segmentTurns = new Set(displayed.messages.map((message) => message.turnId));
-  const decisionsById = new Map(
-    (displayed.decisions ?? []).map((item) => [item.requestId, item]),
-  );
-  const tasksById = new Map(
-    (displayed.tasks ?? []).map((item) => [item.taskId, item]),
-  );
+  const { decisionsById, decisionsByMessage, tasksByTurn } = useMemo(() => {
+    const decisionsById = new Map<string, DecisionRecord>();
+    const decisionsByMessage = new Map<string, DecisionRecord>();
+    for (const decision of displayed.decisions ?? []) {
+      decisionsById.set(decision.requestId, decision);
+      if (!decisionsByMessage.has(decision.messageId)) decisionsByMessage.set(decision.messageId, decision);
+    }
+    const tasksByTurn = new Map<string, LogicalTaskRecord>();
+    for (const task of displayed.tasks ?? []) {
+      tasksByTurn.set(task.taskId, task);
+      for (const id of task.segmentTurnIds) tasksByTurn.set(id, task);
+    }
+    return { decisionsById, decisionsByMessage, tasksByTurn };
+  }, [displayed.decisions, displayed.tasks]);
   const questionDraft = questionDraftState?.scope === answerScope
     ? questionDraftState.answers
     : {};
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeExpandedDecision || !answerScope) {
       setQuestionDraft(null);
       setActiveQuestionIndex(0);
@@ -755,26 +765,12 @@ export function AssistantPanel({
             });
           const hidesSecret = message.role === "user" && !!message.text && maskSecrets(message.text) !== message.text;
           const masked = hidesSecret && !revealed.has(message.id);
-          const messageDecision =
-            message.role === "assistant"
-              ? ((message.decisionRequestId
-                  ? decisionsById.get(message.decisionRequestId)
-                  : undefined) ??
-                displayed.decisions?.find((item) => item.messageId === message.id) ??
-                null)
-              : null;
-          const messageTask =
-            message.role === "assistant"
-              ? ((message.taskId ? tasksById.get(message.taskId) : undefined) ??
-                (messageTurnId
-                  ? displayed.tasks?.find(
-                      (item) =>
-                        item.taskId === messageTurnId ||
-                        item.segmentTurnIds.includes(messageTurnId),
-                    )
-                  : undefined) ??
-                null)
-              : null;
+          const messageDecision = message.role === "assistant"
+            ? decisionsById.get(message.decisionRequestId ?? "") ?? decisionsByMessage.get(message.id)
+            : null;
+          const messageTask = message.role === "assistant"
+            ? tasksByTurn.get(message.taskId ?? "") ?? tasksByTurn.get(messageTurnId ?? "")
+            : null;
           const showPlanConfirmation = shouldShowPlanConfirmation(
             messageTask,
             messageDecision?.continuationId && !segmentTurns.has(messageDecision.continuationId) &&
@@ -810,6 +806,8 @@ export function AssistantPanel({
                   decision={messageDecision}
                   task={messageTask}
                   showPlanConfirmation={showPlanConfirmation}
+                  planInputMissing={showPlanConfirmation &&
+                    messageTask?.referencedAssetIds?.some(id => chat.inputAssets?.has(id) === false)}
                   planDrafts={readOnly || browsing ? undefined : chat.planDrafts}
                   decisionExpanded={
                     Boolean(messageDecision) &&
@@ -1021,7 +1019,7 @@ export function AssistantPanel({
           </div>
         )}
         {activeExpandedDecision &&
-          activeExpandedDecision.status === "waiting_input" && (
+          questionDraftState?.scope === answerScope && (
             <QuestionAnswerPanel
               decision={activeExpandedDecision}
               draft={questionDraft}

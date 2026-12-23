@@ -339,18 +339,14 @@ const threadQuery = (conversationId?: string) =>
   conversationId ? '?conversationId=' + encodeURIComponent(conversationId) : '';
 export const stopChat = (id: string, turn: string, conversationId?: string) =>
   request(path(id) + `/turns/${turn}/stop` + threadQuery(conversationId), json("POST", {}));
-export async function streamChat(
+export function streamChat(
   id: string,
   value: ChatRequest,
   signal: AbortSignal,
   onEvent: (event: ChatEvent) => void,
   t: Translate = defaultTranslate,
 ) {
-  const response = await sessionFetch(path(id) + "/turns", {
-    ...json("POST", value),
-    signal,
-  });
-  await readChatEvents(response, onEvent, t);
+  return streamSegmentPost(path(id) + "/turns", value, signal, onEvent, t);
 }
 
 /** Thrown when the turn already ended; read the conversation instead. */
@@ -442,7 +438,7 @@ export interface DecisionAnswerReceipt {
 
 async function streamSegmentPost(
   endpoint: string,
-  body: Record<string, unknown>,
+  body: ChatRequest | Record<string, unknown>,
   signal: AbortSignal,
   onEvent: (event: ChatEvent) => void,
   t: Translate,

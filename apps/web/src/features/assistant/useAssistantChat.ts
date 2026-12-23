@@ -1,5 +1,5 @@
 import { availabilityBlocker } from "../../backend/availability.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { assistantModelSelection, mediaPreference, rememberAgentSelection, rememberMediaSelection, restoreAgentSelection, separateApiModelSelection } from "./agentPreferences";
 import { creationClient } from "../../backend/creationClient";
 import { fingerprint } from "../../backend/generation";
@@ -140,6 +140,10 @@ function decisionSnapshot(previous: Conversation, saved: Conversation) {
     return latestPlanTask(current, task);
   });
   return { decisions, tasks };
+}
+
+function mergeConversation(previous: Conversation, saved: Conversation) {
+  return { ...previous, messages: saved.messages, revision: saved.revision, ...decisionSnapshot(previous, saved) };
 }
 
 function isAskPlanning(task: LogicalTaskRecord): boolean {
@@ -382,9 +386,27 @@ export function useAssistantChat(
 
   const peerRunning = !sending && value.messages.some((message) => message.status === "streaming");
   const poll = peerRunning || value.tasks?.some(needsJobRefresh);
-  const previewRuns = readOnly && !sending;
+  const client = creationClient(projectId);
+  const trackInputs = value.tasks?.some(task => task.referencedAssetIds?.length &&
+    (task.stage === "waiting_input" || (task.mode === "ask" && task.plan && !task.planOnly &&
+      !["completed", "interrupted"].includes(task.stage))));
+  const assets = useSyncExternalStore(
+    useCallback((notify: () => void) => client.listen(notify), [client]),
+    () => trackInputs ? client.snapshot?.assets : undefined,
+  );
+  const inputAssets = useMemo(() => assets && new Map(assets.map(asset => [asset.id, asset])), [assets]);
+  const staleDecision = inputAssets && value.decisions?.find(decision => decision.status === "waiting_input" &&
+    decision.relatedVersions?.some(ref => {
+      if (ref.objectType !== "asset") return false;
+      const asset = inputAssets.get(ref.id);
+      return !asset || asset.revision !== ref.revision || (ref.fingerprint && asset.fingerprint !== ref.fingerprint);
+    }))?.requestId;
+  const refreshNow = !sending && (readOnly || (!!staleDecision && !changing && !submittingDecision));
   useEffect(() => {
-    if (!open || !loaded || (!poll && !previewRuns) || !value.conversationId) return;
+    if (readOnly && staleDecision) setPreviewChange(n => n + 1);
+  }, [readOnly, staleDecision]);
+  useEffect(() => {
+    if (!open || !loaded || (!poll && !refreshNow) || !value.conversationId) return;
     const conversationId = value.conversationId;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -400,20 +422,13 @@ export function useAssistantChat(
             (peerRunning || needsJobRefresh(task)) && (updated.get(task.taskId)?.planRevision ?? 0) > task.planRevision);
           if (!peerRunning && current.current.tasks !== tasks) return;
           if ((saved.revision ?? 0) >= (current.current.revision ?? 0)) {
-            if (previewRuns) setTaskMode(restoredTaskMode(saved));
+            if (readOnly) setTaskMode(restoredTaskMode(saved));
             else if (revised) syncTaskMode(updated.get(revised.taskId));
           }
           setValue((previous) => {
             if (previous.conversationId !== conversationId || (previous.revision ?? 0) > (saved.revision ?? 0) ||
                 (!peerRunning && previous.tasks !== tasks)) return previous;
-            if (previewRuns || peerRunning || revised) {
-              return {
-                ...previous,
-                messages: saved.messages,
-                revision: saved.revision,
-                ...decisionSnapshot(previous, saved),
-              };
-            }
+            if (refreshNow || peerRunning || revised) return mergeConversation(previous, saved);
             return {
               ...previous,
               tasks: tasks?.map((task) => {
@@ -430,13 +445,13 @@ export function useAssistantChat(
         if (poll && !abort.signal.aborted) timer = setTimeout(refresh, 2000);
       }
     };
-    if (previewRuns) void refresh();
+    if (refreshNow) void refresh();
     else timer = setTimeout(refresh, 2000);
     return () => {
       abort.abort();
       clearTimeout(timer);
     };
-  }, [open, loaded, poll, peerRunning, previewRuns, previewChange, projectId, value.conversationId, planDrafts]);
+  }, [open, loaded, poll, peerRunning, refreshNow, readOnly, previewChange, projectId, value.conversationId, planDrafts]);
 
   useEffect(() => {
     if (loaded && !runtimesLoading && runtimes.length && value.runtime &&
@@ -819,12 +834,7 @@ export function useAssistantChat(
       setValue((previous) => {
         if (previous.conversationId !== id || (previous.revision ?? 0) > (saved.revision ?? 0))
           return previous;
-        return {
-          ...previous,
-          messages: saved.messages,
-          revision: saved.revision,
-          ...decisionSnapshot(previous, saved),
-        };
+        return mergeConversation(previous, saved);
       });
     } catch {}
   };
@@ -947,12 +957,7 @@ export function useAssistantChat(
         const saved = await readConversationById(projectId, cid);
         if (alive.current && !signal.aborted) {
           syncTurnMode(saved, id);
-          setValue((previous) => ({
-            ...previous,
-            messages: restoreConversation(projectId, saved).messages,
-            revision: saved.revision,
-            ...decisionSnapshot(previous, saved),
-          }));
+          setValue((previous) => mergeConversation(previous, restoreConversation(projectId, saved)));
         }
       }
     }, { preserveComposer: true });
@@ -1088,12 +1093,7 @@ export function useAssistantChat(
             const saved = event.conversation;
             if (saved) {
               syncTurnMode(saved, turnId.current);
-              setValue((previous) => ({
-                ...previous,
-                messages: saved.messages,
-                revision: saved.revision,
-                ...decisionSnapshot(previous, saved),
-              }));
+              setValue((previous) => mergeConversation(previous, saved));
             }
             if (event.nextTurnId) turnId.current = event.nextTurnId;
             const messages = event.conversation?.messages;
@@ -1326,6 +1326,7 @@ export function useAssistantChat(
         modelSelections: { ...previous.modelSelections, [kind]: id } });
     },
     setContent,
+    inputAssets,
     referenceAssets: [...knownAssets.current.values()],
     loaded,
     sending,

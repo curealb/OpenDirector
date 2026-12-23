@@ -83,6 +83,7 @@ export const AssistantReply = memo(function AssistantReply({
   decision = null,
   task = null,
   showPlanConfirmation = false,
+  planInputMissing = false,
   planDrafts,
   decisionExpanded = false,
   busy = false,
@@ -110,6 +111,7 @@ export const AssistantReply = memo(function AssistantReply({
   decision?: DecisionRecord | null;
   task?: LogicalTaskRecord | null;
   showPlanConfirmation?: boolean;
+  planInputMissing?: boolean;
   planDrafts?: PlanDrafts;
   decisionExpanded?: boolean;
   busy?: boolean;
@@ -348,6 +350,7 @@ export const AssistantReply = memo(function AssistantReply({
           task={task}
           drafts={planDrafts}
           busy={busy}
+          inputMissing={planInputMissing}
           confirming={confirming}
           onConfirm={onConfirmPlan}
           onAdjust={onAdjustPlan}

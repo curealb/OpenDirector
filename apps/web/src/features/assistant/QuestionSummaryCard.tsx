@@ -198,7 +198,7 @@ function PlanRevisionEditor({ task, plan, context, busy, edit, drafts, save, can
   context: string;
   edit?: PlanDraft;
   drafts: PlanDrafts;
-  save: AdjustPlan;
+  save?: AdjustPlan;
   cancel: () => void;
   t: Translate;
 }) {
@@ -233,7 +233,7 @@ function PlanRevisionEditor({ task, plan, context, busy, edit, drafts, save, can
     const choice = choices[index]?.action;
     return step.content && (!needsChoice[index] || choice === "redo" || (choice === "keep" && canKeep(index)));
   });
-  const submit = () => save(draft, {
+  const submit = () => save?.(draft, {
     prompt: summary.trim(), steps, retainStepIds: retains.map((step) => step.id),
     expectedTurnId: expectedTurnId ?? undefined,
   });
@@ -282,7 +282,7 @@ function PlanRevisionEditor({ task, plan, context, busy, edit, drafts, save, can
         </div>
       ))}
       <div className="cw-plan-confirmation-actions">
-        <button type="button" className="cw-plan-confirm-button" disabled={!ready}
+        <button type="button" className="cw-plan-confirm-button" disabled={!save || !ready}
           onClick={submit}>{t("assistant.plan.saveRevision")}</button>
         <button type="button" className="cw-plan-adjust-button" onClick={cancel}>{t("common.cancel")}</button>
       </div>
@@ -296,6 +296,7 @@ export function PlanConfirmationCard({
   task,
   drafts,
   busy = false,
+  inputMissing = false,
   confirming = false,
   onConfirm,
   onAdjust,
@@ -304,6 +305,7 @@ export function PlanConfirmationCard({
   task: DecisionTask;
   drafts?: PlanDrafts;
   busy?: boolean;
+  inputMissing?: boolean;
   confirming?: boolean;
   onConfirm?: (taskId: string, planRevision: number) => void;
   onAdjust?: AdjustPlan;
@@ -328,6 +330,7 @@ export function PlanConfirmationCard({
       ? { ...step, status: "completed" as const } : step;
   });
   const isWaitingConfirm = task.stage === "waiting_confirmation";
+  const disabled = busy || inputMissing || edit?.saving;
   const context = JSON.stringify([task.latestTurnId, task.pendingContinuationId, task.referencedAssetIds]);
   const pendingWrites = !!task.pendingWrites?.length;
   const executable = task.mode === "ask" && !task.planOnly && !pendingWrites;
@@ -392,9 +395,11 @@ export function PlanConfirmationCard({
           </button>
         </div>
       ))}
+      {inputMissing && (canAdjust || (isWaitingConfirm && executable)) &&
+        <p role="status">{t("assistant.plan.inputMissing")}</p>}
       {(editing || edit) && canAdjust && onAdjust && drafts ? (
         <PlanRevisionEditor key={context} task={task} plan={plan} context={context} edit={edit} drafts={drafts}
-          busy={busy || !!edit?.saving} save={onAdjust} t={t}
+          busy={busy || !!edit?.saving} save={inputMissing ? undefined : onAdjust} t={t}
           cancel={() => { if (edit) drafts.replace(edit); setEditing(false); }} />
       ) : <div className="cw-plan-confirmation-actions">
         {isWaitingConfirm && executable && onConfirm && (
@@ -402,7 +407,7 @@ export function PlanConfirmationCard({
             type="button"
             className="cw-plan-confirm-button"
             data-confirm-plan-button
-            disabled={busy || confirming || edit?.saving}
+            disabled={disabled || confirming}
             onClick={() => onConfirm(task.taskId, plan.revision)}
           >
             {confirming
@@ -415,7 +420,7 @@ export function PlanConfirmationCard({
             type="button"
             className="cw-plan-adjust-button"
             data-adjust-plan-button
-            disabled={edit?.saving || busy}
+            disabled={disabled}
             onClick={() => setEditing(true)}
           >
             {t("assistant.plan.adjustPlan")}

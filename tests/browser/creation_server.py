@@ -308,9 +308,12 @@ if args.assistant_fixture:
                         })
                         assert result.error is None, result.error
                         yield {'type': 'delta', 'text': f"执行模型 {run.model_selections['image']}"}
+                    multi = prompt.startswith('多选时长')
                     result = await gateway.call('question', 'ask_user', {'questions': [{
-                        'id': 'duration', 'question': '请选择时长',
+                        'id': 'duration', 'question': '请选择时长', 'multiSelect': multi,
                         'options': [
+                            {'id': str(i), 'label': f'{i} 秒', 'impact': f'方案 {i} 的时长'} for i in range(1, 9)
+                        ] if multi else [
                             {'id': '8', 'label': '8 秒', 'impact': '节奏紧凑'},
                             {'id': '15', 'label': '15 秒', 'impact': '节奏舒缓'},
                         ],

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4, uuid5
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from opendirector.agent.decisions import DecisionStore, PlanConfirmInput, UpdatePlanInput, step_operation_id
+from opendirector.agent.decisions import DecisionStore, UpdatePlanInput, step_operation_id
 from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent.tools import AgentTools
 from opendirector.application.creation.creation_generation import CreationGeneration
@@ -25,6 +25,7 @@ from opendirector_api import agent
 from opendirector_api import agent as agent_api
 from opendirector_api.agent import Conversations
 from opendirector_api.main import create_app
+from test_agent_decision_execution import claim_execution, save_duration_answer
 from test_creation_canvas_service import media, project, send, ver  # noqa: F401  (project is a fixture)
 from test_model_availability import NOW, document
 
@@ -132,28 +133,37 @@ async def settled(runner):
 
 
 @pytest.mark.anyio
-async def test_plan_recovery_follows_accepted_job_until_it_succeeds(project, agent_plan):
+@pytest.mark.parametrize('followup', [None, 'answer_saved', 'status_unknown'])
+async def test_plan_recovery_follows_accepted_job_until_it_succeeds(project, agent_plan, followup):
     store, pid, session = project
     provider = Provider('hang')
     runner, tools, config = stack(project, provider)
     decisions = tools.decisions
     plan = agent_plan(decisions, 'Generate a result')
     task_id = UUID(plan['taskId'])
-    turn = UUID(decisions.claim_plan_execution(pid, session, task_id, PlanConfirmInput(planRevision=1))['continuationId'])
-    decisions.mark_model_dispatched(pid, task_id, turn)
+    turn = claim_execution(decisions, pid, task_id, session)
     call = f"cli:{step_operation_id(plan, plan['plan']['steps'][0])}"
     try:
         receipt = await submit(tools, project, config, turn, call)
         assert receipt['status'] == 'accepted'
         await asyncio.wait_for(provider.started.wait(), 5)
-        waiting = decisions.finalize_segment(pid, turn, reply_text='Submitted.', segment_status='complete')
-        assert waiting['stage'] == 'waiting_jobs'
+        if followup:
+            resume = save_duration_answer(decisions, pid, turn, session)
+            if followup == 'status_unknown':
+                decisions.claim_continuation(pid, session, resume)
+                decisions.mark_model_dispatched(pid, task_id, resume)
+                decisions.finalize_segment(pid, resume, reply_text='', segment_status='stopped')
+            waiting = decisions.public_state(pid, plan['conversationId'])['tasks'][0]
+        else:
+            waiting = decisions.finalize_segment(pid, turn, reply_text='Submitted.', segment_status='complete')
+        assert waiting['stage'] == (followup or 'waiting_jobs')
         assert waiting['plan']['steps'][0]['status'] == 'in_progress'
         provider.release.set()
         await settled(runner)
         restored = CreationProjects(LocalProjects(store.local.repository))
         done = DecisionStore(restored).public_state(pid, plan['conversationId'])['tasks'][0]
-        assert done['stage'] == 'completed' and done['plan']['steps'][0]['status'] == 'completed'
+        assert done['stage'] == (followup or 'completed')
+        assert done['plan']['steps'][0]['status'] == 'completed'
         assert len(provider.calls) == 1 and restored.snapshot(pid).jobs[0].asset is not None
     finally:
         provider.release.set()

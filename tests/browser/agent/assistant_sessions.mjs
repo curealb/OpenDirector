@@ -1473,7 +1473,7 @@ test("assistant_sessions", async () => {
       if (newer) Object.assign(withJob, newer);
       if (changeInputs) {
         Object.assign(retained, {
-          stage: "planning", latestTurnId: crypto.randomUUID(), referencedAssetIds: [crypto.randomUUID()],
+          stage: "planning", latestTurnId: crypto.randomUUID(), referencedAssetIds: [reference.assetId],
           previousPlanInputs: [],
         });
         Object.assign(retained.plan.steps[1], { status: "completed", operationId: crypto.randomUUID() });
@@ -1742,7 +1742,88 @@ test("assistant_sessions", async () => {
     await collapse.click();
     assert.equal(await editor.locator("[data-reference]").count(), 2);
     assert.deepEqual((await api(path)).assets, withUpload.assets);
+
+    const askWithReference = async (prompt, name) => {
+      await create.click();
+      await waitForConversation(state => !state.messages.length, "Ask with a removable reference");
+      await mode.click();
+      await askOption.click();
+      await editor.fill(prompt);
+      await panel.getByLabel("选择对话参考文件", { exact: true }).setInputFiles({
+        name, mimeType: "text/plain", buffer: Buffer.from(name),
+      });
+      await editor.locator("[data-reference]").waitFor();
+      await send.click();
+    };
+    const deleteReference = async name => {
+      await page.getByRole("button", { name: "资产列表", exact: true }).click();
+      const listing = page.getByRole("dialog", { name: "资产列表" });
+      await listing.getByRole("checkbox", { name }).check();
+      await listing.getByRole("button", { name: /删除所选/ }).click();
+      await listing.getByRole("button", { name: "确认永久删除" }).click();
+      await listing.getByRole("button", { name: "关闭资产列表" }).click();
+    };
+    await askWithReference("多选时长", "duration.txt");
+    await durationOption.click();
+    const pendingDuration = await waitForConversation(state => !state.activeTurnId && state.decisions?.length,
+      "Keep the selected duration as a draft");
+    const duration = pendingDuration.decisions[0];
+    await collapse.click();
+    await reopen(duration, "");
+    assert.equal(await durationOption.getAttribute("aria-checked"), "true");
+    assert.ok(await durationOption.evaluate(option => {
+      const list = option.parentElement.getBoundingClientRect();
+      const label = option.querySelector(".cw-question-option-label").getBoundingClientRect();
+      return label.top >= list.top && label.bottom <= list.bottom;
+    }));
+    const referencePreview = await openLivePreview();
+    const summary = `[data-question-summary-card="${duration.requestId}"]`;
+    await referencePreview.locator(`${summary}[data-decision-status="waiting_input"]`).waitFor();
     await selectWorkspaceMode("canvas");
+    await page.route(pollPath(pendingDuration), route => route.fulfill({ status: 503 }), { times: 1 });
+    await deleteReference("duration.txt");
+    for (const view of [page, referencePreview])
+      await view.locator(`${summary}[data-decision-status="invalidated"]`).waitFor();
+    await referencePreview.close();
+
+    await askWithReference("分步验收", "plan-input.txt");
+    await until(() => confirmPlan.isEnabled(), Boolean, "Confirmation available before deleting its input");
+    await deleteReference("plan-input.txt");
+    await panel.getByText(/计划引用的素材已删除/).waitFor();
+    assert.ok(await confirmPlan.isDisabled());
+    await switchLanguage("en-US");
+    await assistant.getByText(/A referenced asset was deleted/).waitFor();
+    await switchLanguage("zh-CN");
+
+    await askWithReference("询问短片时长", "revision-input.txt");
+    await durationOption.waitFor();
+    await editor.fill(customAnswer);
+    await send.click();
+    await confirmPlan.click();
+    await reviseFailed.click();
+    await lastStep.fill("重新检查片尾");
+    assert.ok(await saveRevision.isEnabled());
+    await deleteReference("revision-input.txt");
+    await panel.getByText(/计划引用的素材已删除/).waitFor();
+    assert.equal(await lastStep.inputValue(), "重新检查片尾");
+    assert.ok(await saveRevision.isDisabled());
+    await revisionForm.getByRole("button", { name: "取消", exact: true }).click();
+    assert.ok(await reviseFailed.isDisabled());
+
+    const turnRequest = page.waitForRequest("**/assistant/turns");
+    await askWithReference("询问短片时长", "rename-input.txt");
+    await durationOption.waitFor();
+    const input = (await api(projectPath)).assets.find(asset => asset.name === "rename-input.txt");
+    const rename = await page.request.post(base + "/api" + projectPath + "/commands", {
+      headers: { ...headers, "X-OpenDirector-Session": (await turnRequest).headers()["x-opendirector-session"] },
+      data: {
+        type: "asset.updateMetadata", projectId, commandId: crypto.randomUUID(),
+        payload: { assetId: input.id, name: "new-name.txt" },
+        expectedVersions: [{ objectType: "asset", id: input.id, revision: input.revision }],
+      },
+    });
+    assert.equal((await rename.json()).status, "applied");
+    await panel.locator('[data-decision-status="invalidated"]').waitFor();
 
     await create.click();
     await waitForConversation(state => !state.messages.length, "Start ordinary Auto progress");

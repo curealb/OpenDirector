@@ -49,6 +49,7 @@ export interface DecisionRecord {
   stage: string;
   planRevision: number;
   questions: DecisionQuestion[];
+  relatedVersions?: { objectType: string; id: string; revision: number; fingerprint?: string | null }[];
   status: DecisionStatus;
   answers?: DecisionAnswer[] | null;
   answerFingerprint?: string | null;
