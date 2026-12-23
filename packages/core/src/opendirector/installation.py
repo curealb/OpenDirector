@@ -1,4 +1,6 @@
 """Installation resources are read-only; workspace data is stored separately."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from functools import cache
 import hashlib
@@ -163,7 +165,28 @@ def preference_directory() -> Path:
 _host_folders: FolderSnapshot | None = None
 
 
+_scope: ContextVar[FolderSnapshot | None] = ContextVar('folder_snapshot', default=None)
+
+
+@contextmanager
+def folder_scope(snapshot: FolderSnapshot):
+    token = _scope.set(snapshot)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+def publish_folders(snapshot: FolderSnapshot) -> None:
+    global _host_folders
+    startup_choice.cache_clear()
+    if _host_folders is not None:
+        _host_folders = snapshot
+
+
 def folders() -> FolderSnapshot:
+    if scoped := _scope.get():
+        return scoped
     if _host_folders is not None:
         return _host_folders
     base = preference_directory()

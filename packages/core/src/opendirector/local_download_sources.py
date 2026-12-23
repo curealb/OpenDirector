@@ -110,7 +110,7 @@ def load_policy(root):
         if log.parent.exists():
             with log.open('ab') as stream:
                 stream.write(b'download-sources.toml: invalid configuration, using original URLs\n')
-        return Policy('official-only', {name: [] for name in ORIGINS}, 3, 0)
+        return Policy('official-only', {name: [] for name in ORIGINS}, 6, 0)
 
 
 def hub_offline():
@@ -169,15 +169,20 @@ async def select_source(name, target, policy, health):
     if not candidates:
         return origin
     sample = target[len(origin):] if name in LOCKED else target
-    async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=2)) as client:
+    async with httpx.AsyncClient(follow_redirects=False, timeout=policy.timeout) as client:
         async def measure(prefix):
             if name in ('pypi', 'torch-mac'):
                 return await probe(client, prefix + sample, policy.timeout)
             return await endpoint_probe(client, name, prefix, sample, policy.timeout)
 
-        timings = await asyncio.gather(*(measure(prefix) for prefix in candidates))
-    available = ((delay, p) for p, delay in zip(candidates, timings) if delay is not None)
-    return min(available, default=(0, origin))[1]
+        for delay in (0, .5, 1, 2):
+            if delay:
+                await asyncio.sleep(delay)
+            timings = await asyncio.gather(*(measure(prefix) for prefix in candidates))
+            available = [(elapsed, prefix) for prefix, elapsed in zip(candidates, timings) if elapsed is not None]
+            if available:
+                return min(available)[1]
+    return origin
 
 
 _selected_sources = ContextVar('selected_sources', default=None)

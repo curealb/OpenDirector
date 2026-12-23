@@ -394,7 +394,7 @@ try {
           await opened.picker.waitFor({ state: "detached" });
           assert.equal(puts.length, putsBefore, `${folderKey}: Escape must not save a folder selection`);
           assert.equal(state[folderKey].next, stable);
-          assert.equal(await opened.group.getByRole("status").count(), 0,
+          assert.equal(await opened.group.getByRole("status").getAttribute("title"), stable,
             `${folderKey}: cancelled selection keeps the original folder display`);
         }
 
@@ -412,7 +412,7 @@ try {
           await opened.picker.waitFor({ state: "detached" });
           assert.equal(puts.length, putsBefore, `${folderKey}: Cancel must not save a folder selection`);
           assert.equal(state[folderKey].next, stable);
-          assert.equal(await opened.group.getByRole("status").count(), 0,
+          assert.equal(await opened.group.getByRole("status").getAttribute("title"), stable,
             `${folderKey}: cancelled selection keeps the original folder display`);
         }
 

@@ -1,5 +1,6 @@
 """Project directory scan, catalog listing, and unreadable-folder cleanup."""
 from contextlib import ExitStack
+import logging
 import os
 import stat
 import time
@@ -274,6 +275,18 @@ class ProjectCatalog:
                 return '工程仍有工具任务，请等待或取消任务后再清理。'
         return None
 
+    def _forget_removed_project(self, project_id, *, check_remaining=False):
+        if self.media_bindings:
+            try:
+                if check_remaining:
+                    grouped, *_, read_errors = self._scan()
+                    if read_errors or str(project_id) in grouped:
+                        return
+                self.media_bindings.forget_project(project_id)
+            except (OSError, ProjectError):
+                logging.getLogger(__name__).warning('Binding cleanup failed for removed project %s', project_id,
+                                                    exc_info=True)
+
     def cleanup_unreadable(self):
         """Remove only directories that a fresh catalog read still cannot open."""
         with self.local.transaction() as db:
@@ -322,6 +335,8 @@ class ProjectCatalog:
                     if current['id']:
                         db.execute('DELETE FROM sessions WHERE project_id=?', (current['id'],))
                         self.local.bump_project_fence(db, current['id'], '')
+                if self.media_bindings and current['id'] and candidate_id == current['id']:
+                    self._forget_removed_project(current['id'], check_remaining=True)
         if removed:
             sync_directory(self.root)
             with self.local.transaction():

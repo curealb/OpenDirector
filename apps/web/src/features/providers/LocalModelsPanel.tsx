@@ -1,3 +1,4 @@
+import { finishReturn, returnToSetup } from "../canvas/folderSwitch";
 import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
 import { useEffect, useState } from "react";
@@ -520,7 +521,9 @@ function WeightInventory({
 export function LocalModelsPanel({
   client,
   initialKind,
+  assistant,
 }: {
+  assistant?: string;
   client: LocalModelsClient;
   initialKind: string | null;
 }) {
@@ -532,6 +535,7 @@ export function LocalModelsPanel({
       ? initialKind
       : "all",
   );
+  const [resume, setResume] = useState(returnToSetup);
   const [storageOpen, setStorageOpen] = useState(false);
   const [wizard, setWizard] = useState<Selection | null>(null);
   const [view, setView] = useState<
@@ -549,6 +553,19 @@ export function LocalModelsPanel({
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const snapshot = client.snapshot;
+  useEffect(() => {
+    if (!resume || !snapshot?.library) return;
+    for (const model of snapshot.library) {
+      const recipe = model.recipes.find(item => item.id === resume.recipe && item.memoryProfile);
+      if (recipe) {
+        setWizard(selection(model, recipe));
+        if (resume.accelerated !== undefined) setAcceleration({ [recipe.id]: resume.accelerated });
+        break;
+      }
+    }
+    finishReturn();
+    setResume(undefined);
+  }, [snapshot?.library, resume]);
   const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
   const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
@@ -917,7 +934,11 @@ export function LocalModelsPanel({
               </button>
               {storageOpen && <>
                 <p>{t("settings.storageExplain")}</p>
-                <WorkspaceSettings />
+                <WorkspaceSettings setup={{ recipe: wizard.id, accelerated: accelerated(wizard), assistant }}
+                  onChanged={() => {
+                    space.recheck();
+                    void client.refresh();
+                  }} />
               </>}
             </section>
           )}

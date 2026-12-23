@@ -1,6 +1,11 @@
 {
   "scripts": [
     {
+      "file": "providers/live_folders.mjs",
+      "lanes": ["manual"],
+      "note": "Release checks run tests/browser/providers/live_folders.py separately on isolated shard 1/6. Real storage, canvas, draft and wizard, simulated Windows hardware and switch refusal in zh-CN and en-US."
+    },
+    {
       "file": "providers/folder_picker.mjs",
       "lanes": ["gate"],
       "previewSafe": true,

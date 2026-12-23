@@ -224,7 +224,7 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
         remove_server_discovery(discovery_path, pid=os.getpid())
         if store:
             for session_id in sessions:
-                await asyncio.to_thread(store.release, session_id)
+                await asyncio.to_thread(app.state.project_store.release, session_id)
     emit({'type': 'shutdown-complete'})
 
 

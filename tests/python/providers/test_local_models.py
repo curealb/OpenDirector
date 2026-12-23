@@ -112,7 +112,7 @@ class FakeBackend(MetalInferenceBackend):
         held = self.download_holds.get(recipe['id'], self.hold_download)
         while not held.is_set():
             await asyncio.sleep(.01)
-        return str(self.root / 'models' / recipe['id']), recipe['revision']
+        return str(self.snapshot_directory(recipe)), recipe['revision']
 
     async def download_adapter(self, recipe: ModelRecipe, on_progress: Progress, *, log_id: str | None = None) -> None:
         self.adapter_downloads.append(recipe['id'])

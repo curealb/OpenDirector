@@ -8,7 +8,9 @@ It describes goals and the reasoning behind decisions, not a claim that every ca
 
 ## Product direction
 
-OpenDirector enables users and agents to create videos together. **Users and agents have equivalent creative capabilities under the same business conditions and authorization**, covering asset management, content generation, media editing, candidate adoption, timeline arrangement, and video export. Both work on the same project, and each can continue editing content created by the other.
+OpenDirector should help users turn a creative goal into a usable, editable video with as little setup, effort, and waiting as possible. Users can describe what they want, edit directly, or delegate work to an agent. They can inspect the result and take over at any point.
+
+**Users and agents have equivalent creative capabilities under the same business conditions and authorization**, covering asset management, content generation, media editing, candidate adoption, timeline arrangement, and video export. Both work on the same project, and each can continue editing content created by the other.
 
 The agent is a core entry point for improving video creation efficiency. Users can express a creative goal directly; the agent uses an agent loop to break down work, select capabilities, arrange dependencies, execute operations, observe actual results, and adjust subsequent steps. This reduces individual operations, repeated input, and human waiting. Evaluate efficiency against creative requirements, quality, and resource constraints; do not substitute skipping necessary work or reducing delivery scope for an improvement.
 
@@ -26,7 +28,19 @@ The product serves Chinese and English users by default. UI text, backend errors
 
 ## Core design principles
 
-### 1. Users and agents have equivalent capabilities and share business services
+### 1. Easy to use by default, powerful when needed
+
+Apply this principle to installation, model setup, generation, editing, agent collaboration, and export.
+
+- Start with the user's goal and the assets they have. A first-time user should be able to make a video without a tutorial or prior knowledge of models.
+- Check available services, hardware, and inputs before execution. Match the task to verified capabilities. Automate setup where possible and use sensible defaults. Let users override the model and settings.
+- Reuse project context. Ask only for missing information, creative decisions the user needs to make, or authorization the user has yet to grant.
+- Show creative choices first. Reveal advanced controls on demand and keep them directly accessible for precise edits in the same project.
+- Explain costs, resource needs, limits, and where assets will go before execution. Stay within the user's authorization for downloads, compute, charges, and data sharing.
+- Show progress and let users interrupt the agent or take over. If a step fails, explain what happened, preserve completed work, and show how to resume safely.
+- Evaluate representative tasks end to end. Measure how often new users succeed unaided and how long it takes to get a usable result. Count required decisions, manual setup steps, interventions, and repeated inputs. Track whether users can recover after a failure. Measure installation, model downloads, cold starts, and runs with ready services separately.
+
+### 2. Users and agents have equivalent capabilities and share business services
 
 - Consider both UI and agent entry points from contract design onward for every creative capability. Business operations in scope must be available through both; do not permanently restrict agents to generation or a few convenience tools.
 - Direct user operations and conversations with the right-hand AI assistant share project context. The agent executes chat requests through business services; promises in replies must agree with actual receipts and results.
@@ -37,7 +51,7 @@ The product serves Chinese and English users by default. UI text, backend errors
 - Composite operations continue to use base capabilities and obey version, lock, resource, and transaction constraints. Different operation granularity must not bypass validation.
 - Formal agent operations use business objects and stable identities, not simulated mouse input, a React Flow runtime instance, or a particular panel remaining open.
 
-### 2. The project is the authoritative source of business facts
+### 3. The project is the authoritative source of business facts
 
 - Backend project storage owns persisted business facts. The browser stores reconstructible caches, UI preferences, and explicit temporary drafts, not a second independently editable complete project.
 - React Flow nodes and edges are presentation projections of project objects. Optimistic interaction and local drafts are allowed, but formal results must be confirmed by server receipts.
@@ -45,7 +59,7 @@ The product serves Chinese and English users by default. UI text, backend errors
 - Read-only queries of a source project do not request an editing session or switch the current project. Cross-project reuse registers required assets in the target project and does not depend on the source page or a temporary URL.
 - Retain the project directory, file locks, atomic writes, and recoverable commit storage mechanisms. Keep runtime coordination and model credentials separate from project content.
 
-### 3. Separate generation intent, execution facts, and current adoption
+### 4. Separate generation intent, execution facts, and current adoption
 
 - Generation configuration and references express intent for the next creation.
 - An accepted job fixes its actual assets, model, parameters, and input snapshot. Later edits do not rewrite this evidence.
@@ -53,7 +67,7 @@ The product serves Chinese and English users by default. UI text, backend errors
 - Applying a historical version restores the appropriate scope through an explicit business operation while preserving old execution records. Parameter restoration, result switching, and full version application each have distinct semantics.
 - Express file generation, technical checks, and creative quality acceptance separately. Tool success does not mean the user has reviewed or approved the result.
 
-### 4. Keep capabilities and rules consistent
+### 5. Keep capabilities and rules consistent
 
 - Model node media type, business role, and operation capability separately. Validate uploads to an existing node according to the operation's intent; do not implicitly change the node type.
 - Source identity, reference relationship identity, asset identity, and content fingerprint serve different purposes. Matching names or content do not prove that two logical sources are identical.
@@ -65,7 +79,7 @@ The product serves Chinese and English users by default. UI text, backend errors
 - Keep model-specific configuration in the model recipe and its adapter. Declare weight revisions, auxiliary models, and launch options there. Resolve paths from the existing runtime and model cache roots. Scope prepared environments by recipe ID.
 - Do not introduce per-model application environment variables or mutate the host environment to configure a model. Prefer typed provider parameters. If a dependency requires an environment variable, set it only on the relevant child process. Test that other models retain their configuration and can start independently.
 
-### 5. Asynchronous operations are traceable and recoverable
+### 6. Asynchronous operations are traceable and recoverable
 
 - Mutations use stable operation identities and object versions where needed. Replaying the same ID with the same input returns the original receipt; the same ID with different input is rejected.
 - Coordinate recovery of objects, assets, receipts, and change records across explicit commit boundaries. Do not describe partial writes as complete success.
@@ -75,7 +89,7 @@ The product serves Chinese and English users by default. UI text, backend errors
 - Tool tasks may retain separate types and execution ledgers, but must participate in shared asset dependencies, deletion protection, provenance queries, and change notifications.
 - Assets or results registered but not published to a target retain an explainable state. Retrying after failure must not silently create duplicates.
 
-### 6. Synchronization and interaction work together
+### 7. Synchronization and interaction work together
 
 - Formal changes completed by the UI, agent, and background work enter the same recoverable notification channel. Events signal changes; project queries provide authoritative state.
 - Update the interface by affected object and handle duplicate, out-of-order, and disconnected events. Fetch a fresh snapshot when changes cannot be recovered.
@@ -83,7 +97,7 @@ The product serves Chinese and English users by default. UI text, backend errors
 - Dragging and zooming use temporary client state and submit layout after the interaction. Avoid writing to disk on every pointer event, repeatedly scanning large media, or reading full history during rendering.
 - Confirm business saves and UI state saves separately. A failed viewport or preference save must not change the fact that a business operation was committed.
 
-### 7. User-visible content is bilingual by default
+### 8. User-visible content is bilingual by default
 
 - Include Chinese and English when designing contracts and interactions for new features. Deliver both `zh-CN` and `en-US` entries together; do not defer translation to a later patch.
 - Express UI copy, backend errors and status receipts, display names in tool and model catalogs, and export and download prompts through message catalogs or presentation-layer lookup tables. Do not hardcode either language in components, server receipts, or static data.

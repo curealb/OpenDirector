@@ -180,10 +180,7 @@ class CreationAssets:
             for extra_handle, _, _ in staged:
                 locks.enter_context(self.uploads.lock(command.projectId, extra_handle))
             _, owner, record = self.uploads.ready(command.projectId, handle, None if trusted_upload else session)
-            asset = Asset(id=gateway().upload_asset_id(command.projectId, handle), projectId=command.projectId,
-                kind=record.kind, name=gateway().asset_name(payload.name), fingerprint=record.fingerprint,
-                path=f'assets/{gateway().upload_asset_id(command.projectId, handle)}', metadata=record.metadata,
-                provenance=provenance or AssetProvenance(source='upload'))
+            asset = self._import_asset(command, handle, record, provenance)
             extra_assets, writes = [], []
             for extra_handle, extra_name, extra_kind in staged:
                 _, _, extra_record = self.uploads.ready(command.projectId, extra_handle, None if trusted_upload else session)
@@ -196,24 +193,45 @@ class CreationAssets:
                     provenance=provenance or AssetProvenance(source='upload')))
                 writes.append(AssetFileWrite(assetId=extra_id, uploadHandle=extra_handle,
                     fingerprint=extra_record.fingerprint, size=extra_record.metadata.size))
-            def register(before):
-                if payload.expectedKind is not None and payload.expectedKind != record.kind:
-                    raise ContractError('invalid_input', 'Uploaded media kind differs from the command')
-                existing = next((item for item in before.assets if item.id == asset.id), None)
-                if existing:
-                    if (existing.fingerprint, existing.kind, existing.provenance) != (asset.fingerprint, asset.kind, asset.provenance):
-                        raise ContractError('invalid_input', 'Upload identity is already used by another asset', asset.id)
-                    return before
-                data = before.model_dump()
-                data['assets'] = [*before.assets, asset]
-                base = (before.model_copy(update={'assets': (*before.assets, *extra_assets)})
-                        if extra_assets else before)
-                after = ProjectSnapshot.model_validate(data) if apply is None else apply(base, asset)
-                if not any(item == asset for item in after.assets):
-                    raise ContractError('invalid_input', 'Output registration must include its inspected asset', asset.id)
-                return after
             write = AssetFileWrite(assetId=asset.id, uploadHandle=handle, fingerprint=asset.fingerprint, size=asset.metadata.size)
+            register = self._registration(payload, asset, apply, extra_assets)
             return self.projects.commit(command, register, session=session, source=source, files=(write, *writes))
+
+    def register_linked(self, command, record, *, session, source='ui'):
+        """Register an inspected input supplied by the desktop import service."""
+        if command.type != 'asset.import' or record.kind not in {'image', 'audio', 'video'}:
+            raise ProjectError('原位引用仅支持图片、音频和视频。', 409)
+        asset = self._import_asset(command, command.payload.uploadHandle, record)
+        return self.projects.commit_linked(command, asset, self._registration(command.payload, asset),
+                                           session=session, source=source)
+
+    @staticmethod
+    def _import_asset(command, handle, record, provenance=None):
+        aid = gateway().upload_asset_id(command.projectId, handle)
+        return Asset(id=aid, projectId=command.projectId, kind=record.kind,
+                     name=gateway().asset_name(command.payload.name), fingerprint=record.fingerprint,
+                     path=f'assets/{aid}', metadata=record.metadata,
+                     provenance=provenance or AssetProvenance(source='upload'))
+
+    @staticmethod
+    def _registration(payload, asset, apply=None, extra_assets=()):
+        def register(before):
+            if payload.expectedKind is not None and payload.expectedKind != asset.kind:
+                raise ContractError('invalid_input', 'Uploaded media kind differs from the command')
+            existing = next((item for item in before.assets if item.id == asset.id), None)
+            if existing:
+                if (existing.fingerprint, existing.kind, existing.provenance) != (asset.fingerprint, asset.kind, asset.provenance):
+                    raise ContractError('invalid_input', 'Upload identity is already used by another asset', asset.id)
+                return before
+            data = before.model_dump()
+            data['assets'] = [*before.assets, asset]
+            base = (before.model_copy(update={'assets': (*before.assets, *extra_assets)})
+                    if extra_assets else before)
+            after = ProjectSnapshot.model_validate(data) if apply is None else apply(base, asset)
+            if not any(item == asset for item in after.assets):
+                raise ContractError('invalid_input', 'Output registration must include its inspected asset', asset.id)
+            return after
+        return register
 
     def write_text(self, command, *, session=None, source='ui', provenance=None):
         replay = self.projects.replay(command)

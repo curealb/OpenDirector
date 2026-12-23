@@ -316,16 +316,16 @@ test("invalid restored options neither check radios nor enable multi-select subm
   assert.match(stale, /data-question-submit-button[^>]*disabled/);
 });
 
+const planTask = {
+  taskId: "task", conversationId: "chat", mode: "ask", runtime: "default",
+  segmentTurnIds: ["turn"], stage: "waiting_confirmation", planRevision: 2,
+  plan: { summary: "Storyboard", revision: 2, updatedAtTurnId: "turn", steps: [] },
+} satisfies DecisionTask;
+
 test("only the current executable revision offers confirmation", () => {
-  const render = (overrides: Partial<DecisionTask> = {}) => renderToStaticMarkup(createElement(PlanConfirmationCard, {
-    task: {
-      taskId: "task", conversationId: "chat", mode: "ask", runtime: "default",
-      segmentTurnIds: ["turn"], stage: "waiting_confirmation", planRevision: 2,
-      plan: { summary: "Storyboard", revision: 2, updatedAtTurnId: "turn", steps: [] },
-      ...overrides,
-    },
-    onConfirm: () => {},
-  }));
+  const render = (overrides: Partial<DecisionTask>) => renderToStaticMarkup(
+    createElement(PlanConfirmationCard, { task: { ...planTask, ...overrides }, onConfirm: () => {} }),
+  );
   for (const [locale, waiting, review, verify] of [
     ["zh-CN", "待确认执行", "仅供审阅", "执行状态待核对"],
     ["en-US", "Waiting for confirmation", "For review only", "Execution status needs verification"],
@@ -347,21 +347,14 @@ test("only the current executable revision offers confirmation", () => {
 
 test("plan previews expose every step status as localized text without action controls", () => {
   const statuses = ["pending", "in_progress", "completed", "failed"] as const;
+  const steps = statuses.map(status => ({ id: status, content: "Scene", status }));
+  const task = { ...planTask, plan: { ...planTask.plan, steps } };
   for (const [locale, labels] of [
     ["zh-CN", ["待执行", "执行中", "已完成", "失败"]],
     ["en-US", ["Pending", "In progress", "Completed", "Failed"]],
   ] as const) {
     setActiveLocale(locale);
-    const html = renderToStaticMarkup(createElement(PlanConfirmationCard, {
-      task: {
-        taskId: "task", conversationId: "chat", mode: "ask", runtime: "default",
-        segmentTurnIds: ["turn"], stage: "waiting_confirmation", planRevision: 2,
-        plan: {
-          summary: "Storyboard", revision: 2, updatedAtTurnId: "turn",
-          steps: statuses.map((status) => ({ id: status, content: "Scene", status })),
-        },
-      },
-    }));
+    const html = renderToStaticMarkup(createElement(PlanConfirmationCard, { task }));
     assert.deepEqual([...html.matchAll(/class="cw-plan-step-status">([^<]+)</g)].map((match) => match[1]), labels);
     assert.doesNotMatch(html, /<button|<select|<textarea/);
   }

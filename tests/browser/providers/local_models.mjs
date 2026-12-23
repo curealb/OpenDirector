@@ -402,7 +402,7 @@ try {
     await page.route("**/api/local-models?library=true", async (route) => {
       await libraryGate.promise;
       await route.continue();
-    }, { times: 1 });
+    });
     await page
       .getByRole("tab", {
         name: zh ? "本地模型" : "Local models",
@@ -420,6 +420,7 @@ try {
       libraryGate.resolve();
     }
     await loading.waitFor({ state: "detached" });
+    await page.unroute("**/api/local-models?library=true");
     assert.equal(await page.locator(".cw-local-runtime").count(), 0);
     await page.locator(".cw-local-card").first().waitFor();
     const unifiedMeter = dialog.getByRole("meter", { name: zh ? /统一内存/ : /unified memory/ });
@@ -607,21 +608,21 @@ try {
     await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
     await picker.waitFor({ state: "detached" });
     assert.deepEqual(await settings(), foldersBefore);
-    await choose();
+    const modelFolder = dialog.getByRole("group", { name: zh ? "本地模型目录" : "Local models folder" });
+    await modelFolder.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
     await picker.getByRole("button", { name: "New disk" }).click();
     await picker.getByRole("button", { name: zh ? "选择此文件夹" : "Select this folder" }).click();
-    await projectFolder.getByRole("status").filter({ hasText: "New disk" }).waitFor();
-    const modelFolder = dialog.getByRole("group", { name: zh ? "本地模型目录" : "Local models folder" });
+    await modelFolder.getByRole("status").filter({ hasText: "New disk" }).waitFor();
     for (const folder of [projectFolder, modelFolder]) {
       assert.equal(await folder.locator(".cw-disk-track:visible").count(), 1);
       assert.match(await folder.innerText(), zh ? /磁盘可用 .+共 .+/ : /free of /);
     }
     assert.equal(await dialog.locator(".cw-model-storage details[open]").count(), 0);
     const foldersAfter = await settings();
-    assert.equal(foldersAfter.OPENDIRECTOR_ROOT.current, foldersBefore.OPENDIRECTOR_ROOT.current);
-    assert.match(foldersAfter.OPENDIRECTOR_ROOT.next, /New disk$/);
-    assert.equal(foldersAfter.OPENDIRECTOR_ROOT.restartRequired, true);
-    assert.deepEqual(foldersAfter.HF_HOME, foldersBefore.HF_HOME);
+    assert.deepEqual(foldersAfter.OPENDIRECTOR_ROOT, foldersBefore.OPENDIRECTOR_ROOT);
+    assert.match(foldersAfter.HF_HOME.current, /New disk$/);
+    assert.equal(foldersAfter.HF_HOME.restartRequired, false);
+    assert.match(foldersAfter.HF_HOME.cache, /New disk[\\/]hub$/);
     assert.deepEqual(Object.keys(foldersAfter).sort(), ["HF_HOME", "OPENDIRECTOR_ROOT"]);
     assert.ok(await download.isDisabled());
     await modelFolder.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
@@ -630,8 +631,9 @@ try {
     await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
     await picker.waitFor({ state: "detached" });
     assert.deepEqual(await settings(), foldersAfter);
-    await projectFolder.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
-    await projectFolder.getByRole("status").waitFor({ state: "detached" });
+    await modelFolder.locator("summary").click();
+    await modelFolder.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
+    await modelFolder.getByText(foldersBefore.HF_HOME.current, { exact: true }).waitFor();
     assert.deepEqual(await settings(), foldersBefore);
     await dialog.getByRole("button", { name: zh ? "返回部署" : "Back to setup" }).click();
     await windowsTurbo.uncheck();
@@ -769,7 +771,8 @@ try {
     await page.locator(".cw-local-storage[open]").waitFor();
     const inventory=page.locator(".cw-weight-inventory");
     const linked = inventory.getByRole("button", { name: "MOSS-TTS-Nano", exact: true });
-    await linked.waitFor();
+    await linked.nth(1).waitFor();
+    assert.equal(await linked.count(), 2);
     const clean=inventory.getByRole("button",{name:zh?"删除权重":"Delete weights",exact:true});
     if (await clean.count()) {
       await clean.click();
@@ -789,7 +792,7 @@ try {
     await storage.getByRole("button").first().click();
     await storage.getByRole("button", {name: zh ? /已复制/ : /Copied/}).waitFor();
     assert.equal(await page.evaluate(() => window.copiedPath), initial.modelCacheDirectory);
-    await linked.click();
+    await linked.first().click();
     await managed.waitFor();
     await tabs.getByRole("button").first().click();
     await checkScrolling(page, `${locale} model list`);

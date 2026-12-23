@@ -302,6 +302,7 @@ if args.assistant_fixture:
                     run.task_stage == 'executing' and plan['summary'] == '分步验收'
                 ):
                     if run.task_stage == 'executing' or prompt == '自动分步验收':
+                        await assistant_gate.wait()
                         step = plan['steps'][0]
                         result = await gateway.call(f"cli:{step['operationId']}", 'execute_command', {
                             'type': 'asset.writeText', 'payload': {'name': 'story.md', 'text': 'Storyboard'},
@@ -320,6 +321,7 @@ if args.assistant_fixture:
                     }]})
                     assert result.error is None
                     yield {'type': 'decision', 'decision': result.value['decision'], 'task': result.value['task']}
+                    await assistant_gate.wait()
                 elif run.task_stage == 'resuming' and run.current_plan and run.current_plan['summary'] == '分步验收':
                     yield {'type': 'delta', 'text': f"续跑模型 {run.model_selections['image']}"}
                     await assistant_gate.wait()

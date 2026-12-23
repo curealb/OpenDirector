@@ -1,3 +1,4 @@
+import { returnToSetup } from "../canvas/folderSwitch";
 import { ModelAvailabilityCard } from "./ModelAvailabilityCard";
 import { ModelSetup } from "./ModelSetup";
 import { LocalModelsPanel } from "./LocalModelsPanel";
@@ -24,7 +25,7 @@ export function ModelSettings({
 }) {
   const t = useT();
   const [category, setCategory] = useState<SettingsModelKind | null>(initialKind);
-  const [tab, setTab] = useState<"services" | "local" | "harness">("services");
+  const [tab, setTab] = useState<"services" | "local" | "harness">(returnToSetup ? "local" : "services");
   const [editing, setEditing] = useState<{
     kind: SettingsModelKind;
     model?: ServiceModelConfig;

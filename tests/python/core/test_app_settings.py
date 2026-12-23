@@ -64,7 +64,7 @@ def test_invalid_requests_do_not_change_saved_settings(tmp_path_factory):
             assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
 
 
-def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(tmp_path, monkeypatch):
+def test_folders_switch_live_and_clear_to_environment(tmp_path, monkeypatch):
     from opendirector.installation import startup_choice, data_root
     from opendirector.local_model_paths import huggingface_paths
 
@@ -105,14 +105,18 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
             assert space['totalBytes'] > 0
         assert set(saved) == {'OPENDIRECTOR_ROOT', 'HF_HOME'}
         assert client.put(url, json={'key': 'COMFY_RUNTIME_ROOT', 'path': str(models)}).status_code == 422
-        assert config_root() == current
-        assert MossManager().layout.root == current / 'local-moss-sft'
-        assert saved["HF_HOME"]["restartRequired"] and saved["HF_HOME"]["change"] == "folder"
+        assert not any(item['restartRequired'] for item in saved.values())
+        assert saved['HF_HOME']['cache'] == str(models.resolve() / 'hub')
+        assert saved['OPENDIRECTOR_ROOT']['current'] == str(projects.resolve())
+        assert client.app.state.local_models.backend.cache == models.resolve() / 'hub'
+        assert client.app.state.project_store.root == projects.resolve() / 'projects'
+        for engine in client.app.state.local_engines.engines:
+            if hasattr(engine, 'manager'):
+                assert engine.manager.layout.models == models.resolve() / 'hub'
+                assert projects.resolve() in engine.manager.layout.root.parents
         assert data_root() == (tmp_path / 'current').resolve()
-        assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
     startup_choice.cache_clear()
     with TestClient(create_app(), headers=headers) as client:
-        assert data_root() == (tmp_path / 'current').resolve()
         assert client.get('/api/settings').json()['removeWatermark'] is False
         assert not (projects / '.opendirector' / 'settings.json').exists()
         assert client.app.state.project_store.root == projects.resolve() / 'projects'
@@ -132,14 +136,87 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
         assert active['OPENDIRECTOR_ROOT']['source'] == active['HF_HOME']['cacheSource'] == 'user'
         assert client.put(url, json={'key': 'OPENDIRECTOR_ROOT', 'path': None}).is_success
         cleared = client.put(url, json={'key': 'HF_HOME', 'path': None}).json()
-        assert cleared['HF_HOME']['current'] == str(models.resolve())
+        assert cleared['HF_HOME']['current'] == str(tmp_path / 'home')
+        assert client.app.state.local_models.backend.cache == tmp_path / 'weights'
+        assert client.app.state.local_models.backend.root == current
+        assert client.app.state.project_store.root == (tmp_path / 'current/projects').resolve()
         assert cleared['HF_HOME']['nextCacheSource'] == 'HF_HUB_CACHE'
         assert cleared['OPENDIRECTOR_ROOT']['nextSource'] == 'OPENDIRECTOR_ROOT'
-        assert config_root() == runtime
+        assert not any(item['restartRequired'] for item in cleared.values())
     startup_choice.cache_clear()
     assert data_root() == (tmp_path / 'current').resolve()
     assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
     assert MossManager().layout.root == current / 'local-moss-sft'
+
+
+def test_switch_waits_for_inflight_folder_browse(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'old'))
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
+    models = tmp_path / 'models'
+    models.mkdir()
+    url = '/api/settings/folders'
+    with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client, ThreadPoolExecutor() as pool:
+        entered, release = Event(), Event()
+        settings = client.app.state.folder_settings
+        browse = settings.browse
+
+        def pending(value):
+            entered.set()
+            assert release.wait(5)
+            return browse(value)
+
+        monkeypatch.setattr(settings, 'browse', pending)
+        read = pool.submit(client.post, url + '/browse', json={'key': 'HF_HOME', 'path': str(models)})
+        assert entered.wait(3)
+        change = pool.submit(client.put, url, json={'key': 'HF_HOME', 'path': str(models)})
+        try:
+            with pytest.raises(TimeoutError):
+                change.result(timeout=.2)
+        finally:
+            release.set()
+        assert read.result().is_success
+        assert change.result().json()['HF_HOME']['current'] == str(models.resolve())
+
+
+def test_live_workspace_switch_guards_leases_tasks_and_rollback(tmp_path, monkeypatch):
+    from filelock import FileLock
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'old'))
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
+    new = tmp_path / 'new'
+    lock = new / '.opendirector/local-inference/manager.lock'
+    lock.parent.mkdir(parents=True)
+    change = {'key': 'OPENDIRECTOR_ROOT', 'path': str(new)}
+    url = '/api/settings/folders'
+    sid, pid, page = (str(uuid4()) for _ in range(3))
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': sid, 'X-OpenDirector-Page': page}
+    with TestClient(create_app(), headers=headers) as client:
+        previous = client.app.state.project_store
+        models = client.app.state.local_models
+        initial = stable_folders(client.get(url).json())
+        with previous.lease_db_write() as db:
+            previous.acquire_edit_lease(db, {'id': pid, 'path': 'work'}, sid, page_id=page)
+        assert client.put(url, json=change, headers={'X-OpenDirector-Session': str(uuid4())}).status_code == 409
+        with FileLock(str(lock)):
+            assert client.put(url, json=change).json()['code'] == 'local_model_locked'
+        assert client.app.state.project_store is previous
+        assert stable_folders(client.get(url).json()) == initial
+        assert not (tmp_path / 'project-location.json').exists()
+        with previous.lease_db_read() as db:
+            assert previous.editor(db, pid)['id'] == sid
+        with monkeypatch.context() as patch:
+            patch.setitem(models.tasks, 'busy', object())
+            for key in ('OPENDIRECTOR_ROOT', 'HF_HOME'):
+                assert client.put(url, json={**change, 'key': key}).json()['code'] == 'folder_busy'
+        assert stable_folders(client.get(url).json()) == initial
+        assert client.put(url, json=change).is_success
+        assert client.app.state.project_store.database == new.resolve() / '.opendirector/catalog.sqlite3'
+        assert not models.backend.lock.is_locked
+        with previous.lease_db_read() as db:
+            assert previous.editor(db, pid) is None
+        assert client.put(url, json={**change, 'path': None}).json()['code'] == 'folder_switching'
+        assert client.get(url, headers={'X-OpenDirector-Page': str(uuid4())}).json()['OPENDIRECTOR_ROOT']['current'] == str(new.resolve())
 
 
 def stable_folders(snapshot):
@@ -697,3 +774,132 @@ def test_existing_project_catalog_must_survive_reopen(tmp_path, monkeypatch):
     startup_choice.cache_clear()
     with TestClient(create_app(), headers=headers) as client:
         assert client.app.state.project_store.database == project.resolve() / '.opendirector/catalog.sqlite3'
+
+
+def test_live_shared_manager(tmp_path, monkeypatch):
+    from filelock import FileLock, Timeout
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'old'))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path / 'shared'))
+    new = tmp_path / 'new'
+    new.mkdir()
+    lock = FileLock(tmp_path / 'shared/manager.lock', timeout=0)
+    with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
+        for path in (str(new), None):
+            result = client.put('/api/settings/folders', json={'key': 'OPENDIRECTOR_ROOT', 'path': path})
+            assert result.is_success, result.text
+            assert client.app.state.project_store.root == (new if path else tmp_path / 'old').resolve() / 'projects'
+            with pytest.raises(Timeout):
+                lock.acquire()
+    with lock:
+        assert lock.is_locked
+
+
+def populate_weights(backend, recipe, target):
+    for artifact in (recipe, *recipe.get('dependencies', [])):
+        folder = target / 'hub' / backend.snapshot_directory(artifact).relative_to(backend.cache)
+        for name in artifact['requiredFiles']:
+            file = folder / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b'model')
+
+
+@pytest.mark.parametrize('platform', ['Metal', 'Cuda'])
+def test_live_cache_rebinds_stopped_deployment(tmp_path, monkeypatch, platform):
+    from unittest.mock import AsyncMock
+    from opendirector import local_hardware
+    from opendirector.infrastructure.cuda_inference import CudaInferenceBackend, MetalInferenceBackend
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'work'))
+    monkeypatch.setenv('HF_HOME', str(tmp_path / 'A'))
+    monkeypatch.delenv('HF_HUB_CACHE', raising=False)
+    backend = (MetalInferenceBackend if platform == 'Metal' else CudaInferenceBackend)(tmp_path / 'work')
+    recipe = next(r for r in backend.catalog['models'] if r.get('requiredFiles'))
+    original = backend.snapshot_directory(recipe)
+    free = {'empty': 100, 'A': 200, 'B': 300}
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda path: free.get(path.parent.name, 0))
+    identifier = str(uuid4())
+
+    populate_weights(backend, recipe, tmp_path / 'A')
+    backend.root.mkdir(parents=True, exist_ok=True)
+    backend.save([dict(id=identifier, recipeId=recipe['id'], snapshot=str(original), installed=True,
+                       revision=recipe['revision'], totalBytes=recipe['downloadBytes'])])
+    with TestClient(create_app(local_inference_backend=backend), headers={'X-OpenDirector-Request': '1'}) as client:
+        models = client.app.state.local_models
+        models.device['supported'] = True
+        monkeypatch.setattr(backend, 'prepare', AsyncMock())
+        launch = AsyncMock(side_effect=RuntimeError('stop before GPU launch'))
+        monkeypatch.setattr(backend, 'launch', launch)
+
+        def switch(path):
+            result = client.put('/api/settings/folders', json={'key': 'HF_HOME', 'path': str(path) if path else None})
+            assert result.is_success, result.text
+            status = models.status()
+            assert status['modelCacheDirectory'] == str((path or tmp_path / 'A').resolve() / 'hub')
+            assert status['device']['weightsFreeBytes'] == free[path.name if path else 'A']
+            return models.record(identifier)
+
+        empty = tmp_path / 'empty'
+        empty.mkdir()
+        record = switch(empty)
+        assert not record['installed'] and record['snapshot'] is record['revision'] is record['totalBytes'] is None
+        other = tmp_path / 'B'
+        target = other.resolve() / 'hub' / original.relative_to(tmp_path.resolve() / 'A/hub')
+        populate_weights(backend, recipe, other)
+        for path, expected in ((other, target), (None, original)):
+            record = switch(path)
+            assert record['installed'] and record['snapshot'] == str(expected)
+            assert record['revision'] == recipe['revision'] and record['totalBytes'] == recipe['downloadBytes']
+            client.portal.call(models._deploy, record)
+            launch.assert_awaited_once_with(recipe, str(expected))
+            launch.reset_mock()
+            assert (original / recipe['requiredFiles'][0]).read_bytes() == b'model'
+
+        switch(empty)
+        client.portal.call(models.stop, identifier)
+        assert not json.loads(backend.state_file.read_text())['deployments'][0]['installed']
+        switch(other)
+    reopened = type(backend)(tmp_path / 'work')
+    with TestClient(create_app(local_inference_backend=reopened)) as client:
+        restored = client.app.state.local_models.record(identifier)
+        assert restored['installed'] and restored['snapshot'] == str(target)
+
+
+def test_cache_switch_survives_abrupt_host_exit(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from opendirector.infrastructure.cuda_inference import inference_backend
+    from opendirector.installation import startup_choice
+
+    work = tmp_path / 'work'
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(work))
+    monkeypatch.setenv('HF_HOME', str(tmp_path / 'empty'))
+    monkeypatch.delenv('HF_HUB_CACHE', raising=False)
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
+    backend = inference_backend(work)
+    recipe = next(r for r in backend.catalog['models'] if r.get('requiredFiles'))
+    target = tmp_path / 'full'
+    populate_weights(backend, recipe, target)
+    identifier = str(uuid4())
+    backend.root.mkdir(parents=True)
+    backend.save([dict(id=identifier, recipeId=recipe['id'], installed=False)])
+    subprocess.run([sys.executable, '-c', """
+import os
+import sys
+from fastapi.testclient import TestClient
+from opendirector_api.main import create_app
+
+with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
+    result = client.put('/api/settings/folders', json={'key': 'HF_HOME', 'path': sys.argv[1]})
+    assert result.is_success, result.text
+    assert client.app.state.local_models.record(sys.argv[2])['installed']
+    os._exit(0)
+""", str(target), identifier], check=True, timeout=45)
+    startup_choice.cache_clear()
+    with TestClient(create_app()) as client:
+        service = client.app.state.local_models
+        assert service.backend.cache == target.resolve() / 'hub'
+        restored = service.record(identifier)
+        assert restored['installed'] and restored['revision'] == recipe['revision']
+        assert restored['snapshot'] == str(service.backend.snapshot_directory(recipe))

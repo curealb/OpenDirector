@@ -135,7 +135,7 @@ function GeneralSettings({
           ))}
         </select>
       </div>
-      <WorkspaceSettings />
+      <WorkspaceSettings onChanged={() => void catalog.localModels.refresh()} />
       {(error || catalog.settings === null) && (
         <div className="cw-settings-notice" role="alert">
           <span>{error || catalog.error || t("settings.readFailed")}</span>

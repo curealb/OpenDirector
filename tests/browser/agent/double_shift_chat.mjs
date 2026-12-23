@@ -104,54 +104,20 @@ test("jiuwenswarm_picker", async () => {
       },
     });
     assert.equal((await created.json()).status, "applied");
-    let status = "needs_configuration";
-    const antigravity = {
-      id: "antigravity", label: "Antigravity", group: "harness", modelSource: "cli",
-      available: true, status: "ready", modelOverride: true, supportsSkills: true, supportsAsk: false,
+    const harness = {
+      group: "harness", modelSource: "cli", available: true,
+      modelOverride: true, supportsSkills: true, supportsAsk: false,
     };
-    await page.route(/\/assistant\/runtimes(?:\?.*)?$/, (route) =>
-      route.fulfill({
-        json: [
-          antigravity,
-          {
-            id: "default",
-            label: "Default",
-            group: "default",
-            modelSource: "settings",
-            available: true,
-            status: "ready",
-            modelOverride: false,
-            supportsAsk: true,
-          },
-          {
-            id: "jiuwenswarm",
-            label: "JiuwenSwarm",
-            group: "harness",
-            modelSource: "cli",
-            available: true,
-            status,
-            modelOverride: true,
-            supportsSkills: true,
-            supportsAsk: false,
-          },
-        ],
-      }),
-    );
+    const antigravity = { ...harness, id: "antigravity", label: "Antigravity", status: "ready" };
+    const jiuwen = { ...harness, id: "jiuwenswarm", label: "JiuwenSwarm", status: "needs_configuration" };
+    const defaultRuntime = {
+      id: "default", label: "Default", group: "default", modelSource: "settings",
+      available: true, status: "ready", modelOverride: false, supportsAsk: true,
+    };
+    const inventory = /\/assistant\/runtimes(?:\?.*)?$/;
+    await page.route(inventory, route => route.fulfill({ json: [antigravity, defaultRuntime, jiuwen] }));
     await page.route(/\/assistant\/runtimes\/jiuwenswarm\/status(?:\?.*)?$/, (route) =>
-      route.fulfill({
-        json: {
-          id: "jiuwenswarm",
-          label: "JiuwenSwarm",
-          group: "harness",
-          modelSource: "cli",
-          available: true,
-          status,
-          modelOverride: true,
-          supportsSkills: true,
-          supportsAsk: false,
-        },
-      }),
-    );
+      route.fulfill({ json: jiuwen }));
     await page.route(/\/assistant\/runtimes\/jiuwenswarm\/models(?:\?.*)?$/, (route) =>
       route.fulfill({
         json: [
@@ -186,7 +152,7 @@ test("jiuwenswarm_picker", async () => {
     assert.ok(
       await page.getByText("jiuwenswarm-init", { exact: true }).isVisible(),
     );
-    status = "ready";
+    jiuwen.status = "ready";
     await page.getByRole("button", { name: "重新检查", exact: true }).click();
     await page
       .getByRole("button", { name: "使用 JiuwenSwarm", exact: true })
@@ -251,45 +217,39 @@ test("jiuwenswarm_picker", async () => {
     await page
       .getByLabel("技能：character-replacement", { exact: true })
       .waitFor();
-    await page.locator("[data-assistant-mode-toggle]").click();
-    assert.equal(
-      await page.locator('[data-assistant-mode-option="ask"]').isDisabled(),
-      true,
-    );
-    await page.keyboard.press("Escape");
-    const verifyUnsupportedBeforeInventory = async () => {
+    const toggle = page.locator("[data-assistant-mode-toggle]");
+    const ask = page.locator('[data-assistant-mode-option="ask"]');
+    const verifyAskDisabledAcrossReload = async () => {
+      await toggle.click();
+      assert.equal(await ask.isDisabled(), true);
+      await page.keyboard.press("Escape");
       const gate = Promise.withResolvers();
       const requested = Promise.withResolvers();
-      const inventory = /\/assistant\/runtimes(?:\?.*)?$/;
       const hold = async (route) => { requested.resolve(); await gate.promise; await route.fallback(); };
       await page.route(inventory, hold);
       try {
         await page.reload();
         await requested.promise;
         if (await chatToggle.getAttribute("aria-expanded") === "false") await chatToggle.click();
-        const toggle = page.locator("[data-assistant-mode-toggle]");
         await toggle.click();
-        assert.equal(await page.locator('[data-assistant-mode-option="ask"]').isDisabled(), true);
-        const received = page.waitForResponse((response) => inventory.test(response.url()));
+        assert.equal(await ask.isDisabled(), true);
+        const received = page.waitForResponse(inventory);
         gate.resolve();
         await (await received).finished();
-        assert.equal(await page.locator('[data-assistant-mode-option="ask"]').isDisabled(), true);
+        assert.equal(await ask.isDisabled(), true);
         await page.keyboard.press("Escape");
       } finally {
         gate.resolve();
         await page.unroute(inventory, hold);
       }
     };
-    await verifyUnsupportedBeforeInventory();
+    await verifyAskDisabledAcrossReload();
     await trigger.click();
     const savedAntigravity = page.waitForResponse((response) => response.request().method() === "PUT" &&
       response.url().endsWith("/assistant/draft") && response.request().postDataJSON().runtime === "antigravity");
     await page.getByRole("menuitemradio").filter({ hasText: "Antigravity" }).click();
     assert.ok((await savedAntigravity).ok());
-    await page.locator("[data-assistant-mode-toggle]").click();
-    assert.equal(await page.locator('[data-assistant-mode-option="ask"]').isDisabled(), true);
-    await page.keyboard.press("Escape");
-    await verifyUnsupportedBeforeInventory();
+    await verifyAskDisabledAcrossReload();
     assert.deepEqual(errors, []);
     console.log(
       JSON.stringify({

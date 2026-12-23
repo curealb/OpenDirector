@@ -62,6 +62,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
 
     def __init__(self, local: LocalProjects):
         self.local = local
+        self.media_bindings = None
         self.root = local.root
         self.state_dir = directory(local.state_dir)
         self.library_state_dir = directory(local.repository / ".opendirector")
@@ -545,6 +546,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 raise ProjectError(str(error), 409, code='storage_unavailable') from error
             with self.local.lease_db_write() as db:
                 self.local.bump_project_fence(db, command.projectId, '', state='active')
+            self._forget_removed_project(command.projectId)
             if not recoverable:
                 remove_project_work(self.local.state_dir / 'agent-work', command.projectId)
             return receipt

@@ -67,7 +67,7 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
   padding: 48px 0 78px;
 }
 .cw-welcome-intro-copy h1 { font-size: clamp(32px, 4.2vw, 52px); text-wrap: balance; }
-.cw-welcome-intro-copy p {
+.cw-welcome-intro-copy > p:not(.cw-welcome-feedback) {
   max-width: 370px;
   margin: 20px 0 0;
   color: var(--settings-muted);
@@ -83,6 +83,9 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
   font-weight: 600;
   cursor: pointer;
 }
+.cw-welcome-intro-copy .cw-welcome-options { max-width: 370px; margin-top: 20px; }
+.cw-welcome-intro-copy .cw-welcome-option:enabled { border-color: var(--cw-control-accent); }
+.cw-welcome-intro-copy .cw-welcome-option:enabled small { color: var(--settings-text); }
 .cw-welcome-art {
   position: relative;
   isolation: isolate;

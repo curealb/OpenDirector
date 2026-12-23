@@ -1231,6 +1231,7 @@ export class CreationClient {
         ...snapshot.editorDocuments.map((o) =>
           objectVersion("editor_document", o),
         ),
+        ...snapshot.results.map((o) => objectVersion("result", o)),
       ];
       await this.prepareCommand(
         redo ? "history.redo" : "history.undo",

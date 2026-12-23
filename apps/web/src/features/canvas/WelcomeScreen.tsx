@@ -1,3 +1,4 @@
+import { returnToSetup } from "./folderSwitch";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage } from "../../backend/api";
 import {
@@ -58,6 +59,15 @@ const runtimeStatusKeys: Record<RuntimeInfo["status"], MessageKey> = {
   unknown: "assistant.agent.status.unknown",
 };
 
+type HarnessStatus = RuntimeInfo | "checking" | "failed";
+const dshHints: Partial<Record<RuntimeInfo["status"], MessageKey>> = {
+  not_installed: "firstRun.dshInstall",
+  needs_login: "firstRun.dshLogin",
+  needs_configuration: "firstRun.dshConfigure",
+  unsupported_version: "firstRun.dshFailed",
+  unknown: "firstRun.dshFailed",
+};
+
 function TaskOption({ capability, icon, title, description, checked, onChange }: {
   capability: FirstRunMedia;
   icon: string;
@@ -89,6 +99,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
 }) {
   const { t, locale, setLocale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
+  const localDialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const taskFocus = useRef<{ capability: FirstRunMedia; target: "configuration" | "choice" } | null>(null);
   const cancelModelButtons = useRef(new Map<FirstRunCapability, HTMLButtonElement>());
@@ -98,20 +109,21 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   const exampleButton = useRef<HTMLButtonElement>(null);
   const focusAfterExample = useRef(false);
   const fieldGroup = useId();
-  const [screen, setScreen] = useState<Screen>("intro");
+  const [screen, setScreen] = useState<Screen>(returnToSetup?.assistant ? "tasks" : "intro");
   const [direction, setDirection] = useState<"forward" | "back">("forward");
   const [importReturns, setImportReturns] = useState(0);
   const [editing, setEditing] = useState<ModelEditor | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [harnessTarget, setHarnessTarget] = useState<RuntimeInfo | null>(null);
   const [languagePicked, setLanguagePicked] = useState(false);
-  const [trail, setTrail] = useState<Screen[]>([]);
+  const [trail, setTrail] = useState<Screen[]>(returnToSetup?.assistant ? ["intro", "assistant", "mode"] : []);
   const [lockedEditor, setLockedEditor] = useState<FirstRunCapability | null>(null);
-  const [assistant, setAssistant] = useState<string | null>(null);
-  const [localImages, setLocalImages] = useState(false);
-  const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>({});
+  const [assistant, setAssistant] = useState<string | null>(returnToSetup?.assistant ?? null);
+  const [localImages, setLocalImages] = useState(Boolean(returnToSetup?.assistant));
+  const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>(returnToSetup?.assistant ? { text_to_image: { type: "models" } } : {});
   const [modelSelections, setModelSelections] = useState<Partial<Record<FirstRunMedia, string>>>({});
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
+  const [dsh, setDsh] = useState<HarnessStatus>("checking");
   const recheckDsh = useRef<(() => void) | null>(null);
   const [runtimeAttempt, setRuntimeAttempt] = useState(0);
   const [runtimeLoading, setRuntimeLoading] = useState(false);
@@ -173,6 +185,12 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     if (dialog.current) dialog.current.scrollTop = 0;
   }, [screen, editing]);
   useLayoutEffect(() => {
+    const element = localDialog.current;
+    if (!localImages || !element) return;
+    element.showModal();
+    return () => element.close();
+  }, [localImages]);
+  useLayoutEffect(() => {
     const pending = taskFocus.current;
     if (!pending || !isTaskStep) return;
     taskFocus.current = null;
@@ -204,12 +222,45 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   }, [isTaskStep]);
 
   useEffect(() => {
+    if (screen !== "intro" && screen !== "harness") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let checking = false;
+    let pending = false;
+    const checkDsh = async () => {
+      if (savingNow.current || signal.aborted) return;
+      if (checking) {
+        pending = true;
+        return;
+      }
+      checking = true;
+      if (screen === "intro") setAssistantError("");
+      setDsh("checking");
+      do {
+        await Promise.resolve();
+        if (signal.aborted) return;
+        pending = false;
+        const result = await chatRuntimeStatus(projectId, "deepseek", signal, true).catch(() => "failed" as const);
+        if (signal.aborted) return;
+        if (!pending) setDsh(result);
+      } while (pending);
+      checking = false;
+    };
+    recheckDsh.current = checkDsh;
+    window.addEventListener("focus", checkDsh, { signal });
+    void checkDsh();
+    return () => {
+      recheckDsh.current = null;
+      controller.abort();
+    };
+  }, [projectId, runtimeAttempt, screen]);
+
+  useEffect(() => {
     if (screen !== "harness") {
       setRuntimes([]);
       return;
     }
     const abort = new AbortController();
-    let checkingDsh = false;
     const update = (item: RuntimeInfo) => {
       if (!abort.signal.aborted) setRuntimes(rows => rows.map(row => row.id === item.id ? item : row));
     };
@@ -220,22 +271,8 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
         const rows = (await chatRuntimeInventory(projectId, abort.signal)).filter((item) => item.group === "harness");
         if (abort.signal.aborted) return;
         setRuntimes(rows);
-        const dsh = rows.find(item => item.id === "deepseek");
-        const checkDsh = async () => {
-          if (!dsh || checkingDsh || savingNow.current || abort.signal.aborted) return;
-          checkingDsh = true;
-          update({ ...dsh, status: "checking" });
-          const result = await chatRuntimeStatus(projectId, dsh.id, abort.signal, true)
-            .catch(() => ({ ...dsh, available: false, status: "unknown" as const }));
-          update(result);
-          checkingDsh = false;
-        };
-        if (dsh) {
-          recheckDsh.current = checkDsh;
-          window.addEventListener("focus", checkDsh, { signal: abort.signal });
-        }
         await Promise.all(rows.map(async (item) => {
-          if (item.id === "deepseek") return checkDsh();
+          if (item.id === "deepseek") return;
           if (!item.available || (item.status !== "checking" && runtimeAttempt === 0)) return;
           update(await chatRuntimeStatus(projectId, item.id, abort.signal, runtimeAttempt > 0)
             .catch(() => ({ ...item, status: "unknown" as const })));
@@ -249,10 +286,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
         if (!abort.signal.aborted) setRuntimeLoading(false);
       }
     })();
-    return () => {
-      recheckDsh.current = null;
-      abort.abort();
-    };
+    return () => abort.abort();
   }, [projectId, runtimeAttempt, screen]);
 
   function navigate(next: Screen) {
@@ -268,7 +302,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     if (savingNow.current || taskRunning.current || lockedEditor) return;
     const previous = trail[trail.length - 1];
     if (!previous) return;
-    if (screen === "harness") setHarnessTarget(null);
+    if (screen === "harness" || previous === "intro") setHarnessTarget(null);
     setDirection("back");
     setAssistantError("");
     setTaskError("");
@@ -295,7 +329,8 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
       }
       const selected = separateApiModelSelection(restoreAgentSelection(projectId, stored), catalog.models);
       const effective = target?.id ?? (runtime === "default" ? selected.runtime ?? runtime : runtime);
-      const status = await chatRuntimeStatus(projectId, effective);
+      const status = await chatRuntimeStatus(projectId, effective, undefined, effective === "deepseek");
+      if (effective === "deepseek") setDsh(status);
       if (status.status !== "ready" || !status.available || (status.modelSource === "settings" && !agent)) {
         setAssistantError(t("firstRun.assistantUnavailable"));
         return;
@@ -461,6 +496,41 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
       </div>
     );
 
+  function harnessOption(item: HarnessStatus) {
+    const runtime = typeof item === "string" ? null : item;
+    if (runtime?.id === "default") return null;
+    const id = runtime?.id ?? "deepseek";
+    const status = runtime?.status ?? (item === "checking" ? "checking" : "unknown");
+    const agent = runtime?.modelSource === "settings" ? agents[0] : undefined;
+    const needsModel = status === "ready" && Boolean(agent) && !languagePicked;
+    const missing = status === "not_installed";
+    const hint = item === "failed" ? "firstRun.dshUnavailable" : id === "deepseek" ? dshHints[status] : null;
+    const statusKey = id === "deepseek" && missing ? "firstRun.dshMissing"
+      : needsModel ? "firstRun.harnessNeedsModel"
+      : isIntro && status === "ready" ? "firstRun.dshConnect" : runtimeStatusKeys[status];
+    return <Fragment key={id}>
+      <button className="cw-welcome-option" aria-describedby={hint ? fieldGroup + "-dsh" : undefined}
+        disabled={saving || !canUseCatalog || !runtime?.available || status !== "ready"}
+        onClick={() => runtime && (needsModel ? chooseHarness(runtime) : void connect(runtime.label, id, agent))}>
+        <HarnessLogo harness={id} />
+        <span>
+          <strong>{runtime?.label ?? t("firstRun.dshName")}</strong>
+          <small aria-live={id === "deepseek" ? "polite" : undefined} className="cw-welcome-runtime-status">{t(statusKey)}</small>
+        </span>
+      </button>
+      {hint && <div className="cw-welcome-dsh">
+        <span id={fieldGroup + "-dsh"}>{t(hint)}</span>
+        {missing && <details><summary>{t("firstRun.dshHelp")}</summary>{t("firstRun.dshHost")}</details>}
+        <button type="button" disabled={saving} onClick={() => recheckDsh.current?.()}>{t("firstRun.checkAgain")}</button>
+      </div>}
+    </Fragment>;
+  }
+
+  const connectionFeedback = <>
+    {assistantError && <p className="cw-welcome-feedback" role="alert">{assistantError}</p>}
+    {saving && <p className="cw-welcome-feedback cw-welcome-pending" role="status">{t("firstRun.saving")}</p>}
+  </>;
+
   function goBack() {
     if (downloadingExample) {
       onCancelExample();
@@ -504,9 +574,11 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
             <div className="cw-welcome-intro-copy">
               <h1 id="welcome-title" ref={heading} tabIndex={-1}>{t("firstRun.welcomeTitle")}</h1>
               <p>{t("firstRun.welcomeIntro")}</p>
-              <button type="button" className="cw-welcome-primary" onClick={() => navigate("assistant")}>
+              <button type="button" className="cw-welcome-primary" disabled={saving} onClick={() => navigate("assistant")}>
                 {t("firstRun.welcomeStart")}
               </button>
+              <div className="cw-welcome-options">{harnessOption(dsh)}</div>
+              {connectionFeedback}
               {catalogFeedback}
             </div>
             <div className="cw-welcome-art">
@@ -569,35 +641,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                       <CanvasIcon name="model" size={20} />
                       <span><strong>{agent.modelId}</strong><small>{t("firstRun.useSavedModel")}</small></span>
                     </button>
-                  )) : runtimes.map((item) => {
-                    if (item.id === "default") return null;
-                    const agent = item.modelSource === "settings" ? agents[0] : undefined;
-                    const needsModel = item.status === "ready" && Boolean(agent) && !languagePicked;
-                    const dsh = item.id === "deepseek";
-                    const missing = dsh && item.status === "not_installed";
-                    const hint = missing ? "firstRun.dshInstall"
-                      : dsh && item.status === "needs_login" ? "firstRun.dshLogin"
-                      : dsh && item.status === "unknown" ? (item.available ? "firstRun.dshFailed" : "firstRun.harnessFailed")
-                      : null;
-                    const statusKey = missing ? "firstRun.dshMissing"
-                      : needsModel ? "firstRun.harnessNeedsModel" : runtimeStatusKeys[item.status];
-                    return <Fragment key={item.id}>
-                      <button className="cw-welcome-option" aria-describedby={hint ? fieldGroup + "-dsh" : undefined}
-                        disabled={saving || !canUseCatalog || !item.available || item.status !== "ready"}
-                        onClick={() => needsModel ? chooseHarness(item) : void connect(item.label, item.id, agent)}>
-                        <HarnessLogo harness={item.id} />
-                        <span>
-                          <strong>{item.label}</strong>
-                          <small aria-live={dsh ? "polite" : undefined} className="cw-welcome-runtime-status">{t(statusKey)}</small>
-                        </span>
-                      </button>
-                      {hint && <div className="cw-welcome-dsh">
-                        <span id={fieldGroup + "-dsh"}>{t(hint)}</span>
-                        {missing && <details><summary>{t("firstRun.dshHelp")}</summary>{t("firstRun.dshHost")}</details>}
-                        <button type="button" disabled={saving} onClick={() => recheckDsh.current?.()}>{t("firstRun.checkAgain")}</button>
-                      </div>}
-                    </Fragment>;
-                  })}
+                  )) : runtimes.map(item => harnessOption(item.id === "deepseek" ? dsh : item))}
                 </div>
                 {screen === "language" && agents.length > 0 && filteredAgents.length === 0 && (
                   <p className="cw-welcome-feedback" role="status">{t("firstRun.noMatchingModels")}</p>
@@ -606,14 +650,13 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                 {screen === "language" && catalog.availabilityError && <p className="cw-welcome-feedback" role="alert">{catalog.availabilityError}</p>}
                 {screen === "harness" && runtimeLoading && <p className="cw-welcome-feedback cw-welcome-pending" role="status">{t("firstRun.harnessLoading")}</p>}
                 {screen === "harness" && runtimeError && <p className="cw-welcome-feedback" role="alert">{t("firstRun.harnessFailed")}</p>}
-                {assistantError && <p className="cw-welcome-feedback" role="alert">{assistantError}</p>}
-                {saving && <p className="cw-welcome-feedback cw-welcome-pending" role="status">{t("firstRun.saving")}</p>}
+                {connectionFeedback}
                 <div className="cw-welcome-actions">
                   <button className="cw-welcome-secondary" disabled={saving} onClick={() => back()}>{t("firstRun.back")}</button>
                   {screen === "language"
                     ? <button className="cw-welcome-primary" disabled={saving || !canUseCatalog} onClick={() => editModel({ capability: "text_response" })}>{t("firstRun.addLanguageModel")}</button>
                     : <>
-                      <button className="cw-welcome-secondary" disabled={saving || runtimeLoading || runtimes.some(row => row.id === "deepseek" && row.status === "checking")}
+                      <button className="cw-welcome-secondary" disabled={saving || runtimeLoading || dsh === "checking"}
                         onClick={() => setRuntimeAttempt((attempt) => attempt + 1)}>{t("modelSetup.retry")}</button>
                       {assistant && <button className="cw-welcome-primary" disabled={saving} onClick={() => navigate("mode")}>{t("firstRun.continueStep")}</button>}
                     </>}
@@ -810,7 +853,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
       </div>
       {localImages && (
         <dialog className="cw-settings-dialog cw-first-local" aria-label={t("firstRun.localTitle")}
-          ref={element => { if (element && !element.open) element.showModal(); }}
+          ref={localDialog}
           onKeyDown={event => event.stopPropagation()}
           onCancel={event => {
             if (event.target === event.currentTarget) setLocalImages(false);
@@ -826,7 +869,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
             ))}
           </div>
           <p>{t("firstRun.localHint")}</p>
-          <LocalModelsPanel client={catalog.localModels} initialKind="image" />
+          <LocalModelsPanel client={catalog.localModels} initialKind="image" assistant={assistant ?? undefined} />
         </dialog>
       )}
     </dialog>

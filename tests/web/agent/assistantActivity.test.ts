@@ -53,7 +53,7 @@ import {
 } from "../../../apps/web/src/features/assistant/suggestedReplies.ts";
 
 import { setLeaseRecovery } from "../../../apps/web/src/backend/api.ts";
-import type { DecisionRecord, DecisionTask } from "../../../apps/web/src/features/assistant/decisionTypes.ts";
+import type { DecisionTask } from "../../../apps/web/src/features/assistant/decisionTypes.ts";
 
 const plannedTask: DecisionTask = {
   taskId: "task-1",
@@ -98,24 +98,23 @@ test("Auto progress and answer continuations never expose Ask confirmation", () 
 });
 
 test("plan confirmation waits until the message decision is completed or invalidated", () => {
-  for (const status of ["completed", "invalidated"] as const) {
-    assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1", status), true, status);
-  }
-  const pendingStatuses: DecisionRecord["status"][] = [
-    "waiting_input", "answer_saved", "resuming", "resume_failed", "status_unknown",
-  ];
-  for (const status of pendingStatuses) {
-    assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1", status), false, status);
+  for (const [status, visible] of [
+    ["completed", true], ["invalidated", true], ["waiting_input", false], ["answer_saved", false],
+    ["resuming", false], ["resume_failed", false], ["status_unknown", false],
+  ] as const) {
+    assert.equal(shouldShowPlanConfirmation(plannedTask, "turn-1", status), visible, status);
   }
 });
 
 test("an answered question exposes revision controls only for plans with prior writes", () => {
   const answered = { ...plannedTask, stage: "answer_saved" as const };
-  for (const status of ["answer_saved", "resume_failed"] as const) {
-    for (const receipt of ["applied", "accepted", "noop", "rejected", "verified"]) {
-      const task = { ...answered, acceptedReceipts: [{ callId: "cli:op", status: receipt }] };
-      assert.equal(shouldShowPlanConfirmation(task, "turn-1", status), !["rejected", "verified"].includes(receipt));
-      assert.equal(shouldShowPlanConfirmation(task, "turn-1", "waiting_input"), false);
+  for (const [receipt, visible] of [
+    ["applied", true], ["accepted", true], ["noop", true], ["rejected", false], ["verified", false],
+  ] as const) {
+    const task = { ...answered, acceptedReceipts: [{ callId: "cli:op", status: receipt }] };
+    assert.equal(shouldShowPlanConfirmation(task, "turn-1", "waiting_input"), false);
+    for (const status of ["answer_saved", "resume_failed"] as const) {
+      assert.equal(shouldShowPlanConfirmation(task, "turn-1", status), visible, `${receipt} / ${status}`);
       assert.equal(shouldShowPlanConfirmation(task, "earlier-turn", status), false);
     }
   }
@@ -133,16 +132,16 @@ test("an interrupted continuation keeps the partial plan and its manual revision
     ...plannedTask, stage: "status_unknown", plan, segmentTurnIds: ["turn-1", "continuation"],
     acceptedReceipts: [{ callId: "cli:op", status: "applied" }],
   };
-  assert.equal(shouldShowPlanConfirmation(interrupted, "turn-1", "status_unknown"), true);
   assert.equal(shouldShowPlanConfirmation(interrupted, "continuation"), false);
   assert.equal(shouldShowPlanConfirmation(interrupted, "turn-1", "resuming"), false);
-  assert.equal(shouldShowPlanConfirmation({ ...interrupted, mode: "auto" }, "turn-1", "status_unknown"), false);
   const revised: DecisionTask = {
     ...interrupted, stage: "waiting_confirmation", planRevision: 2,
     plan: { ...plan, revision: 2, modelAuthored: false },
   };
-  assert.equal(shouldShowPlanConfirmation(revised, "turn-1", "status_unknown"), true);
-  assert.equal(shouldShowPlanConfirmation({ ...revised, mode: "auto" }, "turn-1", "status_unknown"), false);
+  for (const task of [interrupted, revised]) {
+    assert.equal(shouldShowPlanConfirmation(task, "turn-1", "status_unknown"), true);
+    assert.equal(shouldShowPlanConfirmation({ ...task, mode: "auto" }, "turn-1", "status_unknown"), false);
+  }
 });
 
 // Assistant Activity
@@ -727,19 +726,9 @@ test("streaming continuation and plan confirmation recover a lapsed lease once",
   });
 
   const seen: string[] = [];
-  await streamDecisionContinuation(
-    "project-1",
-    "cont-1",
-    new AbortController().signal,
-    (event) => seen.push(event.type),
-  );
-  await streamPlanConfirmation(
-    "project-1",
-    "task-1",
-    1,
-    new AbortController().signal,
-    (event) => seen.push(event.type),
-  );
+  const record = (event: ChatEvent) => seen.push(event.type);
+  await streamDecisionContinuation("project-1", "cont-1", new AbortController().signal, record);
+  await streamPlanConfirmation("project-1", "task-1", 1, new AbortController().signal, record);
   assert.equal(renewedCount, 2);
   assert.equal(attempts, 4);
   assert.deepEqual(seen, ["start", "end", "start", "end"]);
@@ -760,7 +749,6 @@ test("an interrupted chained turn after nextTurnId is still reported as interrup
     /中断|interrupted/i,
   );
 });
-
 
 test("streaming lease recovery is bounded and leaves unrelated conflicts intact", async (t) => {
   let renewals = 0;

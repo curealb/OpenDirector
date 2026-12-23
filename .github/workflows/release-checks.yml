@@ -115,10 +115,10 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Test Windows CLI startup and parent pipe shutdown
         run: python -m pytest tests/python/desktop/test_launcher.py -q
-      - name: Verify Windows MOSS storage selection across restart
+      - name: Verify Windows MOSS live storage selection and restart
         run: >-
           python -m pytest -q
-          tests/python/core/test_app_settings.py::test_folders_use_manual_choices_only_after_restart_and_clear_to_environment
+          tests/python/core/test_app_settings.py::test_folders_switch_live_and_clear_to_environment
       - name: Detect dsh installed after the service started
         run: python -m pytest -q tests/python/agent/test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open
       - name: Verify DSH workspace denial and scoped recovery
@@ -528,6 +528,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-browser.outputs.cache-primary-key }}
+      - name: Live storage round trip
+        if: steps.install.outcome == 'success' && matrix.journey == 'isolated' && matrix.shard == '1/6'
+        run: |
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
+          python tests/browser/providers/live_folders.py
       - name: Isolated browser workflows
         if: always() && steps.install.outcome == 'success' && matrix.journey == 'isolated'
         env:

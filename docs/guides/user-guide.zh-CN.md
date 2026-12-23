@@ -31,7 +31,7 @@
 
 选择「生成一张图片」后，可填写在线服务，也可点击「部署本地图片模型」。桌面应用和模型需分别下载。返回图片设置可继续填写在线服务，或直接使用已就绪的本地模型。对话、图片和配音可能分别使用不同账户和额度，登录助手不会为其他服务提供余额。
 
-**首次连接 DeepSeek Harness Desktop**　OpenDirector 需要使用 `dsh` 命令。在运行 OpenDirector 服务的电脑上打开 DeepSeek Harness，选择「应用 → 管理 dsh 命令 → 安装」。切回「选择已有 Harness」会自动检测，也可以点击「重新检测」。看到可选择状态后点击 DeepSeek Harness。如果提示未登录，在 DeepSeek Harness 中登录后再回来。Windows 还会读取当前用户更新后的 PATH，无需在 OpenDirector 中输入命令。
+**连接 DeepSeek Harness 桌面版**　在欢迎页选择已就绪的 **DeepSeek Harness**。如果找不到 `dsh` 命令，请在运行 OpenDirector 服务的电脑上打开 DeepSeek Harness，选择「应用 → 管理 dsh 命令 → 安装」。如有提示，请完成登录。切回欢迎页或助手列表后会自动检测，也可以点击「重新检测」。整个过程无需重启 OpenDirector。
 
 **能聊天却无法执行命令时**，请查看失败回复中显示的目录。路径从 OpenDirector 状态目录下的 `agent-work` 开始。仅检查当前账户对此目录的读写权限。若系统拒绝启动 dsh，请检查运行该命令的权限。若助手已启动后工具才报错，可能已有其他操作执行，请先核对任务记录。确认安全后，在原消息上选择「编辑并重发」，检查输入再发送。OpenDirector 不会自动重试或要求完全访问权限。
 

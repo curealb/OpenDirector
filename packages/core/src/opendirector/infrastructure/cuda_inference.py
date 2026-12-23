@@ -80,26 +80,6 @@ class CudaInferenceBackend(LocalInferenceBackend):
         devices = local_hardware.visible_gpus(local_hardware.nvidia_gpus() or ())
         self.gpu = max(devices, key=lambda gpu: gpu.vram_mb, default=None)
 
-    def open(self):
-        records = super().open()
-        recipes = {item['id']: item for item in self.catalog['models']}
-        try:
-            for record in records:
-                recipe = recipes.get(record['recipeId'])
-                if not recipe or not record.get('installed'):
-                    continue
-                path = str(self.snapshot_directory(recipe))
-                if record.get('snapshot') == path:
-                    continue
-                if record.get('revision') == recipe['revision'] and self.weights_complete(recipe):
-                    record['snapshot'] = path
-                else:
-                    record.update(snapshot=None, installed=False, totalBytes=None)
-            return records
-        except Exception:
-            self.lock.release()
-            raise
-
     def device(self):
         facts = super().device()
         gpu = self.gpu

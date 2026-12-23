@@ -238,6 +238,10 @@ CONTRACT_MESSAGES = {
         '附加产物（音轨、字幕）不能替代主结果采用。',
         'A side artifact (audio track or subtitle) cannot replace the adopted result.',
     ),
+    'result_not_rejectable': (
+        '附加产物（音轨、字幕）不能单独否决。',
+        'A side artifact (audio track or subtitle) cannot be rejected on its own.',
+    ),
     'help_field_invalid': (
         '字段路径 {requested} 无效。最近的合法路径：{nearest}；{level} 层可用字段：{fields}；示例：{example}',
         'Invalid schema field path {requested}. Nearest valid path: {nearest}; fields at {level}: {fields}; example: {example}',

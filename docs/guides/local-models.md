@@ -10,9 +10,9 @@ Open **Settings → General → Local models folder**. Click **Choose folder**, 
 2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.
 3. Otherwise, the cache defaults to `~/.cache/huggingface/hub`.
 
-Use **Clear selection** to follow the environment or defaults again. Restart the desktop app or backend service to apply changes. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
+Use **Clear selection** to follow the environment or defaults again. Changes take effect immediately. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
 
-Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Restart Desktop or the service and recheck space. Existing files stay in place. Changing projects may require preparing the environment again.
+Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Setup rechecks space automatically. Changing the project folder saves the current project and refreshes the workspace. Wait for tasks to finish and stop local models before switching. Existing files stay in place. Changing projects may require preparing the environment again.
 
 ## Model library
 
@@ -248,7 +248,7 @@ authenticate a mirror's files.
 ```toml
 [policy]
 mode = "auto"
-probe_timeout_ms = 3000
+probe_timeout_ms = 6000
 cooldown_seconds = 600
 
 [sources.huggingface]
@@ -263,7 +263,7 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
   the same source. A missing package, exhausted retries or an integrity failure
   stops the operation. Start a new attempt to select sources again.
 - `auto` and `prefer-mirrors` choose the fastest responsive mirror and use the
-  official source only if no mirror passes the initial probe. `custom` probes
+  official source only after all probe rounds fail. Each round probes eligible mirrors in parallel with a default timeout of 6 seconds. If none passes, up to three retries follow after delays of 0.5, 1 and 2 seconds. `custom` probes
   only configured mirrors. `official-only` and invalid settings disable mirrors.
   Defaults include Tsinghua and Alibaba Cloud for pip, Nanjing University and
   Shanghai Jiao Tong University for CUDA 13.0, npmmirror for Python and

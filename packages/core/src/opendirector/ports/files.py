@@ -5,6 +5,7 @@ open project directories or choose where files live.
 """
 from collections.abc import Iterable
 import hashlib
+import os
 from typing import BinaryIO
 from uuid import UUID
 
@@ -42,9 +43,19 @@ class AssetFileDelete(Contract):
     size: int = Field(strict=True, ge=0, description='Content size in bytes.')
 
 
-def stream_identity(stream):
+def file_signature(stream):
+    stat = os.fstat(stream.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def stream_identity(stream, *, check=None):
     digest, size = hashlib.sha256(), 0
-    while chunk := stream.read(CHUNK_BYTES):
+    while True:
+        if check:
+            check()
+        chunk = stream.read(CHUNK_BYTES)
+        if not chunk:
+            break
         digest.update(chunk)
         size += len(chunk)
     return 'sha256:' + digest.hexdigest(), size

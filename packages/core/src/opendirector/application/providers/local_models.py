@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import AsyncExitStack
+from copy import copy
 import logging
 import secrets
 import time
@@ -61,6 +62,18 @@ class LocalModels:
         except BaseException:
             await self.backend.close()
             raise
+
+    def inspect_cache(self, cache):
+        probe = copy(self.backend)
+        probe.cache = cache
+        return {key: probe.cache_status(self.recipes[item['recipeId']]) for key, item in self.records.items()}
+
+    def bind_cache(self, home, cache, updates):
+        self.backend.hf_home, self.backend.cache = home, cache
+        for key, fields in updates.items():
+            self.records[key].update(fields, state='stopped', errorCode=None, progress=None)
+        self.revision += 1
+        self.catalog_revision += 1
 
     def _save(self):
         self.backend.save([{key: item.get(key) for key in

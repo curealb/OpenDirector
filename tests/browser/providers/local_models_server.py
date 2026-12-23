@@ -47,11 +47,17 @@ class MeterBackend(FakeBackend):
 
 
 backend = MeterBackend(root)
-backend.cache = root / 'hub'
+backend.cache = root / 'weights' / 'hub'
 backend.gateway_url = f'http://127.0.0.1:{args.port}/fixture'
 adapters = {}
 for model in load_catalog()['models']:
-    if model['id'] in ('moss-tts-nano', 'moss-image-sft'):
+    if model['id'] == 'moss-tts-nano':
+        for item in (model, *model['dependencies']):
+            snapshot = backend.snapshot_directory(item)
+            snapshot.mkdir(parents=True)
+            with (snapshot / 'weights').open('wb') as file:
+                file.truncate(item['downloadBytes'] - sum(dep['downloadBytes'] for dep in item.get('dependencies', [])))
+    if model['id'] == 'moss-image-sft':
         snapshot = backend.cache / ('models--' + model['modelId'].replace('/', '--')) / 'snapshots' / model['revision']
         snapshot.mkdir(parents=True)
         (snapshot / 'weights').write_bytes(b'fixture')

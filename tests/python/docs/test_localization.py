@@ -158,6 +158,8 @@ def check_a_side_artifact_is_refused_in_the_interface_language():
         ('result_not_adoptable', '附加产物（音轨、字幕）不能替代主结果采用。',
          'A side artifact such as an audio track or subtitle cannot replace the adopted result. '
          'Generate again or adopt the primary output.'),
+        ('result_not_rejectable', '附加产物（音轨、字幕）不能单独否决。',
+         'A side artifact (audio track or subtitle) cannot be rejected on its own.'),
     ]:
         assert localized_error(request('en-US'), chinese=chinese, status=422, code=code) == english
         assert localized_error(request('zh-CN'), chinese=chinese, status=422, code=code) == chinese

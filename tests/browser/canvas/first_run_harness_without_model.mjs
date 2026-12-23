@@ -41,9 +41,12 @@ try {
   const missing = { ...codex, id: "deepseek", label: "DeepSeek Harness", available: false, status: "not_installed" };
   let dsh = missing;
   let probes = 0;
-  await page.route("**/assistant/runtimes/deepseek/status", route => {
+  let probeGate;
+  await page.route("**/assistant/runtimes/deepseek/status", async route => {
     probes++;
-    return route.fulfill({ json: dsh });
+    const json = dsh;
+    if (probeGate) await probeGate.promise;
+    return route.fulfill({ json });
   });
   const claude = { ...codex, id: "claude", label: "Claude Code", status: "needs_login" };
   await page.route(/\/assistant\/runtimes\/(codex|claude)\/status$/, (route) =>
@@ -108,7 +111,30 @@ try {
       localStorage.getItem("opendirector.clientPartition.v1") ?? ""),
   });
 
-  await openHarnessSelection();
+  await page.goto(`${url}?setup=welcome`, { waitUntil: "domcontentloaded" });
+  const intro = welcome.locator(".cw-welcome-intro");
+  await intro.getByText(/Apps → Manage dsh command → Install/).waitFor();
+  dsh = { ...missing, available: true, status: "needs_login" };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await intro.getByText(/Sign in to DeepSeek Harness/).waitFor();
+  probeGate = Promise.withResolvers();
+  const retry = page.waitForRequest("**/assistant/runtimes/deepseek/status");
+  await intro.getByRole("button", { name: "Check again" }).click();
+  await retry;
+  dsh = { ...dsh, status: "ready" };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  probeGate.resolve();
+  probeGate = undefined;
+  const shortcut = intro.getByRole("button", { name: /^DeepSeek Harness/ });
+  await shortcut.and(page.locator(":enabled")).waitFor();
+  dsh = missing;
+  await shortcut.click();
+  await welcome.getByRole("alert").waitFor();
+  await intro.getByText(/Apps → Manage dsh command → Install/).waitFor();
+  const rejected = await page.request.get(base + projectPath + "/assistant", { headers: await assistantHeaders() });
+  assert.notEqual((await rejected.json()).runtime, "deepseek");
+  await intro.getByRole("button", { name: "Get started" }).click();
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
   const deepseek = welcome.getByRole("button", { name: /^DeepSeek Harness/ });
   assert.ok(await deepseek.isDisabled());
   await welcome.getByText(/Apps → Manage dsh command → Install/).waitFor();
@@ -180,6 +206,15 @@ try {
   await page.evaluate(() => localStorage.setItem("opendirector.locale.v1", "zh-CN"));
   dsh = missing;
   verified = false;
+  await page.goto(`${url}?setup=welcome`, { waitUntil: "domcontentloaded" });
+  await intro.getByText(/应用 → 管理 dsh 命令 → 安装/).waitFor();
+  dsh = { ...missing, available: true, status: "ready" };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await shortcut.click();
+  await welcome.getByRole("heading", { name: "选择创作方式" }).waitFor();
+  const connected = await page.request.get(base + projectPath + "/assistant", { headers: await assistantHeaders() });
+  assert.equal((await connected.json()).runtime, "deepseek");
+  dsh = missing;
   await page.goto(`${url}?setup=welcome`, { waitUntil: "domcontentloaded" });
   await welcome.getByRole("button", { name: "开始设置" }).click();
   await welcome.getByRole("button", { name: "使用已有Harness" }).click();

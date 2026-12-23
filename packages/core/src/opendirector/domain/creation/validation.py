@@ -59,6 +59,22 @@ def validate_command(command: Command, project: ProjectSnapshot):
     missing = [key for key in command.required_versions() if key not in expected]
     if missing:
         raise ContractError('version_required', command.missing_versions_message(expected), missing[0][1])
+    if command.type == 'creation.batch':
+        for operation in command.payload.operations:
+            if operation.type == 'result.select' and operation.payload.reason is not None:
+                needed = [('generation_spec', operation.payload.specId), ('result', operation.payload.resultId)]
+            elif operation.type == 'result.reject':
+                needed = [('generation_spec', operation.payload.specId), ('result', operation.payload.resultId)]
+            else:
+                continue
+            missing = [key for key in needed if key not in expected]
+            if not missing:
+                continue
+            kind, identity = missing[0]
+            entries = f'{{"objectType":"{kind}","id":"{identity}","revision":REVISION}}'
+            options = f'--expected-version {kind}:{identity}:REVISION'
+            raise ContractError('version_required',
+                                contract_text('version_required', entries=entries, options=options), identity)
     for key, version in expected.items():
         obj = index.get(key)
         if obj is None:
@@ -115,7 +131,7 @@ def validate_command(command: Command, project: ProjectSnapshot):
             raise ContractError('revision_conflict', 'Locking an empty node requires its current version', spec.id)
     if command.type in {'job.cancel', 'job.recover'}:
         get('job', payload.jobId)
-    if command.type == 'result.select':
+    if command.type in {'result.select', 'result.reject'}:
         if get('result', payload.resultId).specId != payload.specId:
             raise ContractError('invalid_input', 'Result belongs to another generation spec', payload.resultId)
     if command.type == 'reference.update':

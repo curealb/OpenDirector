@@ -1,3 +1,4 @@
+import { returnToSetup } from "../folderSwitch";
 /** Panels, assistant shortcut, menus, and welcome. */
 import { doubleShiftDetector } from "../../assistant/doubleShift.ts";
 import { useEffect, useRef } from "react";
@@ -36,6 +37,7 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
     const preview = new URLSearchParams(window.location.search).get("setup");
     if (preview === "models") {
       setSettingsOpen(true);
+      if (returnToSetup) return;
     }
     const configuredHost = checkHost && backendCatalog.connected && backendCatalog.models.length > 0;
     if (preview === "welcome" || (!configuredHost && shouldShowModelSetup())) {

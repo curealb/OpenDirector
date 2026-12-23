@@ -209,7 +209,7 @@ export function useAssistantChat(
   const [requestedMode, setTaskMode] = useState<InteractionMode>("auto");
   const [submittingDecision, setSubmittingDecision] = useState(false);
   const [confirmingTaskId, setConfirmingTaskId] = useState<string | null>(null);
-  const pendingAnswers = useRef(new Map<string, string>());
+  const pendingAnswers = useRef(new Map<string, { requestId: string; autoContinue: boolean }>());
   const [conflictDecisionIds, setConflictDecisionIds] = useState<string[]>([]);
   const currentRuntime = runtimes.find((item) => item.id === (value.runtime ?? "default"));
   const askModeSupported = currentRuntime?.supportsAsk === true;
@@ -355,8 +355,7 @@ export function useAssistantChat(
         setValue(current.current);
         setTaskMode(restoredTaskMode(current.current));
         setLoadedMode(mode);
-        // Navigation only detached the previous view; pick the run back up.
-        if (activeTurnId) void resume.current(activeTurnId);
+        setReattach(activeTurnId);
       })
       .catch((reason) => {
         if (!cancelled)
@@ -388,14 +387,15 @@ export function useAssistantChat(
   const poll = peerRunning || value.tasks?.some(needsJobRefresh);
   const client = creationClient(projectId);
   const trackInputs = value.tasks?.some(task => task.referencedAssetIds?.length &&
-    (task.stage === "waiting_input" || (task.mode === "ask" && task.plan && !task.planOnly &&
-      !["completed", "interrupted"].includes(task.stage))));
+    (task.stage === "waiting_input" || task.stage === "answer_saved" ||
+      (task.mode === "ask" && task.plan && !task.planOnly && !["completed", "interrupted"].includes(task.stage))));
   const assets = useSyncExternalStore(
     useCallback((notify: () => void) => client.listen(notify), [client]),
     () => trackInputs ? client.snapshot?.assets : undefined,
   );
   const inputAssets = useMemo(() => assets && new Map(assets.map(asset => [asset.id, asset])), [assets]);
-  const staleDecision = inputAssets && value.decisions?.find(decision => decision.status === "waiting_input" &&
+  const staleDecision = inputAssets && value.decisions?.find(decision =>
+    ["waiting_input", "answer_saved", "resume_failed"].includes(decision.status) &&
     decision.relatedVersions?.some(ref => {
       if (ref.objectType !== "asset") return false;
       const asset = inputAssets.get(ref.id);
@@ -847,11 +847,12 @@ export function useAssistantChat(
     if (!canWrite.current || !loaded || switching.current || !conversationId ||
         decision?.status !== "waiting_input" || pendingAnswers.current.has(conversationId)) return false;
     const draft = readQuestionDraft(projectId, decision.taskId, requestId);
-    pendingAnswers.current.set(conversationId, requestId);
+    const pending = { requestId, autoContinue: !stopping };
+    pendingAnswers.current.set(conversationId, pending);
     const stillViewing = () => alive.current &&
-      pendingAnswers.current.get(conversationId) === requestId && current.current.conversationId === conversationId;
+      pendingAnswers.current.get(conversationId) === pending && current.current.conversationId === conversationId;
     const finish = () => {
-      if (pendingAnswers.current.get(conversationId) !== requestId) return;
+      if (pendingAnswers.current.get(conversationId) !== pending) return;
       pendingAnswers.current.delete(conversationId);
       if (alive.current && current.current.conversationId === conversationId) setSubmittingDecision(false);
     };
@@ -870,7 +871,7 @@ export function useAssistantChat(
         decisions: mergeRecord(previous.decisions, "requestId", receipt.decision),
         tasks: mergeRecord(previous.tasks, "taskId", receipt.task, latestPlanTask),
       }));
-      if (!switching.current && receipt.continuationId && receipt.status === "answer_saved") {
+      if (pending.autoContinue && !switching.current && receipt.continuationId && receipt.status === "answer_saved") {
         if (controller.current && turnId.current === receipt.decision.turnId) {
           deferredAnswer.current = {
             stream: controller.current, turn: receipt.decision.turnId, continuationId: receipt.continuationId,
@@ -1089,8 +1090,10 @@ export function useAssistantChat(
               tasks: mergeRecord(previous.tasks, "taskId", event.task, latestPlanTask),
             }));
           } else if (event.type === "end") {
-            finishedTurn = !event.nextTurnId && !event.error ? turnId.current : null;
             const saved = event.conversation;
+            const reply = saved?.messages.at(-1);
+            finishedTurn = !event.nextTurnId && !event.error && reply?.role === "assistant" && reply.status === "complete"
+              ? reply.turnId ?? null : null;
             if (saved) {
               syncTurnMode(saved, turnId.current);
               setValue((previous) => mergeConversation(previous, saved));
@@ -1139,7 +1142,7 @@ export function useAssistantChat(
     const pendingPlans = planDrafts.pending(id);
     const { activeTurnId, ...conversation } = await activateConversation(projectId, id, create);
     const answered = pending && !pendingAnswers.current.has(id) &&
-      conversation.decisions?.some((item) => item.requestId === pending && item.status === "waiting_input");
+      conversation.decisions?.some((item) => item.requestId === pending.requestId && item.status === "waiting_input");
     const refresh = answered || pendingPlans.some(item => !planDrafts.has(item));
     const latest = refresh ? await readConversationById(projectId, id).catch(() => null) : null;
     if (!alive.current) return false;
@@ -1289,9 +1292,13 @@ export function useAssistantChat(
   };
   const stop = async () => {
     if (!canWrite.current || !turnId.current || stopping) return;
+    const { conversationId } = current.current;
+    const pending = conversationId && pendingAnswers.current.get(conversationId);
+    if (pending) pending.autoContinue = false;
+    deferredAnswer.current = null;
     setStopping(true);
     try {
-      await stopChat(projectId, turnId.current, current.current.conversationId);
+      await stopChat(projectId, turnId.current, conversationId);
     } catch (reason) {
       if (alive.current) {
         setError(

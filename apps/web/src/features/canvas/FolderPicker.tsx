@@ -135,7 +135,7 @@ export function FolderPicker({ folderKey, busy, saveError, onSelect, onClose }: 
         <button className="cw-settings-button" disabled={busy} onClick={onClose}>{t("common.cancel")}</button>
         {!places && <button className="cw-settings-button cw-settings-button-primary" disabled={disabled || !listing || !!error}
           onClick={() => listing && onSelect(listing.path)}>
-          {t("settings.folderSelect")}
+          {t(busy ? "settings.switchingFolder" : "settings.folderSelect")}
         </button>}
       </footer>
     </dialog>

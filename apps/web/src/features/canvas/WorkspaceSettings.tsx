@@ -1,5 +1,6 @@
+import { enterWorkspace, LeaveWorkspace } from "./folderSwitch";
 import type { DiskSpace, FolderKey, FolderLocations, FolderSource } from "../../backend/folders";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { FolderPicker } from "./FolderPicker";
 import { CanvasIcon } from "./CanvasIcon";
 import { errorMessage, json, request as apiRequest } from "../../backend/api";
@@ -31,7 +32,11 @@ function FolderDisk({ disk }: { disk?: DiskSpace | null }) {
   );
 }
 
-export function WorkspaceSettings() {
+export function WorkspaceSettings({ setup, onChanged }: {
+  setup?: Parameters<typeof enterWorkspace>[0];
+  onChanged?: () => void;
+}) {
+  const leave = useContext(LeaveWorkspace);
   const { t } = useI18n();
   const [locations, setLocations] = useState<FolderLocations>();
   const [busy, setBusy] = useState(false);
@@ -51,8 +56,20 @@ export function WorkspaceSettings() {
     setBusy(true);
     setError("");
     try {
-      setLocations(await apiRequest<FolderLocations>("/settings/folders", json("PUT", { key, path: value })));
-      setEditing(null);
+      const apply = async () => {
+        const saved = await apiRequest<FolderLocations>("/settings/folders", json("PUT", { key, path: value }));
+        const project = saved.OPENDIRECTOR_ROOT;
+        if (key === "OPENDIRECTOR_ROOT" && project && project.current !== locations?.OPENDIRECTOR_ROOT?.current) {
+          enterWorkspace(setup);
+          return true;
+        }
+        setLocations(saved);
+        setEditing(null);
+        onChanged?.();
+        return false;
+      };
+      if (key === "OPENDIRECTOR_ROOT") await leave(apply);
+      else await apply();
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -90,7 +107,7 @@ export function WorkspaceSettings() {
                 }}>
                   <strong>{t(label)}</strong>
                   <span className="cw-folder-location">
-                    <span className="cw-folder-path" role={pending ? "status" : undefined} title={location.next}>
+                    <span className="cw-folder-path" role="status" title={location.next}>
                       {location.next}
                     </span>
                     <FolderDisk disk={location.disk} />
@@ -119,6 +136,7 @@ export function WorkspaceSettings() {
           </div>
         );
       })}
+      {busy && <p role="status">{t("settings.switchingFolder")}</p>}
       {editing && <FolderPicker folderKey={editing} busy={busy} saveError={error}
         onSelect={value => void save(editing, value)}
         onClose={() => { setEditing(null); setError(""); }} />}
