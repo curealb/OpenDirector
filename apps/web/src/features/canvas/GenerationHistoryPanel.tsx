@@ -169,6 +169,16 @@ export function GenerationHistoryPanel({
                   : labels[job.status]}
           </small>
           {job.message && <small>{job.message}</small>}
+          {job.generationSource && (
+            <small>
+              {t("generation.history.source", { source: job.generationSource.label })}
+              {job.generationSource.executionModel
+                ? ` · ${t("generation.history.executionModel", { model: job.generationSource.executionModel })}`
+                : job.generationSource.selectedModel
+                  ? ` · ${t("generation.history.selectedModel", { model: job.generationSource.selectedModel })}`
+                  : null}
+            </small>
+          )}
           {job.videoDuration?.requestedSeconds !== undefined && (
             <small>{t("generation.history.requestedDuration", {
               seconds: durationFormat.format(job.videoDuration.requestedSeconds),

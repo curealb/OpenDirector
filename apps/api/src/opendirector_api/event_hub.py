@@ -22,6 +22,7 @@ class ProjectSubscription:
     commit_dirty: bool = False
     edit_session_dirty: bool = False
     assistant_runs: Any = _UNSET
+    changed_conversations: set[str] = field(default_factory=set)
     job_phases: dict[str, str | None] = field(default_factory=dict)
     project_deleted: bool = False
 
@@ -84,12 +85,16 @@ class ProjectEventHub:
                 sub.edit_session_dirty = True
                 sub.notify()
 
-    def publish_assistant_runs(self, project_id: UUID | str, payload: dict[str, Any]) -> None:
+    def publish_assistant_runs(
+        self, project_id: UUID | str, payload: dict[str, Any], conversation_id: UUID | str | None = None,
+    ) -> None:
         key = self._key(project_id)
         with self._lock:
             self._assistant_runs[key] = dict(payload)
             for sub in self._subscribers.get(key, ()):
                 sub.assistant_runs = dict(payload)
+                if conversation_id is not None:
+                    sub.changed_conversations.add(str(conversation_id))
                 sub.notify()
 
     def publish_job_phase(self, project_id: UUID | str, job_id: UUID | str, phase: str | None) -> None:
@@ -119,6 +124,9 @@ class ProjectEventHub:
             commit_dirty = sub.commit_dirty
             edit_session_dirty = sub.edit_session_dirty
             assistant_runs = sub.assistant_runs
+            if sub.changed_conversations:
+                assistant_runs['changedConversationIds'] = sorted(sub.changed_conversations)
+                sub.changed_conversations.clear()
             job_phases = dict(sub.job_phases)
             project_deleted = sub.project_deleted
             sub.commit_dirty = False

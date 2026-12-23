@@ -23,6 +23,7 @@ import { validateNodeActionSource, type ResultSource } from "../linkedResults";
 import { newNodeGenerationSettings } from "../../providers/modelResolution.ts";
 import { preferredMediaModel } from "../../assistant/agentPreferences.ts";
 import { type CanvasDocument, type CanvasNode, type CanvasNodeData, type CanvasNodeKind, type Point } from "../../providers/model";
+import { resolveTextSource } from "../textGeneration.ts";
 
 import { CanvasPointerGesture } from "../pointerGesture";
 import { type SubjectMediaSlot } from "../../library/subjectMedia.ts";
@@ -155,7 +156,7 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
     | null
   >(null);
   const importAbort = useRef<AbortController | null>(null);
-  const backendCatalog = useBackendModels();
+  const backendCatalog = useBackendModels(doc.id);
   const selectionSource = useRef<{
     documentId: string;
     nodeId: string;
@@ -291,11 +292,8 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
   // the only place the assistant selection is read.
   const snapshotModel = (kind: CanvasNodeKind): Partial<CanvasNodeData> => {
     if (kind === "text") {
-      const agents = backendCatalog.models.filter(
-        (model) => model.kind === "agent",
-      );
-      const chosen =
-        agents.find((model) => model.id === assistantModels.agent) ?? agents[0];
+      const chosen = resolveTextSource(backendCatalog.generationModels, assistantModels.agent)
+        ?? resolveTextSource(backendCatalog.generationModels);
       return chosen
         ? {
             agentSettings: {
@@ -309,12 +307,12 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
     if (kind !== "image" && kind !== "video" && kind !== "audio") return {};
     const preferred = assistantModels[kind] ?? preferredMediaModel(
       doc.id, undefined, kind,
-      backendCatalog.models.filter((model) => model.kind === kind && isGenerationModel(model)),
+      backendCatalog.generationModels.filter((model) => model.kind === kind && isGenerationModel(model)),
     );
     return {
       settings: newNodeGenerationSettings(
         kind,
-        backendCatalog.models,
+        backendCatalog.generationModels,
         { [kind]: preferred },
       ),
     };

@@ -627,6 +627,23 @@ def test_chrome_inspect_visible_clip_under_hidden_ancestor():
     check_chrome_warm_inspect_session_reuse_and_cleanup()
 
 
+def test_chrome_inspect_geometry_without_paint_frames(monkeypatch):
+    from opendirector.application.motion import motion_web_render as mwr
+
+    start = mwr._ChromePipeSession.start
+
+    def start_without_animation_frames(chrome):
+        start(chrome)
+        chrome.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": "window.requestAnimationFrame = () => 1;"},
+            chrome.session_id,
+        )
+
+    monkeypatch.setattr(mwr._ChromePipeSession, "start", start_without_animation_frames)
+    check_chrome_inspect_visible_clip_under_hidden_ancestor()
+
+
 def check_chrome_inspect_visible_clip_under_hidden_ancestor():
     _require_chrome()
     web = {
@@ -652,7 +669,7 @@ def check_chrome_inspect_visible_clip_under_hidden_ancestor():
         "script": "",
     }
     result = inspect_web_motion_frames(web=web, width=640, height=360, duration=2, times=[1])
-    assert result["ok"]
+    assert result["ok"], result
     active, = result["frames"][0]["activeClips"]
     assert (active["id"], active["status"]) == ("visible", "ok")
     assert result["legibility"]["minStageFontPx"] == pytest.approx(32, abs=0.5)

@@ -1,5 +1,6 @@
 import { ModelLogo } from "../providers/ModelLogo";
 import { HarnessLogo } from "./HarnessLogo";
+import { rememberedHarnessModel } from "./agentPreferences";
 import "./agent-picker.css";
 import {
   useEffect,
@@ -166,11 +167,7 @@ export function AgentPicker({
           : t("assistant.agent.defaultModel");
 
   function selectedModel(id: Harness) {
-    return id in (value.harnessModels ?? {})
-      ? value.harnessModels?.[id]
-      : id === runtime
-        ? value.runtimeModel
-        : null;
+    return rememberedHarnessModel(value, id);
   }
   function modelLabel(id: Harness) {
     const selected = selectedModel(id);

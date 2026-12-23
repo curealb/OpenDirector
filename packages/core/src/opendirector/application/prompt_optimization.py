@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import resolve_reference
+from opendirector.application.providers.harness_login import guard_harness_login
 from opendirector.domain.agent_runtime import (
     AssistantModel,
     IMAGE_PROMPT_HARNESSES,
@@ -196,7 +197,8 @@ class PromptOptimization:
             config = self.configs.resolve(chosen['id'], 'agent')
             inputs = config['inputModalities']
         accepts_video, accepts_audio = 'video' in inputs, 'audio' in inputs
-        generation = next((r for r in catalog if spec and r['id'] == str(spec.modelConfigId)), {})
+        generation = next((r for r in (*catalog, *self.configs.harness_sources())
+                           if spec and r['id'] == str(spec.modelConfigId)), {})
         mode = spec.parameters.videoMode if spec and spec.kind == 'video' else None
         profile = (generation.get('inputRules') or {}).get('profile')
         h3_image = item.kind == 'image' and profile in H3_IMAGE_PROFILES
@@ -306,8 +308,9 @@ class PromptOptimization:
         try:
             async with asyncio.timeout(110):
                 if native:
-                    result = await self.cli_rewrite(assistant_model.runtime, assistant_model.runtimeModel,
-                                                    thinking, messages)
+                    async with guard_harness_login(self.configs, assistant_model.runtime):
+                        result = await self.cli_rewrite(assistant_model.runtime, assistant_model.runtimeModel,
+                                                        thinking, messages)
                 else:
                     result = await self._configured_reply(config, messages, thinking)
         except TimeoutError:
@@ -316,7 +319,10 @@ class PromptOptimization:
         except GenerationError:
             raise ProjectError('文本模型优化失败，原提示词已保留。请检查文本模型配置后重试。',
                                502, code='prompt_optimization_provider') from None
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, ProjectError) as error:
+            if isinstance(error, ProjectError) and (
+                    not native or error.code not in {'harness_connection_lost', 'harness_request_failed'}):
+                raise
             raise ProjectError('右侧 Agent 的 CLI 未完成提示词优化，请检查模型和登录。', 502,
                                code='prompt_optimization_cli') from None
         result = result.strip()

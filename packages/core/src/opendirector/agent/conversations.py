@@ -30,6 +30,7 @@ DRAFT_KEYS = (
     'thinking',
     'builtinModelThinking',
     'modelSelections',
+    'automaticImageSelection',
     'skills',
 )
 DRAFT_DEFAULTS = {
@@ -42,6 +43,7 @@ DRAFT_DEFAULTS = {
     'thinking': 'auto',
     'builtinModelThinking': {},
     'modelSelections': {},
+    'automaticImageSelection': True,
     'skills': [],
 }
 STORAGE_KEYS = {'conversationId', 'messages', 'version', 'archivedConversations', '_queueSeq',
@@ -125,6 +127,8 @@ def _validate_draft_fields(fields, error=_corrupt):
             valid = value is None or isinstance(value, list)
         elif key == 'runtimeModel':
             valid = value is None or isinstance(value, str)
+        elif key == 'automaticImageSelection':
+            valid = isinstance(value, bool)
         elif key in ('assets', 'skills'):
             valid = isinstance(value, list)
         else:

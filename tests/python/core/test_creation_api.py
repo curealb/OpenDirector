@@ -807,15 +807,19 @@ async def test_event_hub_coalesces_dirty_flags_and_preserves_terminal_phase():
     hub.publish_job_phase(pid, 'job-1', 'running')
     hub.publish_job_phase(pid, 'job-1', None)
     hub.publish_job_phase(pid, 'job-2', 'finishing')
-    hub.publish_assistant_runs(pid, {'active': ['conv-1']})
+    hub.publish_assistant_runs(pid, {'active': ['conv-2']}, 'conv-2')
+    hub.publish_assistant_runs(pid, {'active': []}, 'conv-2')
+    hub.publish_assistant_runs(pid, {'active': ['conv-1']}, 'conv-1')
     commit, edit, runs, phases, deleted = hub.drain(sub)
     assert commit is True
     assert edit is True
-    assert runs == {'active': ['conv-1']}
+    assert runs == {'active': ['conv-1'], 'changedConversationIds': ['conv-1', 'conv-2']}
     assert phases == {'job-1': None, 'job-2': 'finishing'}
     assert deleted is False
     assert hub.snapshot_job_phases(pid) == {'job-2': 'finishing'}
     assert hub.snapshot_assistant_runs(pid) == {'active': ['conv-1']}
+    hub.publish_assistant_runs(pid, {'active': []}, 'conv-1')
+    assert hub.drain(sub)[2] == {'active': [], 'changedConversationIds': ['conv-1']}
 
     hub.publish_project_deleted(pid)
     commit, edit, runs, phases, deleted = hub.drain(sub)

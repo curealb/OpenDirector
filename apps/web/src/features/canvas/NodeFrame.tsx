@@ -144,7 +144,11 @@ export function NodeFrame({
         {pipelineStep && (
           <span
             className={`cw-pipeline-pill cw-pipeline-pill-${pipelineStep.status} cw-node-pipeline-badge`}
-            title={pipelineStep.issue?.message ?? t(PIPELINE_STEP_LABELS[pipelineStep.status])}
+            title={
+              pipelineStep.issue?.localizedMessages?.[locale] ??
+              pipelineStep.issue?.message ??
+              t(PIPELINE_STEP_LABELS[pipelineStep.status])
+            }
           >
             {t(PIPELINE_STEP_LABELS[pipelineStep.status])}
           </span>

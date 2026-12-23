@@ -438,6 +438,12 @@ const icons: Record<string, ReactNode> = {
     </>
   ),
   folder: <path d="M3 7V4h7l3 3h8v13H3Z" />,
+  drive: (
+    <>
+      <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+      <path d="M6 10h6M6 14h.01M10 14h.01M17 10v4" />
+    </>
+  ),
   history: (
     <>
       <path d="M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l3 2" />

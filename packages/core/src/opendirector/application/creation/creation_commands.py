@@ -5,15 +5,13 @@ infrastructure does not import application modules.
 """
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import CreationCanvas
-from opendirector.application.creation.creation_history import CreationHistory
+from opendirector.application.creation.creation_history import CreationHistory, RESTORE_COMMANDS
 from opendirector.application.creation.creation_segment_run_publication import publish_segment_plan, save_segment_plan
 from opendirector.domain.projects import ProjectError
 from opendirector.ports.dispatch import register_command_dispatcher
 
 _ASSET_COMMANDS = {'asset.import', 'asset.writeText', 'asset.updateMetadata'}
-_HISTORY_COMMANDS = {
-    'history.undo', 'history.redo', 'generationSpec.restore', 'canvas.applyVersion', 'canvas.exportVersion', 'asset.delete',
-}
+_HISTORY_COMMANDS = RESTORE_COMMANDS | {'canvas.exportVersion', 'asset.delete'}
 
 
 class CreationCommands:

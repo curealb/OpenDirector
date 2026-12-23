@@ -63,6 +63,9 @@ export function FolderPicker({ folderKey, busy, saveError, onSelect, onClose }: 
   ) ?? [];
   const disabled = loading || busy;
   const title = t(folderTitles[folderKey]);
+  const placesLabel = t(listing?.places.some(item => item.kind === "drive")
+    ? "settings.folderDrives"
+    : "settings.folderPlaces");
 
   return (
     <dialog className="cw-folder-picker" ref={dialog} aria-labelledby="folder-picker-title"
@@ -77,15 +80,21 @@ export function FolderPicker({ folderKey, busy, saveError, onSelect, onClose }: 
         <button className="cw-settings-button cw-settings-button-icon" disabled={busy}
           aria-label={t("common.close")} onClick={onClose}><CanvasIcon name="close" size={16} /></button>
       </header>
-      <nav className="cw-picker-path" aria-label={t("settings.folderPath")}>
+      <div className="cw-picker-locations">
+        <button type="button" className="cw-settings-button cw-picker-locations-button"
+          aria-pressed={places} disabled={disabled || !listing}
+          title={placesLabel}
+          onClick={() => {
+            setPlaces(value => !value);
+            setError("");
+          }}>
+          <CanvasIcon name="drive" size={16} />
+          <span>{placesLabel}</span>
+        </button>
+      </div>
+      {!places && <nav className="cw-picker-path" aria-label={t("settings.folderPath")}>
         <ol>
-          <li>
-            {places ? <span aria-current="location">{t("settings.folderPlaces")}</span> :
-              <button disabled={disabled || !listing} onClick={() => { setPlaces(true); setError(""); }}>
-                {t("settings.folderPlaces")}
-              </button>}
-          </li>
-          {!places && listing?.trail.map((item, index) => (
+          {listing?.trail.map((item, index) => (
             <li key={item.path}>
               <CanvasIcon name="chevronRight" size={13} />
               {index === listing.trail.length - 1
@@ -96,7 +105,7 @@ export function FolderPicker({ folderKey, busy, saveError, onSelect, onClose }: 
             </li>
           ))}
         </ol>
-      </nav>
+      </nav>}
       {!places && <input type="search" aria-label={t("settings.folderFilter")} placeholder={t("settings.folderFilter")}
         value={filter} onChange={event => { setFilter(event.target.value); setLimit(100); }} />}
       <div className="cw-picker-list" key={places ? "places" : listing?.path} aria-busy={loading}>

@@ -288,10 +288,12 @@ class _AsyncRWLock:
 
 
 class ToolGateway:
-    def __init__(self, business: AgentTools, run: RunContext):
+    def __init__(self, business: AgentTools, run: RunContext, *, follows_cli_default: bool = False):
         self.business = business
         self.run = run
+        self.selected_harness_model = None if follows_cli_default else run.runtime_model
         self.model_selections = dict(run.model_selections)
+        self.preferred_image_model = None if run.automatic_image_selection else self.model_selections.get('image')
         self.execution_directory: Path | None = None
         self.roots: list[Path] = []
         self.closed = False
@@ -465,8 +467,13 @@ class ToolGateway:
                     self.run.runtime if self.run.config is None else None,
                     self.execution_directory, **({'runtime_model': self.run.runtime_model, 'thinking': self.run.thinking}
                         if name in {'prompt_optimize', 'workshop'} else {}),
+                    **({'runtime_model': self.selected_harness_model}
+                       if name in {'execute_command', 'read_project', 'query', 'command_schema'}
+                       and self.run.runtime in {'codex', 'claude'} and self.selected_harness_model else {}),
                     **({'skill_catalog': self.run.skills} if name == 'skill_content' else {}),
                     **({'stop_event': self.stop_event} if name in {'motion_inspect', 'motion_render'} else {}),
+                    **({'preferred_image_model': self.preferred_image_model}
+                       if name == 'execute_command' and self.preferred_image_model else {}),
                     **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}),
                     **({'conversation_id': self.run.conversation_id,
                         'config_fingerprint': self.run.config_fingerprint}
@@ -479,6 +486,8 @@ class ToolGateway:
                                 self.run.edited_documents[changed['id']] = changed['revision']
                 if name == 'read_project':
                     value['modelSelections'] = dict(self.model_selections)
+                    if self.run.automatic_image_selection:
+                        value['automaticImageSelection'] = True
                     if references:
                         value['turnReferences'] = [ref.observation() for ref in references]
                 elif name == 'ask_user' and isinstance(value, dict) and value.get('status') == 'waiting_input':

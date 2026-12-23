@@ -122,9 +122,11 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   const readOnly = editingState?.mode === "preview";
   const editHandoffPending = editSession.working && !readOnly;
   const assistantModel = useRef<{ projectId: string; selection: AssistantModelSelection | null }>(null);
+  const reportAssistantRuntime = rt.backendCatalog.reportAssistantRuntime;
   const onAgentModel = useCallback((projectId: string, selection: AssistantModelSelection | null) => {
     assistantModel.current = { projectId, selection };
-  }, []);
+    reportAssistantRuntime(projectId, selection?.runtime ?? null, selection?.runtimeModel);
+  }, [reportAssistantRuntime]);
   const timelineOutput = useTimelineOutput(rt.doc.id, rt.doc.nodes);
   const [framePicker, setFramePicker] = useState<((source: CanvasNode) => void) | undefined>();
   const runLayoutPending = useRef(false);
@@ -428,7 +430,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     canvasEntry.current = null;
   }
   useEffect(() => () => resolveCanvasEntry(false), [doc.id]);
-  const canvasModelReady = () => backendCatalog.connected && !backendCatalog.loading && hasFirstCanvasModel(backendCatalog.models);
+  const canvasModelReady = () => backendCatalog.connected && !backendCatalog.loading && hasFirstCanvasModel(backendCatalog.generationModels);
   function requestCanvasEntry(): boolean | Promise<boolean> {
     if (readOnly || !needsFirstCanvasSetup() || canvasModelReady()) return true;
     if (canvasEntry.current) return false;

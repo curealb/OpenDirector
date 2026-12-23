@@ -68,6 +68,8 @@ def test_menu_derivations_follow_published_rules_then_the_catalog():
         'magi2-image-ratios': ['auto', '16:9', '9:16'],
         'magi2-audio-bytes': 15 * 1024 * 1024,
         'magi2-media-prompt-optional': True,
+        'sand-frames-no-text': True,
+        'sand-reference-no-text': True,
         'magi2-text-prompt-required': False,
         'other-model-prompt-required': False,
         'runninghub-frame-prompt-optional': True,

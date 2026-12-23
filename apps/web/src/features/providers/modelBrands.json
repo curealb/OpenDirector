@@ -192,6 +192,11 @@
       "badge": "HF"
     },
     {
+      "org": "SandAI",
+      "name": "Sand AI",
+      "badge": "SD"
+    },
+    {
       "org": "OpenDev",
       "name": "OpenDev",
       "badge": "OD"

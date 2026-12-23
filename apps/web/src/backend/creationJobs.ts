@@ -1,6 +1,7 @@
 import { creationClient, currentAsset } from "./creationClient.ts";
 import type { Asset, ProjectSnapshot } from "../contracts/generated.ts";
 import type { GenerationJob } from "../features/canvas/generationHistory.ts";
+import { modelLabel } from "./rules.ts";
 import {
   GENERATION_LABELS,
   generationPhase,
@@ -67,6 +68,8 @@ export function creationJobs(
         : undefined;
     const phase = generationPhase(job);
     const videoLimitExceeded = generatedVideoLimitFailure(job.errorDetails) !== null;
+    const harnessAdvice = model.protocol === "harness_cli" &&
+      (job.errorDetails?.category === "submission_unknown" || job.errorDetails?.providerCode === "harness_text_invalid");
     const failureMessage = job.errorDetails
       ? generationFailureMessage(job.errorDetails)
       : undefined;
@@ -84,6 +87,11 @@ export function creationJobs(
       createdAt: job.createdAt ? Date.parse(job.createdAt) : undefined,
       durationKey: `generate:${spec.kind}:${job.inputSnapshot.model.modelConfigId}`,
       outputKind: spec.kind,
+      generationSource: {
+        label: modelLabel(model),
+        executionModel: job.harnessExecutionModelId ?? undefined,
+        selectedModel: model.harnessModelExplicit ? model.harnessModelId ?? undefined : undefined,
+      },
       videoDuration: job.execution.kind === "video"
         ? {
             requestedSeconds: job.execution.durationSeconds ?? undefined,
@@ -99,7 +107,7 @@ export function creationJobs(
         (asset ? { assetId: asset.id, state: "pending" } : undefined),
       outputs: preview ? prior?.outputs : undefined,
       videoLimitExceeded,
-      failure: getActiveLocale() === "zh-CN" && !videoLimitExceeded
+      failure: getActiveLocale() === "zh-CN" && !videoLimitExceeded && !harnessAdvice
         ? job.errorDetails?.message ?? undefined
         : failureMessage,
       message:

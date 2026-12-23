@@ -83,7 +83,7 @@ def make_assistant_case(tmp_path, monkeypatch):
     config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
               'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
 
-    def resolve(self, config_id, kind):
+    def resolve(self, config_id, kind, *, include_harness=True):
         return dict(config, id=str(config_id) if config_id not in (None, 'None', '') else config['id'])
 
     monkeypatch.setattr(ModelConfigs, 'resolve', resolve)
@@ -553,6 +553,16 @@ def test_citation_metadata_streams_and_persists_without_changing_raw_text_or_off
     assert again[-1]['conversation']['messages'][-1]['sources'] == [source]
 
 
+def test_old_draft_without_image_selection_origin_stays_automatic_until_explicit_pick(assistant):
+    client, path, _ = assistant
+    value = dict(conversationId=client.get(path).json()['conversationId'], modelSelections={'image': str(uuid4())})
+    for fields, expected in [({}, True), ({'automaticImageSelection': False}, False)]:
+        client.put(path + '/draft', json={**value, **fields}).raise_for_status()
+        saved = client.get(path).json()
+        assert saved['automaticImageSelection'] is expected
+        assert saved['modelSelections'] == value['modelSelections']
+
+
 def test_threads_keep_drafts_history_and_independent_context(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('case')
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -669,7 +679,7 @@ def check_reused_create_id_stays_bound_after_draft_and_restart(tmp_path, monkeyp
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', lambda self, run: iter(()))
     monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
     monkeypatch.setattr(agent, 'skills', empty_skills)
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args: {'id': str(uuid4()), 'modelId': 'test-model'})
+    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, include_harness=True: {'id': str(uuid4()), 'modelId': 'test-model'})
     pid = str(uuid4())
     path = f'/api/creation/projects/{pid}/assistant'
     reuse_id = str(uuid4())
@@ -1510,7 +1520,7 @@ def check_cli_transport_wait_outcome_persists_identically_for_numeric_string_and
     monkeypatch.setattr(agent, 'skills', empty_skills)
     config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
               'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, require_running=False: dict(config))
+    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, include_harness=True, require_running=False: dict(config))
 
     async def stream(self, run):
         business = AgentTools(CreationProjects(LocalProjects(tmp_path)), None, ModelConfigs(tmp_path))
@@ -2366,10 +2376,10 @@ def test_turn_failure_follows_reader_language(assistant, monkeypatch, sender, re
     attached = threading.Event()
     follow = agent.RunEvents.follow
 
-    async def observe(self, after=0, *, language=None):
-        if language == reader:
+    async def observe(self, after=0, **kwargs):
+        if kwargs.get('language') == reader:
             attached.set()
-        async for frame in follow(self, after, language=language):
+        async for frame in follow(self, after, **kwargs):
             yield frame
 
     async def fail(self, run):
@@ -2865,8 +2875,8 @@ def check_image_capability_renegotiates_per_turn_and_get_stays_read_only(assista
     vision = {**base, 'id': vision_id, 'modelId': 'vision-model',
               'inputModalities': ['text', 'image']}
     text = {**base, 'id': text_id, 'modelId': 'text-model', 'inputModalities': ['text']}
-    monkeypatch.setattr(ModelConfigs, 'resolve',
-                        lambda self, config_id, kind: dict(vision if str(config_id) == vision_id else text))
+    monkeypatch.setattr(ModelConfigs, 'resolve', lambda self, config_id, kind, *, include_harness=True:
+                        dict(vision if str(config_id) == vision_id else text))
     runs = []
 
     async def capture_stream(self, run):
@@ -2945,7 +2955,7 @@ def check_image_capability_renegotiates_per_turn_and_get_stays_read_only(assista
     from opendirector.domain.projects import ProjectError
     missing_id = str(uuid4())
 
-    def reject_missing(self, config_id, kind):
+    def reject_missing(self, config_id, kind, *, include_harness=True):
         if str(config_id) == missing_id:
             raise ProjectError('所选模型不存在或类别不符。', 409)
         return dict(vision if str(config_id) == vision_id else text)
@@ -3434,7 +3444,7 @@ def test_attachment_turn_audits_metadata_without_persisting_image_bytes(tmp_path
         plain = {**base_config, 'id': text_id, 'modelId': 'text-model',
                  'inputModalities': ['text']}
         monkeypatch.setattr(ModelConfigs, 'resolve',
-                            lambda self, config_id, kind: dict(
+                            lambda self, config_id, kind, *, include_harness=True: dict(
                                 vision if str(config_id) == vision_id else plain))
         captured = []
 
@@ -3533,7 +3543,7 @@ def test_attachment_content_verification_failure_emits_no_image_part(tmp_path, m
                   'url': 'http://models.test/v1', 'connectionType': 'api', 'protocol': 'openai',
                   'authMode': 'none', 'apiKey': '', 'inputModalities': ['text', 'image']}
         monkeypatch.setattr(ModelConfigs, 'resolve',
-                            lambda self, config_id, kind: dict(vision))
+                            lambda self, config_id, kind, *, include_harness=True: dict(vision))
         captured = []
 
         async def capture_stream(self, run):
@@ -3585,7 +3595,8 @@ def test_attachment_budget_omits_deterministically_and_off_keeps_baseline(tmp_pa
         vision = {'id': vision_id, 'kind': 'agent', 'modelId': 'vision-model',
                   'url': 'http://models.test/v1', 'connectionType': 'api', 'protocol': 'openai',
                   'authMode': 'none', 'apiKey': '', 'inputModalities': ['text', 'image']}
-        monkeypatch.setattr(ModelConfigs, 'resolve', lambda self, config_id, kind: dict(vision))
+        monkeypatch.setattr(ModelConfigs, 'resolve',
+                            lambda self, config_id, kind, *, include_harness=True: dict(vision))
         captured = []
 
         async def capture_stream(self, run):

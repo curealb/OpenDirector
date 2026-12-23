@@ -10,10 +10,11 @@ from opendirector.domain.providers.video_capabilities import VideoCapabilities a
 from opendirector.domain.providers.video_capabilities import VideoAdapter, check_video_config
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import SERVICE_VOICE_PATTERN
-from .base import Contract
+from .base import Contract, Digest
+from .harness_sources import HARNESS_CAPABILITIES, HARNESS_PROTOCOL, harness_config, harness_runtime
 
 ModelKind = Literal['agent', 'image', 'video', 'audio', 'vision']
-Protocol = Literal['openai', 'volcengine', 'openrouter', 'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'bailian_image', 'bailian_audio', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'vllm_omni_segmentation', 'vllm_omni_music', 'vllm_omni_depth', 'vllm_omni_score', 'vllm_omni_bodies', 'vllm_omni_asr', 'comfyui']
+Protocol = Literal['openai', 'volcengine', 'openrouter', 'higgsfield_open', 'opendev_magi', 'sandai_magi', 'bigmodel_video', 'happywan_video', 'bailian_image', 'bailian_audio', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'vllm_omni_segmentation', 'vllm_omni_music', 'vllm_omni_depth', 'vllm_omni_score', 'vllm_omni_bodies', 'vllm_omni_asr', 'comfyui', 'harness_cli']
 VideoMode = Literal['first_frame', 'reference', 'continuation', 'control', 'edit', 'extend']
 ImageQuality = Literal['auto', 'low', 'medium', 'high']
 Count = Annotated[int, Field(strict=True, ge=0)]
@@ -162,7 +163,7 @@ class ModelConnection(Contract):
     kind: ModelKind = Field(description='Business object or media type.')
     url: str = Field(min_length=1, max_length=2048, description='Provider API base URL.')
     modelId: str = Field(min_length=1, max_length=200, description='Provider-native model identifier.')
-    connectionType: Literal['api', 'self_hosted'] = Field(description='Hosted or local model connection type.')
+    connectionType: Literal['api', 'self_hosted', 'harness'] = Field(description='Hosted, local, or native Harness connection type.')
     protocol: Protocol = Field(description='Provider wire protocol.')
     authMode: Literal['none', 'bearer'] = Field(description='Authentication mode for the provider connection.')
     proxyMode: Literal['system', 'direct'] = Field(default='system', description='Use the system proxy or connect directly to the model service.')
@@ -174,6 +175,8 @@ class ModelConnection(Contract):
     @classmethod
     def service_url(cls, value):
         value = value.strip()
+        if harness_runtime(value) in HARNESS_CAPABILITIES:
+            return value
         try:
             parsed = urlsplit(value)
             valid = (parsed.scheme in {'http', 'https'} and parsed.hostname and not parsed.username
@@ -194,8 +197,15 @@ class ModelConnection(Contract):
 
     @model_validator(mode='after')
     def connection(self):
+        runtime = harness_runtime(self.url)
+        if self.protocol == HARNESS_PROTOCOL or self.connectionType == 'harness' or runtime:
+            if (self.kind not in HARNESS_CAPABILITIES.get(runtime, ()) or self.protocol != HARNESS_PROTOCOL
+                    or self.connectionType != 'harness' or self.authMode != 'none' or self.videoAdapter != 'auto'
+                    or self.videoCapabilities is not None or self.modelId != harness_config(runtime, self.kind)['modelId']):
+                raise ValueError('Invalid Harness generation source')
+            return self
         allowed = {'agent': {'openai'}, 'image': {'openai', 'volcengine', 'openrouter', 'bailian_image', 'vllm_omni_segmentation', 'comfyui'},
-                   'video': {'openrouter', 'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui'},
+                   'video': {'openrouter', 'higgsfield_open', 'opendev_magi', 'sandai_magi', 'bigmodel_video', 'happywan_video', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui'},
                    'audio': {'openai', 'volcengine', 'bailian_audio', 'vllm_omni_music', 'vllm_omni_score'}, 'vision': {'vllm_omni'}}
         if self.protocol not in allowed[self.kind]:
             raise ValueError('Protocol is incompatible with model category')
@@ -312,9 +322,15 @@ class ModelSnapshot(Contract):
     modelConfigId: UUID = Field(description='Model configuration ID from the model catalog or user model selections.')
     kind: ModelKind = Field(description='Business object or media type.')
     modelId: str = Field(min_length=1, max_length=200, description='Provider-native model identifier.')
+    harnessModelId: str | None = Field(default=None, exclude_if=lambda value: value is None,
+        min_length=1, max_length=200, description='Explicit CLI model or Harness default observed at job acceptance, when available.')
+    harnessModelExplicit: bool = Field(default=False, exclude_if=lambda value: not value,
+        description='Keep the requested Harness model through queueing and recovery.')
+    harnessVerificationFingerprint: Digest | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Fingerprint of the verified Harness environment at job acceptance.')
     url: str = Field(min_length=1, max_length=2048, description='Provider API base URL.')
     protocol: Protocol = Field(description='Provider wire protocol.')
-    connectionType: Literal['api', 'self_hosted'] = Field(description='Hosted or local model connection type.')
+    connectionType: Literal['api', 'self_hosted', 'harness'] = Field(description='Hosted, local, or native Harness connection type.')
     proxyMode: Literal['system', 'direct'] = Field(default='system', exclude_if=lambda value: value == 'system', description='Network routing selected when the job was accepted.')
     inputModalities: tuple[AgentInputModality, ...] | None = Field(default=None, exclude_if=lambda value: value is None, description='Supported model input media kinds.')
     videoAdapter: VideoAdapter = Field(default='auto', description='Provider-specific video adapter.')
@@ -325,13 +341,17 @@ class ModelSnapshot(Contract):
     def service_url(cls, value):
         return ModelConnection.service_url(value)
 
-    @field_validator('modelId')
+    @field_validator('modelId', 'harnessModelId')
     @classmethod
     def model_name(cls, value):
-        return ModelConnection.model_name(value)
+        return ModelConnection.model_name(value) if value is not None else None
 
     @model_validator(mode='after')
     def connection(self):
+        if self.harnessModelExplicit and self.harnessModelId is None:
+            raise ValueError('Explicit Harness model selection requires a model ID')
+        if self.protocol != HARNESS_PROTOCOL and (self.harnessModelId is not None or self.harnessVerificationFingerprint is not None):
+            raise ValueError('Native model selection and verification require a Harness generation source')
         ModelConnection(kind=self.kind, url=self.url, modelId=self.modelId,
                         connectionType=self.connectionType, protocol=self.protocol,
                         authMode='none', videoAdapter=self.videoAdapter, inputModalities=self.inputModalities)

@@ -1,3 +1,4 @@
+import { getNodeGenerationSettings } from "../../../apps/web/src/features/canvas/generationSettings.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -17,6 +18,7 @@ import { PROTOCOL_OPTIONS, protocolLabel } from "../../../apps/web/src/features/
 import {
   klingResolution,
   type ModelConfig,
+  type ServiceModelConfig,
   backendBlocker,
   backendDurations,
   backendResolutions,
@@ -93,6 +95,7 @@ test("Provider Presets — BigModel video uses its native endpoint and preserves
       setActiveLocale(original);
     }
     for (const [id, protocol, modelId, url] of [
+      ["sandai-magi-2", "sandai_magi", "magi-2", "https://api.sandai.cn"],
       ["opendev-magi-2", "opendev_magi", "magi-2", "https://api.openai-next.com"],
       ["opendev-seedance", "volcengine", "doubao-seedance-2-0-260128", "https://api.openai-next.com/seedance/api/v3"],
       ["ark", "volcengine", "doubao-seedance-2.0", "https://ark.cn-beijing.volces.com/api/plan/v3"],
@@ -134,7 +137,7 @@ test("Provider Presets — BigModel video uses its native endpoint and preserves
     assert.equal(official.protocol, "minimax_video_v2");
     assert.equal(official.authMode, "bearer");
     assert.deepEqual(official.modelsByKind?.video, ["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max"]);
-    const model: ModelConfig = { ...official, id: "one", kind: "video", modelId: "MiniMax-H3", inputRules: { profile: "", allowedKinds: [], maxImages: 0, maxVideos: 0, maxAudios: 0, videoModes: [] } };
+    const model: ServiceModelConfig = { ...official, id: "one", kind: "video", modelId: "MiniMax-H3", inputRules: { profile: "", allowedKinds: [], maxImages: 0, maxVideos: 0, maxAudios: 0, videoModes: [] } };
     assert.equal(providerPresetFor(model), "minimax-video");
     assert.equal(providerPresetFor({ ...model, connectionType: "self_hosted", protocol: "vllm_omni" }), "vllm-omni-video");
     assert.deepEqual(matchingConnections([{ ...model, providerId: "shared" }, { ...model, id: "two", providerId: "shared" }, { ...model, id: "three", providerId: "other" }], "video", { ...model, protocol: "minimax_video_v2", authMode: "bearer", apiKey: "" }).map((item) => item.id), ["one", "three"]);
@@ -1087,6 +1090,40 @@ const zeta = config("video", "zeta-video");
 const alpha = config("video", "alpha-video");
 const image = config("image", "alpha-image");
 const vision: ModelConfig = config("vision", "sam", { protocol: "openai" });
+
+test("a new image node uses an available source when its preference is unavailable", () => {
+  const codex = { ...image, id: "codex-image", connectionType: "harness" as const };
+  for (const [models, expected] of [[[image], image], [[codex], codex], [[image, codex], image]] as const) {
+    const settings = newNodeGenerationSettings("image", models, { image: "deleted-api" });
+    assert.equal(settings.modelConfigId, expected.id);
+    assert.equal(resolveGenerationModel(settings, "image", models).status, "current");
+    assert.equal(backendBlocker({ ...settings, prompt: "Rainy station" }, [], [...models]), null);
+  }
+  assert.equal(newNodeGenerationSettings("image", [image], { image: codex.id }).modelConfigId, image.id);
+  assert.equal(newNodeGenerationSettings("image", [image, codex], { image: codex.id }).modelConfigId, codex.id);
+  assert.equal(resolveGenerationModel({ modelConfigId: "deleted-api" }, "image", [image]).status, "orphaned");
+  assert.equal(newNodeGenerationSettings("image", [image]).modelConfigId, image.id);
+  assert.equal(newNodeGenerationSettings("video", [alpha], { video: "deleted" }).modelConfigId, alpha.id);
+});
+
+test("late image capabilities resolve catalog defaults without overriding other draft settings", () => {
+  const model = config("image", "codex-image", {
+    connectionType: "harness", protocol: "harness_cli",
+    inputRules: { ...image.inputRules, imageOutputs: [{ aspectRatio: "auto", size: "auto" }] },
+  });
+  for (const source of [undefined, model.id]) {
+    const settings = newNodeGenerationSettings("image", [], { image: source });
+    const node = createNode("image", undefined, { settings, prompt: "Rainy station" });
+    const resolved = getNodeGenerationSettings(node, [model]);
+    assert.equal(resolved.modelConfigId, model.id);
+    assert.equal(resolved.aspectRatio, "auto");
+    assert.equal(resolved.resolution, "auto");
+    assert.equal(backendBlocker({ ...resolved, prompt: "Rainy station" }, [], [model]), null);
+    assert.equal(settings.resolution, "2K");
+    const manual = createNode("image", undefined, { settings: { ...settings, aspectRatio: "16:9" } });
+    assert.equal(getNodeGenerationSettings(manual, [model]).aspectRatio, "16:9");
+  }
+});
 
 test("Model Resolution — first canvas entry requires an image or supported video generator", () => {
   // first canvas entry requires an image or supported video generator

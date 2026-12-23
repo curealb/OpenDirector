@@ -47,7 +47,7 @@ async def empty_skills(*args):
 
 
 @contextmanager
-def make_assistant_case(tmp_path, monkeypatch):
+def make_assistant_case(tmp_path, monkeypatch, *, saved_models=False):
     """A project whose first turn blocks until the test lets it finish."""
     contexts = []
     gate = {'started': threading.Event(), 'release': threading.Event(), 'earlier': []}
@@ -55,6 +55,7 @@ def make_assistant_case(tmp_path, monkeypatch):
     async def stream(self, run):
         contexts.append(run.messages)
         gate['earlier'].append(run.earlier_references)
+        gate.setdefault('runs', []).append(run)
         gate['started'].set()
         yield {'type': 'delta', 'text': '收到：' + run.messages[-1]['content']}
         await asyncio.to_thread(gate['release'].wait, 10)
@@ -63,10 +64,11 @@ def make_assistant_case(tmp_path, monkeypatch):
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
     monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
     monkeypatch.setattr(agent, 'skills', empty_skills)
-    from opendirector.infrastructure.model_configs import ModelConfigs
-    config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
-              'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, **kwargs: dict(config))
+    if not saved_models:
+        from opendirector.infrastructure.model_configs import ModelConfigs
+        config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
+                  'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
+        monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, **kwargs: dict(config))
     with TestClient(create_app(LocalProjects(tmp_path)), headers={
         'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
         pid = str(uuid4())
@@ -87,6 +89,12 @@ def assistant(tmp_path, monkeypatch):
     with make_assistant_case(tmp_path, monkeypatch) as value:
         yield value
 
+
+
+@pytest.fixture
+def assistant_with_saved_models(tmp_path, monkeypatch):
+    with make_assistant_case(tmp_path, monkeypatch, saved_models=True) as value:
+        yield value
 
 
 @pytest.fixture
@@ -122,6 +130,93 @@ def gated(tmp_path, monkeypatch):
         finally:
             for waiting in gates.values():
                 waiting.set()
+
+
+@pytest.mark.parametrize('endpoint', ['turns', 'messages'])
+def test_builtin_chat_rejects_harness_text_source_before_accepting(assistant_with_saved_models, tmp_path, endpoint):
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    client, path, contexts, gate = assistant_with_saved_models
+    configs = ModelConfigs(tmp_path)
+    configs.save_harness_capabilities('codex', ['agent'])
+    _, revision = configs.harness_for_verification('codex', 'agent')
+    configs.mark_harness_verified('codex', 'agent', revision, 'a' * 64)
+    source = configs.harness_sources()[0]['id']
+    before = client.get(path).json()
+    gate['release'].set()
+    response = client.post(f'{path}/{endpoint}', json={
+        'id': str(uuid4()), 'conversationId': before['conversationId'], 'runtime': 'default',
+        'text': 'First', 'modelId': source, 'modelSelections': {'agent': source},
+    })
+    assert response.status_code == 409, response.text
+    assert not contexts and client.get(path).json()['messages'] == before['messages']
+
+
+@pytest.mark.parametrize('damage_before', ['send', 'queued_reply'])
+def test_regular_model_turns_survive_unreadable_harness_settings(assistant_with_saved_models, tmp_path, damage_before):
+    from opendirector.domain.creation.harness_sources import harness_config
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    client, path, contexts, gate = assistant_with_saved_models
+    configs = ModelConfigs(tmp_path)
+    standard = configs.save('agent', 'http://models.test/v1', 'ordinary-text', '', auth_mode='none')
+    harness_id = harness_config('codex', 'image')['id']
+    cid = client.get(path).json()['conversationId']
+    first = {'id': str(uuid4()), 'runtime': 'default', 'conversationId': cid, 'text': 'First',
+             'modelId': standard['id'], 'modelSelections': {'agent': standard['id']}}
+    second = {**first, 'id': str(uuid4()), 'text': 'Second',
+              'modelSelections': {'agent': standard['id'], 'image': harness_id}}
+
+    if damage_before == 'send':
+        configs.harness_path.write_text('{', encoding='utf-8')
+
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(client.post, path + '/turns', json=first)
+        try:
+            assert gate['started'].wait(3), running.result(timeout=3).text
+            queued = client.post(path + '/messages', json=second)
+            assert queued.status_code == 202, queued.text
+            configs.harness_path.write_text('{', encoding='utf-8')
+            response = client.get('/api/harness-generation')
+            assert response.status_code == 409 and response.json()['code'] == 'harness_settings'
+        finally:
+            gate['release'].set()
+        events = frames(running.result(timeout=10))
+
+    assert [(event['turnId'], event['error']) for event in events if event['type'] == 'end'] == [
+        (first['id'], None), (second['id'], None),
+    ]
+    assert len(contexts) == 2
+    for context in contexts:
+        _, _, preferences = context[-1]['content'].partition('User model preferences for this turn: ')
+        assert json.loads(preferences.splitlines()[0])['agent'] == {
+            'modelConfigId': standard['id'], 'modelName': 'ordinary-text',
+        }
+    assert configs.harness_path.read_text(encoding='utf-8') == '{'
+
+
+@pytest.mark.parametrize('automatic', [True, False])
+def test_image_selection_intent_is_pinned_to_each_accepted_turn(assistant, automatic):
+    client, path, _, gate = assistant
+    cid = client.get(path).json()['conversationId']
+    image = str(uuid4())
+    first = {'id': str(uuid4()), 'runtime': 'default', 'conversationId': cid, 'text': 'First',
+             'modelSelections': {'image': image}, 'automaticImageSelection': automatic}
+    second = {**first, 'id': str(uuid4()), 'text': 'Second', 'automaticImageSelection': not automatic}
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(client.post, path + '/turns', json=first)
+        try:
+            assert gate['started'].wait(2), running.result(timeout=3).text
+            queued = client.post(path + '/messages', json=second)
+            assert queued.status_code == 202, queued.text
+        finally:
+            gate['release'].set()
+        assert running.result(timeout=10).status_code == 200
+    assert [(r.model_selections['image'], r.automatic_image_selection) for r in gate['runs']] == [
+        (image, automatic), (image, not automatic)]
+    saved = [m for m in client.get(path).json()['messages'] if m['role'] == 'user']
+    assert [m['automaticImageSelection'] for m in saved] == [automatic, not automatic]
+
 
 def test_supplementary_message_waits_for_the_running_turn_and_then_runs(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('case')
@@ -544,7 +639,17 @@ def test_turn_event_conversations_use_the_initiating_client_draft_partition(gate
     assert end['conversation']['draft'] == ''
 
 
-def test_background_dispatch_uses_the_queued_client_draft_partition(gated):
+def test_background_dispatch_uses_the_queued_client_draft_partition(gated, monkeypatch):
+    attached = threading.Event()
+    follow = agent.RunEvents.follow
+
+    async def observe(self, *args, **kwargs):
+        if kwargs.get('client_id') == 'client-b':
+            attached.set()
+        async for frame in follow(self, *args, **kwargs):
+            yield frame
+
+    monkeypatch.setattr(agent.RunEvents, 'follow', observe)
     client, path, contexts, gates = gated
     cid = client.get(path).json()['conversationId']
     header_a = {'X-OpenDirector-Client-Partition': 'client-a'}
@@ -562,10 +667,16 @@ def test_background_dispatch_uses_the_queued_client_draft_partition(gated):
         assert queued.status_code == 202, queued.text
         gates['a'].set()
         assert wait_until(lambda: 'b' in contexts)
-        gates['b'].set()
+        viewer = pool.submit(client.get, path + f'/turns/{second}/events', headers=header_b)
+        try:
+            assert attached.wait(5)
+        finally:
+            gates['b'].set()
         response = running.result(timeout=10)
     assert response.status_code == 200, response.text
-    events = frames(response)
+    assert 'b draft' not in response.text
+    events = frames(viewer.result(timeout=10))
+    assert events[0]['conversation']['draft'] == ''
     next_end = next(event for event in events if event['type'] == 'end' and event.get('nextTurnId') == second)
     final_end = next(event for event in events if event['type'] == 'end' and event['turnId'] == second)
     assert next_end['conversation']['draft'] == 'b draft'

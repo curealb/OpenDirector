@@ -36,7 +36,7 @@ def configure_agent(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, 'skills', empty_skills)
     config = dict(id=str(uuid4()), modelId='test-model', kind='agent', url='http://models.test/v1',
                   connectionType='api', protocol='openai', authMode='none', apiKey='')
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args: dict(config))
+    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, **kwargs: dict(config))
     monkeypatch.setattr(ModelConfigs, 'list', lambda self: [dict(config)])
     return LocalProjects(tmp_path)
 
@@ -1094,14 +1094,6 @@ def test_version_invalidation_when_referenced_asset_changes(fake_default_agent, 
             saved = submit_answer(client, root, decision, 'duration', 'custom', customText=answer)
 
         delete_script(client, pid, root, asset_id)
-        if not next_mode:
-            stale = client.post(root + f'/assistant/decisions/{request_id}/answers', json={
-                'answers': [{'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s']}]
-            })
-            assert stale.status_code == 409
-            assert read_decision(client, root, request_id)['status'] == 'invalidated'
-            return
-
         runs = []
 
         async def stream(self, run):
@@ -1109,12 +1101,23 @@ def test_version_invalidation_when_referenced_asset_changes(fake_default_agent, 
             yield {'type': 'delta', 'text': 'OK'}
 
         monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
-        stale = client.post(root + f"/assistant/continuations/{saved['continuationId']}")
+        hub = client.app.state.event_hub
+        sub = client.portal.call(hub.subscribe, pid)
+        if next_mode:
+            stale = client.post(root + f"/assistant/continuations/{saved['continuationId']}")
+        else:
+            stale = client.post(root + f'/assistant/decisions/{request_id}/answers', json={
+                'answers': [{'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s']}]
+            })
+        hub.unsubscribe(sub)
         assert stale.status_code == 409 and stale.json()['code'] == 'decision_version_invalidated'
+        assert hub.drain(sub)[2] == {'active': [], 'changedConversationIds': [conv['conversationId']]}
         expired = read_decision(client, root, request_id)
         assert expired['status'] == 'invalidated'
-        assert expired['answers'][0]['customText'] == answer
         assert not runs
+        if not next_mode:
+            return
+        assert expired['answers'][0]['customText'] == answer
 
         ask_turn(client, root, '创建另一个独立任务', mode=next_mode)
         assert len(runs) == 1
@@ -1176,7 +1179,7 @@ def test_fault_injections_restart_after_answer_and_restart_after_business_write(
     turn_id = str(uuid4())
 
     with TestClient(create_app(local), headers=headers) as client1:
-        _, root = open_project(client1, 'Fault Recovery')
+        pid, root = open_project(client1, 'Fault Recovery')
         first = ask_turn(client1, root, '制定宣传片计划', turn_id=turn_id)
         original_conversation = first['conversationId']
         interleaved = frames(client1.post(root + '/assistant/turns', json={
@@ -1208,8 +1211,12 @@ def test_fault_injections_restart_after_answer_and_restart_after_business_write(
         continuation_url = root + f'/assistant/continuations/{continuation_id}'
         with monkeypatch.context() as unavailable:
             unavailable.setattr(agent, 'runtime_available', lambda _: False)
+            hub = client2.app.state.event_hub
+            sub = client2.portal.call(hub.subscribe, pid)
             rejected = client2.post(continuation_url, headers={'Accept-Language': 'en-US'})
+            hub.unsubscribe(sub)
             assert rejected.status_code == 503
+            assert hub.drain(sub)[2] == {'active': [], 'changedConversationIds': [original_conversation]}
         en = client2.get(root + '/assistant', headers={'Accept-Language': 'en-US'}).json()
         zh = client2.get(root + '/assistant', headers={'Accept-Language': 'zh-CN'}).json()
         assert en['revision'] == zh['revision']
@@ -1858,7 +1865,10 @@ def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, 
 
 
 @pytest.mark.parametrize('partitioned', [False, True])
-def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_agent_removed(tmp_path, monkeypatch, partitioned):
+@pytest.mark.parametrize('automatic_image_selection', [True, False])
+def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_agent_removed(
+    tmp_path, monkeypatch, partitioned, automatic_image_selection
+):
     local = LocalProjects(tmp_path)
     old_agent = dict(id=str(uuid4()), modelId='gpt-old', kind='agent', url='http://models.test/v1',
                      connectionType='api', protocol='openai', authMode='none', apiKey='')
@@ -1866,9 +1876,10 @@ def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_a
                      connectionType='api', protocol='openai', authMode='none', apiKey='')
     video_cfg = dict(id=str(uuid4()), modelId='seedance-test', kind='video', url='http://models.test/v1',
                      connectionType='api', protocol='volcengine', authMode='none', apiKey='')
-    registry = {row['id']: row for row in (old_agent, new_agent, video_cfg)}
+    image_cfg = dict(id=str(uuid4()), modelId='image-test', kind='image')
+    registry = {row['id']: row for row in (old_agent, new_agent, video_cfg, image_cfg)}
 
-    def resolve_cfg(self, model_id, kind=None):
+    def resolve_cfg(self, model_id, kind=None, *, include_harness=True):
         row = registry.get(str(model_id))
         if row is None or (kind and row['kind'] != kind):
             raise ProjectError('未找到所选模型配置。', 404)
@@ -1882,7 +1893,11 @@ def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_a
     seen_runs = []
 
     async def capture_stream(runtimes, run):
-        seen_runs.append((run.config['id'] if run.config else None, dict(run.model_selections)))
+        seen_runs.append((
+            run.config['id'] if run.config else None,
+            dict(run.model_selections),
+            run.automatic_image_selection,
+        ))
         if run.task_stage == 'planning':
             saved = runtimes.business.decisions.save_plan(
                 run.project_id, run.turn_id,
@@ -1917,7 +1932,8 @@ def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_a
             'conversationId': conv['conversationId'],
             'draft': '',
             'runtime': 'default',
-            'modelSelections': {'agent': new_agent['id'], 'video': video_cfg['id']},
+            'modelSelections': {'agent': new_agent['id'], 'video': video_cfg['id'], 'image': image_cfg['id']},
+            'automaticImageSelection': automatic_image_selection,
         }).status_code == 200
 
         path = root + f'/assistant/tasks/{tid}/confirm-plan'
@@ -1925,12 +1941,80 @@ def test_confirm_plan_merges_updated_draft_models_and_falls_back_when_original_a
         done = frames(client.post(path, json=body))
         assert done[-1]['error'] is None
         assert done[-1]['conversation']['tasks'][0]['stage'] == 'completed'
-        expected = {'agent': new_agent['id'], 'video': video_cfg['id']}
-        assert seen_runs[-1] == (new_agent['id'], expected)
+        expected = {'agent': new_agent['id'], 'video': video_cfg['id'], 'image': image_cfg['id']}
+        assert seen_runs[-1] == (new_agent['id'], expected, automatic_image_selection)
         assert done[-1]['conversation']['modelSelections'] == expected
+        assert done[-1]['conversation']['automaticImageSelection'] is automatic_image_selection
         replay = frames(client.post(path, json=body))
         assert replay[-1]['conversation']['modelSelections'] == expected
+        assert replay[-1]['conversation']['automaticImageSelection'] is automatic_image_selection
         assert len(seen_runs) == 2
+
+
+@pytest.mark.parametrize('segment', ['continuation', 'execution'])
+@pytest.mark.parametrize('runtime', ['codex', 'default'])
+@pytest.mark.parametrize('same_client', [True, False])
+def test_task_segment_uses_requesting_clients_image_selection(configured_agent, monkeypatch, segment, runtime, same_client):
+    seen = []
+
+    async def stream(runtimes, run):
+        gateway = ToolGateway(runtimes.business, run)
+        try:
+            if run.task_stage != 'planning':
+                seen.append((run.model_selections.get('image'), run.automatic_image_selection))
+            if run.task_stage == 'planning' and segment == 'continuation':
+                yield await ask_event(gateway, 'cli:ask')
+            elif run.task_stage == 'executing':
+                step = run.current_plan['steps'][0]
+                outcome = await gateway.call(f"cli:{step['operationId']}", 'complete_step', {
+                    'stepId': step['id'], 'summary': 'Inspected',
+                })
+                assert outcome.error is None
+            else:
+                saved = await gateway.call('cli:plan', 'update_plan', {
+                    'summary': 'Inspect', 'steps': [{'content': 'Inspect source', 'kind': 'inspection'}],
+                })
+                assert saved.error is None
+                yield {'type': 'task', 'task': saved.value['task']}
+            yield {'type': 'delta', 'text': 'Done'}
+        finally:
+            await gateway.close()
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        _, root = open_project(client, 'Partitioned image selection')
+        named = {'X-OpenDirector-Client-Partition': 'named-browser'}
+        client.headers.update(named)
+        planned = ask_turn(client, root, 'Inspect the source', runtime=runtime, automaticImageSelection=True)
+        selected = str(uuid4())
+        draft = {
+            'conversationId': planned['conversationId'],
+            'runtime': runtime,
+            'modelSelections': {'image': selected},
+            'automaticImageSelection': False,
+        }
+        assert client.put(root + '/assistant/draft', json=draft).status_code == 200
+        assert client.get(root + '/assistant', headers={'X-OpenDirector-Client-Partition': ''}).json()['modelSelections'] == {}
+
+        if not same_client:
+            client.headers['X-OpenDirector-Client-Partition'] = 'other-browser'
+        if segment == 'continuation':
+            answered = submit_answer(client, root, planned['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
+            response = client.post(root + f"/assistant/continuations/{answered['continuationId']}")
+        else:
+            task = planned['tasks'][0]
+            response = client.post(root + f"/assistant/tasks/{task['taskId']}/confirm-plan",
+                                   json={'planRevision': task['planRevision']})
+        assert response.status_code == 200, response.text
+        completed = frames(response)[-1]
+        assert completed['error'] is None
+        if same_client:
+            assert seen == [(selected, False)]
+            assert completed['conversation']['modelSelections']['image'] == selected
+            assert completed['conversation']['automaticImageSelection'] is False
+        else:
+            assert seen == [(None, True)]
+            assert completed['conversation']['modelSelections'].get('image') is None
 
 
 @pytest.mark.parametrize('runtime', ['default', 'opencode', 'claude', 'codex', 'deepseek', 'pi'])
@@ -2278,7 +2362,7 @@ def test_reads_during_launch_and_concurrent_replays_preserve_one_segment(tmp_pat
     async def observe_follow(self, *args, **kwargs):
         nonlocal follow_count
         follow_count += 1
-        if follow_count == 2:
+        if follow_count == 3:
             replay_attached.set()
         async for event in follow(self, *args, **kwargs):
             yield event
@@ -2347,6 +2431,8 @@ def test_reads_during_launch_and_concurrent_replays_preserve_one_segment(tmp_pat
                 assert current['activeTurnId'] == str(segment_id)
                 assert current['tasks'][0]['stage'] == stage
                 replay = pool.submit(client.post, url, json=body)
+                viewer = pool.submit(client.get, root + f'/assistant/turns/{segment_id}/events',
+                                     headers={'X-OpenDirector-Client-Partition': str(uuid4())})
                 assert replay_attached.wait(5)
                 assert segment_runs == [segment_id]
                 other_task = client.post(root + f'/assistant/tasks/{uuid4()}/confirm-plan', json={'planRevision': 1})
@@ -2359,6 +2445,13 @@ def test_reads_during_launch_and_concurrent_replays_preserve_one_segment(tmp_pat
             replay_events = frames(replay.result(timeout=10))
         assert read_threads and loop_thread not in read_threads
         assert first_events == replay_events
+        observed = frames(viewer.result(timeout=10))
+        assert [event['type'] for event in observed] == [event['type'] for event in first_events]
+        for event in observed:
+            if event.get('conversation'):
+                assert event['conversation']['draft'] == ''
+                assert event['conversation']['thinking'] == 'auto'
+        assert observed[-1]['conversation']['messages'] == first_events[-1]['conversation']['messages']
         assert first_events[-1]['error'] is None
         assert first_events[-1]['conversation']['draft'] == 'Keep this draft'
         completed = frames(client.post(url, json=body))

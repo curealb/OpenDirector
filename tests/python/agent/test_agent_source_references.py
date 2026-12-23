@@ -721,7 +721,7 @@ def test_finished_turn_persists_canvas_links_across_move_rename_and_reopen(tmp_p
     monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
     monkeypatch.setattr(agent, 'skills', empty_skills)
     from opendirector.infrastructure.model_configs import ModelConfigs
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args: {
+    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args, include_harness=True: {
         'id': '00000000-0000-4000-8000-000000000001', 'modelId': 'test-model',
         'kind': 'agent', 'protocol': 'openai',
         'url': 'http://127.0.0.1:12345/v1', 'connectionType': 'self_hosted'})

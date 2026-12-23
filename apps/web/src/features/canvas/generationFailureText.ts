@@ -11,6 +11,8 @@ import { capabilityErrorText } from "../providers/capabilityErrorText.ts";
  * messages without ever showing Chinese in the English interface.
  */
 const BY_MESSAGE: Record<string, MessageKey> = {
+  "Harness 未返回可用的生成结果。": "models.harness.generationFailed",
+  "当前 Codex 模型不支持图片输入，请在 Codex 中选择支持图片的模型。": "models.harness.referenceImageUnsupported",
   "原请求的 Higgsfield API Key ID 已变化，请恢复原连接后再恢复任务。": "errors.generationFailure.higgsfieldAccount",
   "供应商判定提示词或参考图片违反内容政策，已拒绝生成。": "errors.generationFailure.policy",
   "生成服务拒绝了输入内容或参数。": "errors.generationFailure.input",
@@ -145,6 +147,22 @@ export function generationFailureMessage(
   if (capability) return capability;
   if (failure.providerCode === "voice_not_found")
     return t("errors.generationFailure.voiceNotFound");
+  if (failure.providerCode === "harness_authentication")
+    return t("models.harness.loginExpired");
+  if (failure.providerCode === "harness_timeout" || failure.providerCode === "harness_connection_lost")
+    return t("errors.tools.error.submissionUnknown");
+  if (failure.providerCode === "harness_text_invalid")
+    return t("models.harness.invalidText");
+  if (failure.providerCode === "harness_image_invalid")
+    return t("models.harness.invalidImage");
+  if (failure.providerCode === "harness_image_missing")
+    return t("models.harness.noImage");
+  if (failure.providerCode === "harness_model_unavailable")
+    return t("models.harness.reselectModel");
+  if (failure.providerCode === "harness_settings_changed")
+    return t("models.harness.dispatchReverify");
+  if (failure.providerCode === "harness_catalog_timeout")
+    return t("models.harness.catalogTimeout");
   const exact = BY_MESSAGE[failure.message];
   if (exact) return t(exact);
   if (failure.stage === "download")

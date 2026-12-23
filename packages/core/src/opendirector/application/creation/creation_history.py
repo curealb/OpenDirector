@@ -4,7 +4,10 @@ from uuid import UUID, uuid5
 
 from pydantic import Field
 
-from opendirector.application.creation.creation_canvas import CreationCanvas, current_asset, resolve_reference, visible_item_ids, validate_frame_reference_limit
+from opendirector.application.creation.creation_canvas import (
+    CreationCanvas, current_asset, resolve_reference, validate_agent_source_change,
+    validate_frame_reference_limit, visible_item_ids,
+)
 from opendirector.domain.creation.base import Contract, digest
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
 from opendirector.domain.creation.validation import ContractError
@@ -12,6 +15,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.ports.files import AssetFileDelete
 from opendirector.ports.gateway import gateway
 
+RESTORE_COMMANDS = {'history.undo', 'history.redo', 'generationSpec.restore', 'canvas.applyVersion'}
 EDITABLE = {'canvasItems', 'generationSpecs', 'references', 'editorDocuments'}
 ABSENT = object()
 UNDOABLE = {'canvas.createGeneration', 'timeline.create', 'creation.batch', 'canvas.show', 'canvas.hide', 'canvas.move', 'canvas.update', 'canvas.layoutRuns', 'canvas.layoutPipelines', 'canvas.configure',
@@ -182,6 +186,10 @@ class CreationHistory:
     def execute(self, command, *, session=None, source='ui'):
         if command.type == 'asset.delete':
             return self._delete(command, session=session, source=source)
+        restores_settings = command.type in {'generationSpec.restore', 'canvas.applyVersion'}
+        restore_model = command.payload.restoreModel if restores_settings else None
+        preserve_model = restores_settings and (restore_model is False or (source == 'agent' and restore_model is None))
+        agent_replay = source == 'agent' and command.type in {'history.undo', 'history.redo'}
         def apply(before, records):
             if command.type == 'canvas.applyVersion':
                 from opendirector.application.creation.creation_node_versions import apply_node_version
@@ -190,7 +198,7 @@ class CreationHistory:
                 from opendirector.application.creation.creation_node_versions import export_node_version
                 return export_node_version(self, before, command, records)
             if command.type == 'generationSpec.restore':
-                return self._restore(before, command)
+                return self._restore(before, command, records, preserve_model=preserve_model)
             states = self._states(records)
             expected = 'applied' if command.type == 'history.undo' else 'undone'
             target_id = command.payload.targetCommandId
@@ -258,10 +266,27 @@ class CreationHistory:
                         put(actual, path, restore)
             self._validate_editor_locks(before, data)
             return self._revisions(before, data)
+        def checked_apply(before, records):
+            restored = apply(before, records)
+            previous = {spec.id: spec.modelConfigId for spec in before.generationSpecs}
+            for spec in restored.generationSpecs:
+                original_model = previous.get(spec.id)
+                if original_model == spec.modelConfigId:
+                    continue
+                if (command.type == 'canvas.applyVersion' and preserve_model and spec.kind in {'text', 'image'}
+                        and spec.id in previous):
+                    raise ContractError('history_model_restore_required',
+                                        '完整恢复该版本会更换模型。请确认使用历史模型，或仅采用结果。', spec.id)
+                if agent_replay and spec.id in previous:
+                    validate_agent_source_change(spec.kind, original_model, spec.modelConfigId, spec.id)
+            return restored
+
         uses_video_history = command.type == 'canvas.exportVersion' or (
             command.type == 'canvas.applyVersion' and command.payload.asset.kind == 'video')
         history = 'facts' if uses_video_history else True
-        return self.projects.commit(command, apply, session=session, source=source, with_history=history)
+        check_changes = preserve_model or agent_replay
+        return self.projects.commit(command, checked_apply if check_changes else apply,
+                                    session=session, source=source, with_history=history)
 
     @staticmethod
     def _validate_editor_locks(before, data):
@@ -329,8 +354,8 @@ class CreationHistory:
         validate_frame_reference_limit(result)
         return result
 
-    def _restore(self, before, command):
-        record = next((r for r in self.projects.history(command.projectId) if r.command.commandId == command.payload.commandId), None)
+    def _restore(self, before, command, records, *, preserve_model=False):
+        record = next((r for r in records if r.command.commandId == command.payload.commandId), None)
         current = next((s for s in before.generationSpecs if s.id == command.payload.specId), None)
         historic = next((s for s in record.snapshot.generationSpecs if s.id == command.payload.specId), None) if record else None
         if current is None or historic is None:
@@ -341,7 +366,10 @@ class CreationHistory:
             if owner and owner.id == current.id:
                 CreationCanvas._editable(data, item.id)
         spec = next(s for s in data['generationSpecs'] if s['id'] == str(current.id))
-        spec.update(historic.model_dump(mode='json', exclude={'revision', 'purpose', 'currentResultId'}))
+        excluded = {'revision', 'purpose', 'currentResultId'}
+        if preserve_model and current.kind in {'text', 'image'}:
+            excluded.add('modelConfigId')
+        spec.update(historic.model_dump(mode='json', exclude=excluded))
         old_refs = {r.id: r for r in before.references if r.targetSpecId == current.id}
         refs = []
         for ref in record.snapshot.references:

@@ -21,6 +21,7 @@ export function draftOf(value: Conversation): ChatDraft {
     thinking: value.thinking,
     builtinModelThinking: value.builtinModelThinking,
     modelSelections: value.modelSelections,
+    ...(value.automaticImageSelection === undefined ? {} : { automaticImageSelection: value.automaticImageSelection }),
     runtime: value.runtime,
     runtimeModel: value.runtimeModel,
     harnessModels: value.harnessModels,

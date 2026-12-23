@@ -1,6 +1,6 @@
 import { availabilityBlocker } from "../../backend/availability.ts";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { assistantModelSelection, preferredMediaModel, rememberAgentSelection, rememberMediaSelection, restoreAgentSelection } from "./agentPreferences";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { assistantModelSelection, mediaPreference, rememberAgentSelection, rememberMediaSelection, restoreAgentSelection, separateApiModelSelection } from "./agentPreferences";
 import { creationClient } from "../../backend/creationClient";
 import { fingerprint } from "../../backend/generation";
 import { ApiError, errorMessage } from "../../backend/api";
@@ -173,13 +173,15 @@ export function useAssistantChat(
   open: boolean,
   readOnly = false,
 ) {
-  const [value, setValue] = useState<Conversation>(empty);
+  const [savedValue, setValue] = useState<Conversation>(empty);
+  const value = useMemo(() => separateApiModelSelection(savedValue, catalog.models), [savedValue, catalog.models]);
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
   const mode = readOnly ? "preview" : "edit";
   const [loadedMode, setLoadedMode] = useState<typeof mode | null>(null);
-  const loaded = loadedMode === mode;
+  const loaded = loadedMode === mode && (!catalog.loading || catalog.connected);
   const [runtimesLoading, setRuntimesLoading] = useState(true);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const reload = () => setLoadAttempt((n) => n + 1);
   const [sending, setSending] = useState(false);
   const [started, setStarted] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -193,6 +195,7 @@ export function useAssistantChat(
   const [browsingConversation, setBrowsingConversation] =
     useState<Conversation | null>(null);
   const [runningIds, setRunningIds] = useState<string[]>([]);
+  const [previewChange, setPreviewChange] = useState(0);
   const [reattach, setReattach] = useState<string | null>(null);
   const [threadBusy, setThreadBusy] = useState<string | null>(null);
   const [cleanupPending, setCleanupPending] = useState(0);
@@ -301,8 +304,12 @@ export function useAssistantChat(
   useEffect(() => {
     setRunningIds([]);
     return creationClient(projectId).listenAssistantRuns((event) => {
-      const runs = (event as { active?: { conversationId: string }[] })?.active;
-      if (Array.isArray(runs)) setRunningIds(runs.map((run) => run.conversationId));
+      const runs = event as { active: { conversationId: string }[]; changedConversationIds?: string[] };
+      if (!Array.isArray(runs?.active)) return;
+      setRunningIds(runs.active.map((run) => run.conversationId));
+      const id = current.current.conversationId;
+      if (!canWrite.current && id && (!runs.changedConversationIds || runs.changedConversationIds.includes(id)))
+        setPreviewChange(n => n + 1);
     });
   }, [projectId]);
   useEffect(() => {
@@ -375,12 +382,13 @@ export function useAssistantChat(
 
   const peerRunning = !sending && value.messages.some((message) => message.status === "streaming");
   const poll = peerRunning || value.tasks?.some(needsJobRefresh);
-  const previewRuns = readOnly && !sending ? runningIds : null;
+  const previewRuns = readOnly && !sending;
   useEffect(() => {
     if (!open || !loaded || (!poll && !previewRuns) || !value.conversationId) return;
     const conversationId = value.conversationId;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let retries = 0;
     const refresh = async () => {
       try {
         const tasks = current.current.tasks;
@@ -389,7 +397,7 @@ export function useAssistantChat(
           if (submitting.current || pendingAnswers.current.has(conversationId) || planDrafts.pending(conversationId).length) return;
           const updated = new Map(saved.tasks?.map((task) => [task.taskId, task]));
           const revised = tasks?.find((task) =>
-            needsJobRefresh(task) && (updated.get(task.taskId)?.planRevision ?? 0) > task.planRevision);
+            (peerRunning || needsJobRefresh(task)) && (updated.get(task.taskId)?.planRevision ?? 0) > task.planRevision);
           if (!peerRunning && current.current.tasks !== tasks) return;
           if ((saved.revision ?? 0) >= (current.current.revision ?? 0)) {
             if (previewRuns) setTaskMode(restoredTaskMode(saved));
@@ -415,7 +423,10 @@ export function useAssistantChat(
             };
           });
         }
-      } catch {} finally {
+      } catch {
+        if (!poll && !abort.signal.aborted && retries < 2)
+          timer = setTimeout(refresh, 500 * 2 ** retries++);
+      } finally {
         if (poll && !abort.signal.aborted) timer = setTimeout(refresh, 2000);
       }
     };
@@ -425,7 +436,7 @@ export function useAssistantChat(
       abort.abort();
       clearTimeout(timer);
     };
-  }, [open, loaded, poll, peerRunning, previewRuns, projectId, value.conversationId, planDrafts]);
+  }, [open, loaded, poll, peerRunning, previewRuns, previewChange, projectId, value.conversationId, planDrafts]);
 
   useEffect(() => {
     if (loaded && !runtimesLoading && runtimes.length && value.runtime &&
@@ -462,6 +473,7 @@ export function useAssistantChat(
     value.thinking,
     value.builtinModelThinking,
     value.modelSelections,
+    value.automaticImageSelection,
     value.skills,
     value.runtime,
     value.runtimeModel,
@@ -472,33 +484,40 @@ export function useAssistantChat(
 
   useEffect(() => {
     if (!loaded || !catalog.connected || sending) return;
-    setValue((previous) => {
+    setValue((saved) => {
+      const previous = separateApiModelSelection(saved, catalog.models);
       const selections = { ...previous.modelSelections };
+      let automaticImageSelection = previous.automaticImageSelection;
       let changed = false;
       for (const kind of ["agent", "image", "video", "audio"] as const) {
-        const options = catalog.models.filter(
+        const models = kind === "agent" ? catalog.models : catalog.generationModels;
+        const options = models.filter(
           (model) => model.kind === kind && isGenerationModel(model),
         );
-        const preferred = kind === "agent" ? undefined
-          : preferredMediaModel(projectId, previous.conversationId, kind, options);
-        let next = preferred ?? selections[kind];
-        if (!options.some((model) => model.id === next)) {
-          // Canvas creation uses the same deterministic generation fallback
-          // before the assistant conversation has loaded. Loading the picker
-          // must not silently change that choice to the API's first row.
-          const resolution = kind === "agent" ? null
-            : resolveGenerationModel({}, kind, catalog.models);
-          next = kind === "agent" ? options[0]?.id ?? null
-            : resolution?.status === "default" ? resolution.modelConfigId : null;
+        let next = selections[kind];
+        if (kind === "agent") {
+          if (!options.some(model => model.id === next)) next = options[0]?.id ?? null;
+        } else {
+          const preference = mediaPreference(projectId, previous.conversationId, kind, options, undefined, next,
+            kind === "image" && automaticImageSelection);
+          next = preference.id;
+          if (kind === "image" && (next || options.length) && automaticImageSelection !== preference.automatic) {
+            automaticImageSelection = preference.automatic;
+            changed = true;
+          }
+          if (!next) {
+            const resolution = resolveGenerationModel({}, kind, models);
+            next = resolution.status === "default" ? resolution.modelConfigId : null;
+          }
         }
         if (selections[kind] !== next) {
           selections[kind] = next;
           changed = true;
         }
       }
-      return changed ? { ...previous, modelSelections: selections } : previous;
+      return changed ? { ...previous, modelSelections: selections, automaticImageSelection } : previous;
     });
-  }, [projectId, loaded, catalog.connected, catalog.models, sending]);
+  }, [projectId, loaded, catalog.connected, catalog.models, catalog.generationModels, sending]);
 
   const agent = catalog.models.find(
     (model) =>
@@ -819,7 +838,7 @@ export function useAssistantChat(
         decision?.status !== "waiting_input" || pendingAnswers.current.has(conversationId)) return false;
     const draft = readQuestionDraft(projectId, decision.taskId, requestId);
     pendingAnswers.current.set(conversationId, requestId);
-    const stillViewing = () => alive.current && !switching.current &&
+    const stillViewing = () => alive.current &&
       pendingAnswers.current.get(conversationId) === requestId && current.current.conversationId === conversationId;
     const finish = () => {
       if (pendingAnswers.current.get(conversationId) !== requestId) return;
@@ -841,7 +860,7 @@ export function useAssistantChat(
         decisions: mergeRecord(previous.decisions, "requestId", receipt.decision),
         tasks: mergeRecord(previous.tasks, "taskId", receipt.task, latestPlanTask),
       }));
-      if (receipt.continuationId && receipt.status === "answer_saved") {
+      if (!switching.current && receipt.continuationId && receipt.status === "answer_saved") {
         if (controller.current && turnId.current === receipt.decision.turnId) {
           deferredAnswer.current = {
             stream: controller.current, turn: receipt.decision.turnId, continuationId: receipt.continuationId,
@@ -889,7 +908,7 @@ export function useAssistantChat(
     const samePlan = (view: Conversation) => view.conversationId === conversationId &&
       view.tasks?.some(item => item.taskId === taskId && item.planRevision === revision);
     let unsaved: PlanDraft | undefined;
-    const stillViewing = () => alive.current && canWrite.current && !switching.current &&
+    const stillViewing = () => alive.current && canWrite.current &&
       current.current.conversationId === conversationId && planDrafts.has(saving);
     setError("");
     try {
@@ -1121,11 +1140,10 @@ export function useAssistantChat(
     const { activeTurnId, ...conversation } = await activateConversation(projectId, id, create);
     const answered = pending && !pendingAnswers.current.has(id) &&
       conversation.decisions?.some((item) => item.requestId === pending && item.status === "waiting_input");
-    if (answered || pendingPlans.some(item => !planDrafts.has(item))) {
-      const latest = await readConversationById(projectId, id);
-      Object.assign(conversation, decisionSnapshot(conversation, latest));
-    }
+    const refresh = answered || pendingPlans.some(item => !planDrafts.has(item));
+    const latest = refresh ? await readConversationById(projectId, id).catch(() => null) : null;
     if (!alive.current) return false;
+    if (latest) Object.assign(conversation, decisionSnapshot(conversation, latest));
     const saved = restoreConversation(projectId, conversation);
     controller.current?.abort();
     controller.current = null;
@@ -1146,7 +1164,11 @@ export function useAssistantChat(
     setValue(saved);
     setThinkingNow(false);
     setCompactingNow(false);
-    void refreshConversations();
+    if (refresh && !latest) reload();
+    else {
+      setLoadedMode(mode);
+      void refreshConversations();
+    }
     return true;
   };
   const returnToRunningConversation = () => setBrowsingConversation(null);
@@ -1190,21 +1212,19 @@ export function useAssistantChat(
     setBrowsingConversation(null);
     setLoadedMode(null);
     setError("");
-    let opened = false;
     try {
       rememberChat(projectId, current.current);
       await flushChatDraft(projectId);
-      opened = await openConversation(id, create);
-      return opened;
+      return await openConversation(id, create);
     } catch (reason) {
-      if (alive.current) setError(errorMessage(reason));
+      if (alive.current) {
+        setLoadedMode(mode);
+        setError(errorMessage(reason));
+      }
       return false;
     } finally {
       switching.current = false;
-      if (alive.current) {
-        setChanging(false);
-        setLoadedMode(mode);
-      }
+      if (alive.current) setChanging(false);
     }
   };
   const renameThread = async (id: string, title: string): Promise<boolean> => {
@@ -1248,10 +1268,8 @@ export function useAssistantChat(
       switching.current = true;
       setChanging(true);
       setLoadedMode(null);
-      let opened = false;
       try {
-        opened = await openConversation(next.activeId);
-        return opened;
+        return await openConversation(next.activeId);
       } catch (reason) {
         if (alive.current)
           setError(
@@ -1260,10 +1278,7 @@ export function useAssistantChat(
         return false;
       } finally {
         switching.current = false;
-        if (alive.current) {
-          setChanging(false);
-          if (opened) setLoadedMode(mode);
-        }
+        if (alive.current) setChanging(false);
       }
     } catch (reason) {
       if (alive.current) setThreadsError(errorMessage(reason));
@@ -1307,7 +1322,8 @@ export function useAssistantChat(
       if (!canWrite.current || kind === "agent") return;
       const previous = current.current;
       rememberMediaSelection(projectId, previous.conversationId, kind, id);
-      updateSelection({ ...previous, modelSelections: { ...previous.modelSelections, [kind]: id } });
+      updateSelection({ ...previous, ...(kind === "image" ? { automaticImageSelection: false } : {}),
+        modelSelections: { ...previous.modelSelections, [kind]: id } });
     },
     setContent,
     referenceAssets: [...knownAssets.current.values()],
@@ -1358,6 +1374,6 @@ export function useAssistantChat(
     continueDecision,
     confirmPlan,
     adjustPlan,
-    reload: () => setLoadAttempt((n) => n + 1),
+    reload,
   };
 }

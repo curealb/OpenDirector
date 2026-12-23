@@ -84,6 +84,21 @@ Each request needs a prompt of up to 32,000 characters. Output is 720p and lasts
 
 Use MP4 video and WAV audio. Each clip must last at least 4 seconds. OpenDirector limits all input videos together, including the source, to 30 seconds. It also limits the total audio to 30 seconds. Arrange the source and the extension on the timeline to play them in sequence.
 
+### Sand AI MAGI-2
+
+Open **Settings → Model connections → Video model → Add service**. Select **Sand AI**, enter your Sand AI API key, enable `magi-2` and save. The service URL is `https://api.sandai.cn`. All new jobs from the canvas and assistant use the [Sand AI Ark-compatible API](https://platform.sandai.cn/docs/ark-generations/). No Volcengine account is required. OpenDirector offers 1080p, whole seconds from 4 to 30 (default 5), and an option to turn off generated audio.
+
+Text-only generation requires a prompt of up to 15,000 characters. With an image, video or audio file or a public HTTPS media link, the prompt is optional. An audio clip alone is sufficient. In reference mode, a single image remains an ordinary reference. OpenDirector [uploads local references to Sand AI](https://platform.sandai.cn/docs/upload-asset/) in reference order, followed by links in the request. Only use media you can share with this service. Files and links together may include up to 10 images, 5 videos and 5 audio clips. Each video or audio clip must last 2–30 seconds, with separate 30-second totals for video and audio. Sand AI validates the contents of remote links.
+
+- Local images can be JPEG, PNG, WebP or GIF under 30 MB each. For JPEG, PNG and WebP above 16 million pixels or 10,000 pixels on either side, OpenDirector scales down a copy before upload and keeps the original intact.
+- Local videos can be MP4 or MOV (H.264 or H.265) up to 200 MB each. Audio can be WAV or MP3 up to 15 MB each.
+
+In **First and last frames** mode, select a first image and optionally a last image. The prompt is optional. Remove ordinary media references and links. Agents use `videoMode=first_frame` with the image roles `first_frame` and optionally `last_frame`.
+
+Prompt mentions follow the order of each media type in the submitted request. Frame mentions identify the first or last frame. Downloads use a checked public IP at each redirect. If a proxy cannot tunnel to the checked IP, resume the download on a compatible network without submitting a new job.
+
+Once a job ID is available, OpenDirector polls the original endpoint and downloads the result. If submission times out without an ID, check the platform before submitting again to avoid duplicate charges.
+
 ### Other video connections
 
 Higgsfield Open supports `sand/magi-2` through one video connection: text, first/last frames and mixed image/video/audio references. Output is 1080p at 4–30 seconds with optional generated audio. See the [MAGI-2 guide](higgsfield-magi-2.md) for setup, input limits and recovery.

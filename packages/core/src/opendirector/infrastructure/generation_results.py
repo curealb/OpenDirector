@@ -277,7 +277,7 @@ class GenerationResults:
         self._prepare()
         write_json(child(self.directory, 'artifact-locators.json'), {'artifacts': prepared})
 
-    def save(self, suffix, data):
+    def save(self, suffix, data, *, harness_execution_model_id=None):
         if len(data) > MAX_ASSET_BYTES:
             raise ProjectError('生成结果超过 50 MB，无法保存到项目。', 413)
         self._prepare()
@@ -286,8 +286,9 @@ class GenerationResults:
         metadata = self.metadata()
         if metadata and metadata['suffix'] != suffix:
             raise ProjectError('生成结果格式与恢复记录不一致。', 409)
-        if not metadata:
-            write_json(child(self.directory, 'result.json'), {'suffix': suffix})
+        execution = ({'harnessExecutionModelId': harness_execution_model_id} if harness_execution_model_id else {})
+        if not metadata or execution:
+            write_json(child(self.directory, 'result.json'), {**(metadata or {'suffix': suffix}), **execution})
         fd, temporary = tempfile.mkstemp(prefix='.output-', dir=self.directory)
         try:
             with os.fdopen(fd, 'wb') as stream:
@@ -295,7 +296,7 @@ class GenerationResults:
                 stream.flush()
                 os.fsync(stream.fileno())
             replace_file_atomic(Path(temporary), child(self.directory, 'output'))
-            write_json(child(self.directory, 'result.json'), {'suffix': suffix})
+            write_json(child(self.directory, 'result.json'), {'suffix': suffix, **execution})
         finally:
             Path(temporary).unlink(missing_ok=True)
 

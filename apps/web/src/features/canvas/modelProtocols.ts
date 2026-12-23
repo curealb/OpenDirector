@@ -25,6 +25,7 @@ export const PROTOCOL_OPTIONS: Record<ConnectionKind, readonly ProtocolOption[]>
     ["runninghub", "models.protocolOption.runninghub"],
     ["kling_video", "models.protocolOption.klingVideo"],
     ["higgsfield_open", "models.protocolOption.higgsfieldOpen"],
+    ["sandai_magi", "models.protocolOption.sandMagi"],
     ["opendev_magi", "models.protocolOption.opendevMagi"],
     ["bigmodel_video", "models.protocolOption.bigmodelVideo"],
     ["volcengine", "models.protocolOption.volcengine"],

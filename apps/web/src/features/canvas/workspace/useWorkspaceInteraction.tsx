@@ -51,7 +51,9 @@ export function useWorkspaceInteraction(
     activeAction,
     arrivingNodes,
     assistantLayout,
+    assistantModels,
     assistantOpen,
+    backendCatalog,
     canvasRegion,
     canvasVisible,
     workspaceMode,
@@ -206,6 +208,12 @@ export function useWorkspaceInteraction(
     position?: Point,
     extra: Partial<CanvasNodeData> = {},
   ) => {
+    if (kind === "image" && assistantModels.image && backendCatalog.harnessChecking &&
+        !backendCatalog.generationModels.some(model => model.id === assistantModels.image)) {
+      setMenu(null);
+      notify(t("models.harness.checking"));
+      return;
+    }
     const connected = position ? menu?.connected : undefined;
     const sourceIds =
       connected?.direction === "source"

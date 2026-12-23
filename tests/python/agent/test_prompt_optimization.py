@@ -18,6 +18,18 @@ from opendirector.application.prompt_optimization import SKILLS
 from opendirector.agent import prompt_rewrite
 
 
+def cli_process(output, *, returncode=0, write=lambda data: None):
+    stdout = asyncio.StreamReader()
+    stdout.feed_data(output)
+    stdout.feed_eof()
+
+    async def wait():
+        return returncode
+
+    return SimpleNamespace(stdin=SimpleNamespace(write=write, close=lambda: None), stdout=stdout,
+                           returncode=returncode, wait=wait)
+
+
 @pytest.mark.anyio
 async def test_harness_mounts_the_original_clip_with_a_local_file_reference(tmp_path_factory):
     for runtime in ['codex', 'claude']:
@@ -47,15 +59,14 @@ async def check_harness_mounts_the_original_clip_with_a_local_file_reference(run
             assert 'mcp__workshop_video__inspect_clip' in args
             result = b'{"type":"result","subtype":"success","result":"ok"}'
 
-        async def communicate(data):
+        def write(data):
             text = data.decode()
             if runtime == 'claude':
                 text = json.loads(text)['message']['content'][0]['text']
             assert str(clip) in text and 'inspect_clip' in text
             (cwd / 'clip-inspected').touch()
-            return result, b''
 
-        return SimpleNamespace(communicate=communicate, returncode=0)
+        return cli_process(result, write=write)
 
     async def terminate(*_, **__):
         pass
@@ -71,6 +82,72 @@ from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector.installation import H3_IMAGE_PROMPT_SKILL, builtin_skills, h3_image_prompt_guidance
 from opendirector_api.main import create_app
+from test_creation_canvas_service import media, project
+
+
+@pytest.mark.merge
+def test_enabled_harness_rewrites_video_prompt_without_an_api_language_model(project, monkeypatch):
+    store, project_id, session = project
+    item, _ = media(project, kind='video')
+    configs = ModelConfigs(store.local.repository)
+    configs.save_harness_capabilities('codex', ['agent'])
+    _, revision = configs.harness_for_verification('codex', 'agent')
+    configs.mark_harness_verified('codex', 'agent', revision, 'codex-fixture-proof')
+
+    async def rewrite(runtime, model, thinking, messages):
+        assert (runtime, model, thinking) == ('codex', None, 'auto')
+        assert 'A quiet story' in messages[1]['content']
+        return 'A quiet story in two shots.'
+
+    monkeypatch.setattr(prompt_rewrite, 'rewrite', rewrite)
+    with TestClient(create_app(store.local), headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}) as client:
+        url = f'/api/creation/projects/{project_id}/items/{item.id}/optimize-prompt'
+        draft = {'prompt': 'A quiet story', 'assistantModel': {'runtime': 'codex'}}
+        builtin = client.post(url, json={**draft, 'assistantModel': {'runtime': 'default'}})
+        assert builtin.json()['code'] == 'prompt_optimization_model'
+        response = client.post(url, json=draft)
+        assert response.status_code == 200, response.text
+        assert response.json()['prompt'] == 'A quiet story in two shots.'
+        assert not store.snapshot(project_id).jobs
+
+        async def timeout(*_):
+            raise TimeoutError()
+
+        monkeypatch.setattr(prompt_rewrite, 'rewrite', timeout)
+        before = store.snapshot(project_id)
+        response = client.post(url, json=draft)
+        assert response.status_code == 504 and response.json()['code'] == 'prompt_optimization_timeout'
+        assert configs.harness_sources()
+
+        async def expired(*_):
+            prompt_rewrite.native.text_events('codex', {'type': 'turn.failed', 'error': {'codexErrorInfo': 'unauthorized'}})
+
+        monkeypatch.setattr(prompt_rewrite, 'rewrite', expired)
+        assert client.post(url, json=draft).json()['code'] == 'agent_cli_login'
+        assert not configs.harness_sources()
+        assert store.snapshot(project_id) == before
+
+
+@pytest.mark.merge
+def test_native_prompt_optimization_disconnect_keeps_existing_error(project, monkeypatch):
+    store, project_id, session = project
+    item, _ = media(project, kind='video')
+
+    async def spawn(*args, **kwargs):
+        return cli_process(b'', returncode=1)
+
+    monkeypatch.setattr(prompt_rewrite, 'cli_args', lambda _: ['fixture-cli'])
+    monkeypatch.setattr(prompt_rewrite.asyncio, 'create_subprocess_exec', spawn)
+    before = store.snapshot(project_id)
+    with TestClient(create_app(store.local), headers={
+            'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}) as client:
+        for locale in ('en-US', 'zh-CN'):
+            response = client.post(f'/api/creation/projects/{project_id}/items/{item.id}/optimize-prompt',
+                json={'prompt': 'A quiet story', 'assistantModel': {'runtime': 'claude', 'runtimeModel': 'fixture'}},
+                headers={'Accept-Language': locale})
+            assert response.status_code == 502
+            assert response.json()['code'] == 'prompt_optimization_cli'
+    assert store.snapshot(project_id) == before
 
 
 @pytest.mark.anyio
@@ -126,11 +203,9 @@ async def test_codex_reports_account_model_rejection(monkeypatch):
     monkeypatch.setattr(prompt_rewrite, 'cli_args', lambda _: ['fixture-cli'])
     monkeypatch.setattr(prompt_rewrite.native, 'codex_isolation_flags', lambda _: ())
 
-    async def communicate(_):
-        return (b'{"type":"error","message":"The fixture model is not supported when using Codex with a ChatGPT account."}', b'')
-
     async def spawn(*args, **kwargs):
-        return SimpleNamespace(returncode=1, communicate=communicate)
+        return cli_process(b'{"type":"error","message":"The fixture model is not supported when using Codex with a ChatGPT account."}',
+                           returncode=1)
 
     async def terminate(*args, **kwargs):
         pass

@@ -1,5 +1,6 @@
 import type { Edge, Node, ReactFlowInstance } from "@xyflow/react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { useBackendModels } from "../../../backend/models.ts";
 import type { useToolCatalog } from "../../../backend/tools.ts";
 import type { Translate } from "../../../i18n/I18nProvider.tsx";
 import type { Locale } from "../../../i18n/types.ts";
@@ -94,6 +95,7 @@ export interface WorkspaceRuntime extends WorkspaceState, WorkspaceSetters {
   serviceRuns: RefObject<Map<string, ServiceRun>>;
   references: CanvasReferences;
   generationByNode: ReadonlyMap<string, NodeGenerationActivity>;
+  backendCatalog: ReturnType<typeof useBackendModels>;
   toolCatalog: ReturnType<typeof useToolCatalog>;
   selectionNodes: CanvasNode[];
   selectionGeometry: ReturnType<typeof multiSelectionGeometry>;

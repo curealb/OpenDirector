@@ -17,6 +17,18 @@ CHUNK_BYTES = 1024 * 1024
 MAX_CREATION_TEXT_BYTES = 1024 * 1024
 
 
+def decode_creation_text(content: bytes) -> str:
+    if len(content) > MAX_CREATION_TEXT_BYTES:
+        raise ProjectError('文本素材应不超过 1 MiB。', 413)
+    try:
+        text = content.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ProjectError('文本素材需使用 UTF-8 编码。') from None
+    if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
+        raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
+    return text
+
+
 class AssetFileWrite(Contract):
     assetId: UUID = Field(description='Asset ID.')
     uploadHandle: UUID = Field(description='Server-issued staged upload ID.')

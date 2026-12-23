@@ -15,6 +15,13 @@ export function agentNodeSettings(node: CanvasNode): AgentNodeSettings {
     ...node.data.agentSettings,
   };
 }
+export function resolveTextSource(models: readonly ModelConfig[], selected?: string | null) {
+  const sources = models.filter((model) => model.kind === "agent");
+  if (selected) return sources.find((model) => model.id === selected);
+  return sources.find((model) => model.connectionType !== "harness")
+    ?? (sources.length === 1 ? sources[0] : undefined);
+}
+
 export function agentGenerationBlocker(
   node: CanvasNode,
   incoming: readonly CanvasNode[],

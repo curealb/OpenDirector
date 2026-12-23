@@ -11,6 +11,7 @@ import type {
   PipelineExecutionQuery,
   PipelineExecutionsQuery,
 } from "../../../contracts/generated.ts";
+import type { Locale } from "../../../i18n/messages.ts";
 
 import { deliverTool, pendingToolDelivery } from "../../../backend/toolDeliveries";
 import {
@@ -72,6 +73,12 @@ export type PipelineStepStatus =
   | "failed"
   | "skipped"
   | "cancelled";
+type PipelineIssue = {
+  code: string;
+  message: string;
+  itemId?: string | null;
+  localizedMessages?: Record<Locale, string>;
+};
 export type PipelineStep = {
   itemId: string;
   kind: "generation" | "assembly";
@@ -80,7 +87,7 @@ export type PipelineStep = {
   status: PipelineStepStatus;
   jobId: string | null;
   assetId: string | null;
-  issue: { code: string; message: string; itemId?: string | null } | null;
+  issue: PipelineIssue | null;
 };
 export type PipelineExecution = {
   executionId: string;
@@ -89,7 +96,7 @@ export type PipelineExecution = {
   cachePolicy: PipelineCachePolicy;
   status: PipelineExecutionStatus;
   steps: readonly PipelineStep[];
-  issue: { code: string; message: string; itemId?: string | null } | null;
+  issue: PipelineIssue | null;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -250,7 +257,7 @@ export function useWorkspaceGeneration(
                         settings: {
                           ...getNodeGenerationSettings(
                             node,
-                            backendCatalog.models,
+                            backendCatalog.generationModels,
                           ),
                           model: modelLabel(request.config),
                           modelConfigId: request.config.id,
@@ -694,14 +701,14 @@ export function useWorkspaceGeneration(
   const imagePresetSkill = (node: CanvasNode, sources: readonly CanvasNode[] = []) => {
     if (node.type !== "image") return undefined;
     // The persisted choice leads the prompt; the chip only mirrors it.
-    const settings = getNodeGenerationSettings(node, backendCatalog.models);
+    const settings = getNodeGenerationSettings(node, backendCatalog.generationModels);
     const value = settings.imagePreset ?? "none";
     if (value === "none") return undefined;
     const preset = imagePresetsFromFields(
       toolCatalog.capabilities["image-presets"]?.fields,
     ).find((item) => item.value === value);
     if (!preset) return undefined;
-    const config = backendModel(settings, backendCatalog.models);
+    const config = backendModel(settings, backendCatalog.generationModels);
     return presetSkillText(preset, presetImageTitles(settings, sources, config), settings.faceEmphasis === true);
   };
   const runServiceGeneration = (node: CanvasNode, incoming: CanvasNode[], document = historyRef.current.present) => {
@@ -710,7 +717,7 @@ export function useWorkspaceGeneration(
       document,
       node,
       incoming,
-      models: backendCatalog.models,
+      models: backendCatalog.generationModels,
       assets,
       promptPrefix: imagePresetSkill(node, node.type === "image"
         ? presetReferenceSources({ node, incoming: incomingReferenceNodes(document, node.id, true), assets })
@@ -780,7 +787,7 @@ export function useWorkspaceGeneration(
         document: current,
         node,
         incoming,
-        models: backendCatalog.models,
+        models: backendCatalog.generationModels,
         assets: submissionAssets(),
       });
       if (plan.status === "blocked") {
@@ -790,7 +797,7 @@ export function useWorkspaceGeneration(
       return runServiceTask(plan.request, plan.origin, plan.label);
     }
 
-    const settings = getNodeGenerationSettings(node, backendCatalog.models);
+    const settings = getNodeGenerationSettings(node, backendCatalog.generationModels);
     if (settings.modelConfigId) {
       try {
         return runServiceGeneration(node, incoming);

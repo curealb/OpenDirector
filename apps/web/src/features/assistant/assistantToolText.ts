@@ -13,6 +13,8 @@ const DECISION_ERRORS = new Map<string, MessageKey>([
   ["decision_version_invalidated", "assistant.question.invalidatedNotice"],
   ["task_waiting_input", "assistant.reply.toolWaitingForAnswer"],
   ["plan_confirmation_required", "assistant.reply.toolPlanConfirmationRequired"],
+  ["project_assistant_busy", "assistant.reply.toolAssistantBusy"],
+  ["plan_step_reexecution_required", "assistant.reply.toolPlanReexecution"],
   ["plan_revision_stale", "assistant.reply.toolPlanRevisionStale"],
   ["plan_step_kind_mismatch", "assistant.reply.toolPlanStepKindMismatch"],
   ["continuation_status_unknown", "assistant.question.statusUnknownNotice"],

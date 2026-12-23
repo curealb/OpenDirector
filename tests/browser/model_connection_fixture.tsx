@@ -1,13 +1,13 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { BackendModels, ConnectionSaveReceipt } from "../../apps/web/src/backend/models";
-import type { ModelConfig, ModelKind } from "../../apps/web/src/backend/rules";
+import type { ServiceModelConfig, ModelKind } from "../../apps/web/src/backend/rules";
 import { ModelConnectionForm, type ConnectionFormState } from "../../apps/web/src/features/canvas/ModelConnectionForm";
 import { I18nProvider } from "../../apps/web/src/i18n/I18nProvider";
 
 const url = "http://127.0.0.1:12345/callback-fixture";
 
-function row(kind: ModelKind, modelId: string, protocol: NonNullable<ModelConfig["protocol"]>) {
+function row(kind: ModelKind, modelId: string, protocol: NonNullable<ServiceModelConfig["protocol"]>) {
   return {
     id: `${kind}-row`,
     kind,
@@ -17,7 +17,7 @@ function row(kind: ModelKind, modelId: string, protocol: NonNullable<ModelConfig
     protocol,
     authMode: "none",
     proxyMode: "direct",
-  } as ModelConfig;
+  } as ServiceModelConfig;
 }
 
 export function mountMergeCallbackFixture(element: HTMLElement) {
@@ -61,7 +61,7 @@ export function mountMergeCallbackFixture(element: HTMLElement) {
     },
   } as unknown as BackendModels;
   const kindState = (
-    protocol: NonNullable<ModelConfig["protocol"]>,
+    protocol: NonNullable<ServiceModelConfig["protocol"]>,
     model: string,
   ) => ({
     enabled: true,

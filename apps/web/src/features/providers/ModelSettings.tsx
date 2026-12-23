@@ -6,10 +6,11 @@ import { providerLabel } from "./providerPresets";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
 import { MODEL_KINDS, type BackendModels } from "../../backend/models.ts";
-import type { ModelConfig } from "../../backend/rules.ts";
+import type { ServiceModelConfig } from "../../backend/rules.ts";
 import { useT } from "../../i18n/I18nProvider";
 import { ModelServiceForm, type SettingsModelKind } from "./ModelServiceForm";
 import { CanvasIcon } from "../canvas/CanvasIcon";
+import { HarnessGenerationSettings } from "../canvas/HarnessGenerationSettings";
 import "./model-settings.css";
 
 export function ModelSettings({
@@ -23,10 +24,10 @@ export function ModelSettings({
 }) {
   const t = useT();
   const [category, setCategory] = useState<SettingsModelKind | null>(initialKind);
-  const [tab, setTab] = useState<"services" | "local">("services");
+  const [tab, setTab] = useState<"services" | "local" | "harness">("services");
   const [editing, setEditing] = useState<{
     kind: SettingsModelKind;
-    model?: ModelConfig;
+    model?: ServiceModelConfig;
   } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -97,9 +98,19 @@ export function ModelSettings({
                       onClick={() => { setTab("local"); setEditing(null); }}>
                 {t("models.localH3.tabLocal")}
               </button>
+              <button type="button" role="tab" aria-selected={tab === "harness"}
+                      onClick={() => {
+                        if (tab !== "harness" && catalog.harnessCatalog && !catalog.harnessVerification)
+                          void catalog.refreshHarness();
+                        setTab("harness");
+                      }}>
+                {t("models.harness.tab")}
+              </button>
             </div>
             {tab === "local" ? (
               <LocalModelsPanel client={catalog.localModels} initialKind={category} />
+            ) : tab === "harness" ? (
+              <HarnessGenerationSettings catalog={catalog} />
             ) : category === null ? (
               <ModelSetup catalog={catalog} onClose={onClose} onConfigure={setCategory} />
             ) : (

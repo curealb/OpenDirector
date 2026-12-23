@@ -615,7 +615,8 @@ export function NodeComposer({
     pinnedPrecheck?.some((node) => node.data.kind === "image"),
   );
   const displayedRatio = frameRatio ? "auto" : settings.aspectRatio;
-  const opendevMagi = mode === "video" && config?.protocol === "opendev_magi";
+  const showMagiLinks = mode === "video" && (config?.protocol === "opendev_magi" ||
+    (config?.protocol === "sandai_magi" && (!firstLast || Boolean(settings.referenceMediaUrls?.length))));
   // Service speech models only read text aloud.
   const music =
     mode === "audio" &&
@@ -1387,7 +1388,7 @@ export function NodeComposer({
             </span>
           </p>
         )}
-        {opendevMagi && (
+        {showMagiLinks && (
           <MagiReferenceLinks
             links={settings.referenceMediaUrls ?? []}
             disabled={running || optimizing}
@@ -1525,7 +1526,7 @@ export function NodeComposer({
                     ]
                       .filter(Boolean)
                       .join(" · ") || undefined,
-                  group: providerLabel(item),
+                  group: item.connectionType === "harness" ? t("models.harness.tab") : providerLabel(item),
                 })),
               ]}
             />
@@ -1611,7 +1612,7 @@ export function NodeComposer({
                 </select>
               </span>
             )}
-            {mode === "video" && !opendevMagi && (
+            {mode === "video" && config?.protocol !== "opendev_magi" && (
               <select
                 aria-label={t("generation.videoMode")}
                 value={settings.videoMode ?? "reference"}
@@ -2256,7 +2257,7 @@ export function NodeComposer({
               config?.protocol === "volcengine" ||
               (config?.protocol === "higgsfield_open" && config.inputRules.generateAudioOptions?.includes(false)) ||
               config?.protocol === "openrouter" ||
-              config?.protocol === "opendev_magi") && (
+              (config?.protocol === "opendev_magi" || config?.protocol === "sandai_magi")) && (
               <label className="cw-audio-toggle">
                 <span>
                   <CanvasIcon name="volume" size={16} />

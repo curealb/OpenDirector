@@ -1,3 +1,4 @@
+import type { AgentRuntime } from "./chat.ts";
 import { installEditingState, parseEditingState } from "./editSession.ts";
 import type {
   Asset,
@@ -97,6 +98,8 @@ type ReferenceEdgeEvidence = {
 /** One server snapshot and one command queue per open project. No writable
  * business graph, browser result ownership or generation history is persisted. */
 export class CreationClient {
+  activeHarness: AgentRuntime | null = null;
+  activeHarnessModel: string | null = null;
   snapshot!: ProjectSnapshot;
   referenceStates = new Map<
     string,
@@ -480,6 +483,12 @@ export class CreationClient {
     const extra: Record<string, string> = importedFrom
       ? { "X-Canvas-Import": importedFrom }
       : {};
+    if (type === "generation.submit" || type === "pipeline.start" || type === "pipeline.retry") {
+      extra["X-OpenDirector-Harness"] = this.activeHarness ?? (type === "generation.submit" ? "default" : "pending");
+      if (this.activeHarness === "codex" || this.activeHarness === "claude") {
+        payload = { ...payload, harnessModelId: this.activeHarnessModel ?? undefined };
+      }
+    }
     const body = (!commandId && this.deliveries.get(intent)) || {
       commandId: commandId ?? crypto.randomUUID(),
       projectId: this.id,

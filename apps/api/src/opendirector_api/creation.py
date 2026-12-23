@@ -1,5 +1,5 @@
 """Authoritative project endpoints for the canvas creation workflow."""
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 from pathlib import Path
 from base64 import b64encode
@@ -40,10 +40,15 @@ from opendirector.ports.execution import live_snapshot
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
 from opendirector.media.system_fonts import list_local_system_fonts
 from opendirector_api.event_hub import ProjectEventHub, _UNSET, probe_db_data_version, probe_manifest_stat
-from opendirector_api.models import AssetSource, Session, UrlSource
+from opendirector_api.models import AssetSource, HarnessRuntime, Session, UrlSource
 from opendirector_api.localization import localized_receipt
 
-from opendirector_api.localization import localized_error_for_language
+from opendirector_api.localization import localized_error_for_language, localized_pipeline_issue
+
+
+CanvasHarness = Annotated[HarnessRuntime | Literal['default'] | None, Header(alias='X-OpenDirector-Harness')]
+CommandHarness = Annotated[HarnessRuntime | Literal['default', 'pending'], Header(alias='X-OpenDirector-Harness')]
+CanvasHarnessModel = Annotated[str | None, Header(alias='X-OpenDirector-Harness-Model', max_length=200)]
 
 
 class FontCoverageResponse(BaseModel):
@@ -307,7 +312,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
     @router.post('/projects/{project_id}/commands', response_model=CommandReceipt)
     async def execute(project_id: UUID, value: Command, request: Request, x_opendirector_session: UUID | None = Header(default=None),
-                      x_canvas_import: str | None = Header(default=None)):
+                      x_canvas_import: str | None = Header(default=None), active_harness: CommandHarness = 'default'):
         # Source is selected by the trusted entrypoint, never by a payload flag.
         if value.projectId != project_id:
             raise ProjectError('命令不属于当前工程。')
@@ -326,7 +331,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                           'pipeline.cancel', 'pipeline.retry', 'pipeline.adopt'}:
             if generation is None:
                 raise ProjectError('任务服务不可用。', 503)
-            receipt = await generation.execute(value, session=session)
+            receipt = await generation.execute(value, session=session, active_harness=active_harness)
         elif value.type in {'canvas.applyVersion', 'canvas.exportVersion'} and x_canvas_import is None:
             receipt = await run_in_threadpool(history.execute, value, session=session)
         else:
@@ -366,11 +371,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return await canvas.wait_item_status(project_id, item_id, wait_seconds)
 
     @router.get('/projects/{project_id}/canvas')
-    def projection(project_id: UUID):
-        return canvas.projection(project_id)
+    def projection(project_id: UUID, active_harness: CanvasHarness = None,
+                   harness_model: CanvasHarnessModel = None):
+        return canvas.projection(project_id, active_harness=active_harness, harness_model=harness_model)
 
     @router.post('/projects/{project_id}/queries')
-    async def query(project_id: UUID, value: CreationQuery, request: Request):
+    async def query(project_id: UUID, value: CreationQuery, request: Request, active_harness: CanvasHarness = 'default',
+                    harness_model: CanvasHarnessModel = None):
         if value.projectId != project_id:
             raise ProjectError('查询不属于当前工程。')
         if value.type in {'pipeline.plan', 'pipeline.execution.get', 'pipeline.executions.list'}:
@@ -380,11 +387,17 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             if value.type == 'pipeline.plan':
                 return await executor.plan(
                     project_id, value.scope, cache_policy=value.cachePolicy, force_from_item_id=value.forceFromItemId,
+                    active_harness=active_harness, harness_model_id=harness_model,
                 )
-            if value.type == 'pipeline.executions.list':
-                return {'executions': await executor.history(project_id, value.groupId)}
-            return await executor.status(project_id, value.objectId)
-        result = await canvas.query(value, generation=generation)
+            listing = value.type == 'pipeline.executions.list'
+            executions = (await executor.history(project_id, value.groupId) if listing
+                          else [await executor.status(project_id, value.objectId)])
+            language = request.headers.get('accept-language')
+            for execution in executions:
+                for entry in (execution, *execution['steps']):
+                    entry['issue'] = localized_pipeline_issue(language, entry.get('issue'))
+            return {'executions': executions} if listing else executions[0]
+        result = await canvas.query(value, generation=generation, active_harness=active_harness, harness_model=harness_model)
         if value.type == 'receipt.get':
             return localized_receipt(request, CommandReceipt.model_validate(result))
         if value.type == 'asset.preview' and 'preview' in result:

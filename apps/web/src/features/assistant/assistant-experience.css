@@ -328,6 +328,16 @@
   .cw-assistant-panel .cw-assistant-mode-toggle > span { display: none; }
 }
 
+@container (max-width: 350px) {
+  .cw-assistant-panel .cw-mode-picker-menu { right: -43px; min-width: 0; width: min(280px, 100cqw - 40px); }
+  .cw-mode-option-copy { overflow-wrap: anywhere; }
+}
+@container (max-width: 315px) {
+  .cw-assistant-toolbar { flex-wrap: wrap; gap: 4px; }
+  .cw-assistant-toolbar-spacer { flex-basis: 100%; }
+  .cw-mode-picker { margin-inline-start: auto; }
+}
+
 .cw-plan-confirmation-card { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--chat-border); border-radius: 14px; background: var(--chat-surface); color: var(--chat-text); font-size: 13px; line-height: 1.55; }
 .cw-plan-confirmation-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--chat-muted); font-size: 11px; }
 .cw-plan-version-badge { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--chat-text); }

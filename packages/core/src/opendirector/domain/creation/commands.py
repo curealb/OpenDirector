@@ -294,6 +294,8 @@ class GroupAssemble(Contract):
         unique(self.jobIds, 'workflow job IDs')
         return self
 class PipelineStart(Contract):
+    harnessModelId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+        description='Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.')
     scope: PipelineScope = Field(description='Target canvas scope to compile and execute.')
     cachePolicy: PipelineCachePolicy = Field(default='reuse', description='Cache reuse strategy for unchanged nodes.')
     forceFromItemId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
@@ -308,6 +310,8 @@ class PipelineControl(Contract):
 
 
 class PipelineRetry(Contract):
+    harnessModelId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+        description='Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.')
     executionId: UUID = Field(description='Target settled Pipeline execution ID to retry.')
     stopOnFailure: bool = Field(default=False, description='Whether to cancel remaining pending steps after the first failure.')
     maxConcurrency: Annotated[int, Field(strict=True, ge=1, le=16)] = Field(default=4,
@@ -379,12 +383,16 @@ class SpecRestore(Contract):
     commandId: UUID = Field(description='Historical command providing the settings to restore.')
     referencePolicy: Literal['follow_current', 'pinned'] = Field(default='follow_current', description='Policy for restoring associated reference bindings.')
 
+    restoreModel: bool | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Restore the historical model. Omit when the assistant is asked to restore settings only.')
 
 class NodeVersionApply(Contract):
     itemId: UUID = Field(description='Canvas item ID.')
     asset: AssetRef = Field(description='Immutable asset version.')
     referencePolicy: Literal['follow_current', 'pinned'] = Field(default='follow_current', description='Policy for restoring associated reference bindings.')
 
+    restoreModel: bool | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Allow a historical version to replace the selected model. Set only when the user requests that model.')
 
 class SpecPromptWrite(Contract):
     specId: UUID = Field(description='Generation configuration ID.')
@@ -412,6 +420,8 @@ class ReferenceRemove(Contract):
 
 
 class GenerationSubmit(Contract):
+    harnessModelId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+        description='Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.')
     specId: UUID = Field(description='Include its current generation_spec revision in expectedVersions.',
         json_schema_extra={'x-version-object-type': 'generation_spec'})
     expectedSpecRevision: Revision = Field(description='Must match the specId revision in expectedVersions.')
@@ -681,8 +691,9 @@ def command_fingerprint(command: Command, *, order_rule: Literal['legacy', 'posi
 
 from opendirector.domain.timeline_errors import TimelineIssueCode
 
-IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_required', 'revision_conflict', 'version_required', 'role_restricted', 'canvas_run_layout_group', 'canvas_run_layout_conflict', 'canvas_run_layout_extent', 'canvas_run_layout_shared_object', 'missing_object', 'reference_invalid', 'result_not_adoptable', 'image_quality_unsupported',
-                    'h3_timeline_guides_source_limit', 'keyframe_unsupported', 'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
+IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_required', 'revision_conflict', 'version_required', 'role_restricted', 'canvas_run_layout_group', 'canvas_run_layout_conflict', 'canvas_run_layout_extent', 'canvas_run_layout_shared_object', 'missing_object', 'reference_invalid', 'result_not_adoptable', 'history_model_restore_required', 'image_input_count', 'image_quality_unsupported',
+                    'harness_text_selection_changed', 'h3_timeline_guides_source_limit', 'keyframe_unsupported',
+                    'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
                     'bigmodel_video_model', 'bigmodel_video_output', 'bigmodel_video_image',
                     'bigmodel_video_frames', 'bigmodel_video_prompt', 'bigmodel_video_cancel',
                     'openrouter_model', 'openrouter_output', 'openrouter_parameters', 'openrouter_image',
@@ -695,10 +706,14 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_r
                     'higgsfield_model', 'higgsfield_key', 'higgsfield_output', 'higgsfield_parameters', 'higgsfield_mode',
                     'higgsfield_image', 'higgsfield_format', 'higgsfield_media_size', 'higgsfield_duration',
                     'higgsfield_reference_count', 'higgsfield_reference_changed', 'higgsfield_frames', 'higgsfield_references', 'higgsfield_prompt',
+                    'sandai_model', 'sandai_key', 'sandai_mode', 'sandai_media',
                     'opendev_magi_model', 'opendev_magi_key', 'opendev_magi_prompt', 'opendev_magi_url',
                     'opendev_magi_reference_count', 'opendev_magi_local_reference', 'opendev_magi_reference_model',
+                    'harness_image_selection_changed', 'harness_settings_changed', 'harness_not_ready', 'harness_model_unavailable', 'harness_settings',
+                    'harness_catalog_timeout',
                     'capability_unavailable', 'capability_paused', 'capability_connection_changed',
-                    'capability_unsupported', 'preview_expired', 'storage_unavailable', 'submission_unknown', 'provider_error',
+                    'capability_unsupported', 'preview_expired', 'storage_unavailable', 'submission_unknown',
+                    'generation_submission_unknown', 'provider_error',
                     'audio_music_unsupported', 'audio_mode_required', 'audio_task_unsupported', 'seed_audio_base_url',
                     'audio_reference_image', 'audio_reference_audio', 'audio_reference_count', 'audio_reference_mix',
                     'audio_reference_video', 'audio_dubbing_video', 'audio_dubbing_source', 'audio_separation_video',

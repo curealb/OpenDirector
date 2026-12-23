@@ -166,7 +166,7 @@ def aspect_ratio_choices(spec):
     if kind == 'image':
         return ['auto', *_unique(ratio for ratio in spec.get('imageOutputRatios') or [] if ratio != 'auto')]
     if kind == 'video' and published is not None:
-        if video_mode in {'control', 'extend'} or (video_mode == 'edit' and spec.get('protocol') != 'higgsfield_open') or (video_mode == 'first-last' and spec.get('modelId') != 'kling-4.5-preview' and spec.get('protocol') not in {'openrouter', 'higgsfield_open', 'happywan_video', 'runninghub', 'comfyui'}):
+        if video_mode in {'control', 'extend'} or (video_mode == 'edit' and spec.get('protocol') != 'higgsfield_open') or (video_mode == 'first-last' and spec.get('modelId') != 'kling-4.5-preview' and spec.get('protocol') not in {'openrouter', 'higgsfield_open', 'sandai_magi', 'happywan_video', 'runninghub', 'comfyui'}):
             return ['auto']
         return ['auto', *list(published)]
     framed = spec.get('protocol') == 'volcengine' or bool(spec.get('dimensioned'))
@@ -247,6 +247,7 @@ def prompt_optional_with_media(spec):
     """These profiles can generate with media alone."""
     profile = spec.get('profile')
     return bool(spec.get('hasMedia')) and (profile in {'higgsfield-magi-2', 'higgsfield-kling-4.5-preview', 'runninghub'}
+        or profile == 'sandai-magi-2'
         or profile == 'happywan' and spec.get('mode') not in {'edit', 'extend'})
 
 
@@ -268,6 +269,8 @@ _CASES = (
         'kind': 'video', 'videoMode': 'first-last', 'publishedRatios': ['16:9', '9:16'],
         'protocol': 'higgsfield_open', 'dimensioned': False, 'imageOutputRatios': []}),
     ('magi2-audio-bytes', 'referenceByteLimit', {'kind': 'audio', 'audioBytes': 15 * 1024 * 1024}),
+    ('sand-frames-no-text', 'promptOptionalWithMedia', {'profile': 'sandai-magi-2', 'mode': 'first-last', 'hasMedia': True}),
+    ('sand-reference-no-text', 'promptOptionalWithMedia', {'profile': 'sandai-magi-2', 'mode': 'reference', 'hasMedia': True}),
     ('magi2-media-prompt-optional', 'promptOptionalWithMedia', {'profile': 'higgsfield-magi-2', 'hasMedia': True}),
     ('magi2-text-prompt-required', 'promptOptionalWithMedia', {'profile': 'higgsfield-magi-2', 'hasMedia': False}),
     ('other-model-prompt-required', 'promptOptionalWithMedia', {'profile': 'minimax-h3-official', 'hasMedia': True}),
@@ -449,7 +452,7 @@ export function aspectRatioChoices(input: {
     ];
   }
   if (input.kind === "video" && input.publishedRatios != null) {
-    if (input.videoMode === "control" || (input.videoMode === "edit" && input.protocol !== "higgsfield_open") || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
+    if (input.videoMode === "control" || (input.videoMode === "edit" && input.protocol !== "higgsfield_open") || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "sandai_magi" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
     return ["auto", ...input.publishedRatios];
   }
   const framed = input.protocol === "volcengine" || input.dimensioned;
@@ -570,6 +573,7 @@ export function promptOptionalWithMedia(input: {
   readonly hasMedia: boolean;
 }): boolean {
   return input.hasMedia && (input.profile === "higgsfield-magi-2" || input.profile === "higgsfield-kling-4.5-preview" || input.profile === "runninghub" ||
+    input.profile === "sandai-magi-2" ||
     (input.profile === "happywan" && input.mode !== "edit" && input.mode !== "extend"));
 }
 

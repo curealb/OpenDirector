@@ -3,11 +3,14 @@
 import asyncio
 from base64 import b64decode
 import json
+from io import BytesIO
 import os
 from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+
+from PIL import Image
 
 from opendirector.agent import native
 from opendirector.agent.process import terminate
@@ -23,9 +26,8 @@ async def resolve_model(runtime, model):
     """
     if runtime != 'codex' or model:
         return model
-    from opendirector.agent.catalog import model_choices
-    choices = await model_choices('codex')
-    return next((item['id'] for item in choices if item.get('isDefault')), None)
+    from opendirector.agent.catalog import codex_default_choice
+    return (await codex_default_choice()).get('id')
 
 
 async def prepare_model(selection):
@@ -73,6 +75,22 @@ def cli_args(runtime):
     raise ProjectError('提示词优化需要可直接运行的 Agent CLI，请检查安装。', 503, code='prompt_optimization_cli')
 
 
+def stage_codex_image(work: Path, number: int, url: str) -> Path:
+    header, encoded = url.split(',', 1)
+    data = b64decode(encoded, validate=True)
+    if header == 'data:image/jpeg;base64':
+        path = work / f'reference-{number}.jpg'
+    else:
+        path = work / f'reference-{number}.png'
+        if header != 'data:image/png;base64':
+            with Image.open(BytesIO(data)) as image:
+                image.thumbnail((2048, 2048))
+                image.convert('RGBA').save(path, 'PNG')
+            return path
+    path.write_bytes(data)
+    return path
+
+
 def codex_input(args, work, parts):
     text = []
     images = 0
@@ -81,14 +99,33 @@ def codex_input(args, work, parts):
             text.append(part['text'])
             continue
         images += 1
-        file = work / f'reference-{images}.jpg'
-        file.write_bytes(b64decode(part['image_url']['url'].split(',', 1)[1], validate=True))
+        file = stage_codex_image(work, images, part['image_url']['url'])
         args += ['--image', str(file)]
         text.append(f'[Attached image {images}]')
     return '\n\n'.join(text)
 
 
-async def rewrite(runtime, model, thinking, messages):
+def _claude_result(records):
+    result = next((row for row in reversed(records) if row.get('type') == 'result'), {})
+    if result.get('subtype') != 'success' or result.get('is_error'):
+        return ''
+    text = result.get('result')
+    if not isinstance(text, str) or not text.strip():
+        return ''
+    message_id = None
+    parts = []
+    for row in records:
+        if row.get('type') != 'assistant' or not isinstance(row.get('message'), dict):
+            continue
+        current = row['message'].get('id')
+        if not current or current != message_id:
+            parts.clear()
+            message_id = current
+        parts.extend(event['text'] for event in native.text_events('claude', row) if event['type'] == 'delta')
+    return ''.join(parts) if parts and text == parts[-1] else text
+
+
+async def rewrite(runtime, model, thinking, messages, *, before_dispatch=None, on_model=None, timeout=None):
     args = cli_args(runtime)
     model = await resolve_model(runtime, model)
     rules, user = (message['content'] for message in messages)
@@ -137,13 +174,17 @@ async def rewrite(runtime, model, thinking, messages):
             if model:
                 args += ['--model', model]
             data = codex_input(args, work, parts)
+            if before_dispatch is not None and any(part['type'] == 'image_url' for part in parts):
+                await before_dispatch()
             args += ['--', '-']
         else:
             args += ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
                     '--no-session-persistence', '--tools', '', '--strict-mcp-config',
-                    '--mcp-config', json.dumps({'mcpServers': servers}), '--setting-sources', '', '--system-prompt', rules]
+                    '--mcp-config', json.dumps({'mcpServers': servers}), '--system-prompt', rules]
             if video:
-                args += ['--allowedTools', 'mcp__workshop_video__inspect_clip']
+                args += ['--setting-sources', '', '--allowedTools', 'mcp__workshop_video__inspect_clip']
+            else:
+                args += ['--setting-sources', 'user', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands']
             if thinking != 'auto':
                 args += ['--effort', thinking]
             if model:
@@ -152,36 +193,81 @@ async def rewrite(runtime, model, thinking, messages):
                 'type': 'base64', 'media_type': 'image/jpeg', 'data': part['image_url']['url'].split(',', 1)[1]
             }} for part in parts]
             data = json.dumps({'type': 'user', 'message': {'role': 'user', 'content': content}}, ensure_ascii=False)
+        process = None
+        dispatched = False
         try:
-            process = await asyncio.create_subprocess_exec(*args, cwd=work, env=env,
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
-        except OSError as error:
-            raise ProjectError('提示词优化需要可直接运行的 Agent CLI，请检查安装。', 503,
-                code='prompt_optimization_cli') from error
-        try:
-            output, _ = await process.communicate((data + '\n').encode())
-            if process.returncode != 0:
-                if runtime == 'codex':
-                    for line in output.splitlines():
-                        try:
-                            event = json.loads(line)
-                        except (ValueError, UnicodeError):
-                            continue
-                        if isinstance(event, dict) and event.get('type') == 'error' and isinstance(event.get('message'), str):
-                            if 'model is not supported when using Codex with a ChatGPT account' in event['message']:
-                                raise ProjectError('所选模型不支持当前 Codex 登录账户。', 409,
-                                                   code='prompt_optimization_cli_model')
-                raise ProjectError('右侧 Agent 的 CLI 未完成提示词优化，请检查模型和登录。', 502, code='prompt_optimization_cli')
-            if video and not (work / 'clip-inspected').is_file():
-                raise ProjectError('Harness 未读取完整片段的画面序列。', 502, code='prompt_optimization_cli')
-            records = [json.loads(line) for line in output.splitlines() if line.strip()]
-            if runtime == 'codex' and any(row.get('type') == 'turn.completed' for row in records):
-                return next((row['item']['text'] for row in reversed(records)
-                    if row.get('type') == 'item.completed' and row['item']['type'] == 'agent_message'), '')
-            if runtime == 'claude':
-                return next((row['result'] for row in reversed(records)
-                    if row.get('type') == 'result' and row.get('subtype') == 'success'), '')
-            return ''
+            async with asyncio.timeout(timeout):
+                try:
+                    process = await asyncio.create_subprocess_exec(*args, cwd=work, env=env,
+                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=64 * 1024 * 1024)
+                except OSError as error:
+                    raise ProjectError('提示词优化需要可直接运行的 Agent CLI，请检查安装。', 503,
+                        code='prompt_optimization_cli') from error
+                if before_dispatch is not None:
+                    await before_dispatch()
+                dispatched = True
+                process.stdin.write((data + '\n').encode())
+                process.stdin.close()
+                records = await _read_turn(process, runtime, on_model)
+        except TimeoutError as error:
+            if dispatched:
+                raise
+            raise ProjectError('Harness 启动超时，尚未发送生成请求。', 502, code='harness_request_failed') from error
         finally:
-            await terminate(process, group=True)
+            if process is not None:
+                await terminate(process, group=True)
+        if video and not (work / 'clip-inspected').is_file():
+            raise ProjectError('Harness 未读取完整片段的画面序列。', 502, code='prompt_optimization_cli')
+        if runtime == 'codex' and any(row.get('type') == 'turn.completed' for row in records):
+            for row in reversed(records):
+                item = row.get('item')
+                if (row.get('type') == 'item.completed' and isinstance(item, dict)
+                        and item.get('type') == 'agent_message' and isinstance(item.get('text'), str)):
+                    return item['text']
+        if runtime == 'claude':
+            return _claude_result(records)
+        return ''
+
+
+async def _read_turn(process, runtime, on_model):
+    records = []
+    model_rejected = False
+    while True:
+        try:
+            line = await process.stdout.readline()
+        except (OSError, ValueError) as error:
+            raise ProjectError('生成请求的提交结果不明。', 502, code='harness_connection_lost') from error
+        if not line:
+            break
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        records.append(event)
+        event_type = event.get('type')
+        native.check_cli_login(runtime, event)
+        if on_model and (reported := native.reported_model(runtime, event)):
+            on_model(reported)
+        if runtime == 'codex' and native.codex_terminal_failure(event) == 'harness_quota':
+            raise ProjectError('模型账户余额或套餐额度不足。', 409, code='harness_quota')
+        if runtime == 'codex' and event_type in {'error', 'turn.failed'}:
+            error = event.get('error')
+            detail = error.get('message') if isinstance(error, dict) else error
+            if 'model is not supported when using Codex with a ChatGPT account' in str(event.get('message') or detail):
+                model_rejected = True
+        if native.cli_turn_failed(event):
+            if model_rejected:
+                break
+            raise ProjectError('Harness 未能完成此请求，请检查登录与工具设置。', 502, code='harness_request_failed')
+        completed = (event_type == 'turn.completed' if runtime == 'codex' else
+                     event_type == 'result' and event.get('subtype') == 'success' and not event.get('is_error'))
+        if completed:
+            return records
+    if model_rejected:
+        raise ProjectError('所选模型不支持当前 Codex 登录账户。', 409, code='prompt_optimization_cli_model')
+    raise ProjectError('生成请求的提交结果不明。', 502, code='harness_connection_lost')

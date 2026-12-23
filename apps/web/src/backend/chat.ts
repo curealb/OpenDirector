@@ -165,6 +165,7 @@ export interface ChatDraft {
   thinking: Thinking;
   builtinModelThinking?: Record<string, Thinking>;
   modelSelections: ModelSelections;
+  automaticImageSelection?: boolean;
   runtime?: AgentRuntime;
   runtimeModel?: string | null;
   harnessModels?: Partial<
@@ -231,6 +232,7 @@ export interface ChatRequest {
   assets: string[];
   thinking: Thinking;
   modelSelections: ModelSelections;
+  automaticImageSelection?: boolean;
   runtime?: AgentRuntime;
   runtimeModel?: string | null;
   skills?: string[];

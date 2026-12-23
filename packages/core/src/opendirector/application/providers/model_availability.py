@@ -51,6 +51,8 @@ class RequestOperation:
 
 def requests_for(config, *, inputs=None):
     """Only the protocols this application actually sends, including music."""
+    if config.get('connectionType') == 'harness':
+        return []
     kind, protocol = config['kind'], config.get('protocol', 'openai')
     def request(operation, profile, suffix, output):
         return RequestOperation(operation, profile, urlsplit(endpoint(config['url'], suffix)).path, output,
@@ -202,13 +204,14 @@ class ModelAvailability:
         self.probe = probe or CapabilityProbe()
 
     def prepare(self, config, *, manual=False):
-        self.probe.query(config, manual=manual)
+        if config.get('connectionType') != 'harness':
+            self.probe.query(config, manual=manual)
         return identity(config)
 
     def prepare_many(self, configs):
         """Check one acceptance's dependencies within a shared query budget."""
         configs = list(configs)
-        self.probe.query_many(configs)
+        self.probe.query_many([config for config in configs if config.get('connectionType') != 'harness'])
         return [identity(config) for config in configs]
 
     def assert_identity(self, config, prepared):
@@ -387,7 +390,7 @@ class ModelAvailability:
     def require(self, config, request, prepared=None):
         if prepared is not None:
             self.assert_identity(config, prepared)
-        if request is None:
+        if request is None or config.get('connectionType') == 'harness':
             return
         decision = self.decision(config, request)
         if decision['status'] == 'unavailable':

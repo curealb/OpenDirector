@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import {
+  rememberedHarnessModel,
   rememberAgentSelection,
   restoreAgentSelection,
+  separateApiModelSelection,
   builtinThinking,
+  mediaPreference,
   preferredMediaModel,
   rememberMediaSelection,
 } from "../../../apps/web/src/features/assistant/agentPreferences.ts";
@@ -57,6 +60,94 @@ import {
     return {conversationId, messages: [], draft: "保留输入", assets: [], thinking: "auto",
       modelSelections: {agent: null, image: "image-model", video: null, audio: null}};
   }
+
+  test("restoring older drafts clears API config IDs copied to CLI preferences", () => {
+    const apiId = "f9fe61de-58e2-472e-a969-3f618eabca93";
+    const legacy: Conversation = { ...draft(), runtime: "codex", runtimeModel: apiId,
+      modelSelections: { agent: apiId }, harnessModels: { codex: apiId, claude: "last-sonnet" } };
+    const local = storage();
+    rememberAgentSelection("old", legacy, local);
+
+    for (const restored of [restoreAgentSelection("old", legacy, storage()), restoreAgentSelection("new", draft(), local)]) {
+      assert.equal(restored.modelSelections.agent, apiId);
+      assert.equal(restored.runtimeModel, null);
+      assert.equal(rememberedHarnessModel(restored, "codex"), null);
+      assert.equal(rememberedHarnessModel(restored, "claude"), "last-sonnet");
+    }
+
+    const chosen = restoreAgentSelection("old", { ...legacy, runtimeModel: "explicit-codex" }, storage());
+    assert.equal(rememberedHarnessModel(chosen, "codex"), "explicit-codex");
+    assert.equal(rememberedHarnessModel({ ...chosen, harnessModels: { codex: null } }, "codex"), null);
+  });
+
+  test("a previously selected API configuration is recovered using the model catalogue", () => {
+    const previousApi = "398c7665-f463-417c-bf18-e9c52549956c";
+    const currentApi = "58045188-e04d-434c-8c13-185778c9342d";
+    const unavailableCli = "2f086290-7d05-4a2c-8f2a-f254ee02c49c";
+    const saved: Conversation = { ...draft(), runtime: "codex", runtimeModel: previousApi,
+      modelSelections: { agent: currentApi }, harnessModels: { codex: previousApi, claude: unavailableCli } };
+    const restored = separateApiModelSelection(restoreAgentSelection("project", saved, storage()), [
+      { id: previousApi, kind: "agent", connectionType: "api" },
+      { id: currentApi, kind: "agent", connectionType: "api" },
+    ]);
+    assert.equal(restored.modelSelections.agent, currentApi);
+    assert.equal(restored.runtimeModel, null);
+    assert.equal(rememberedHarnessModel(restored, "codex"), null);
+    assert.equal(rememberedHarnessModel(restored, "claude"), unavailableCli);
+  });
+
+  test("automatic Codex defaults expire but a picker selection persists", () => {
+    const codex = "codex-image";
+    const api = [{id: "configured-api"}];
+    const local = storage();
+    assert.equal(preferredMediaModel("p", "thread", "image", api, local, codex, true), undefined);
+    rememberMediaSelection("p", "thread", "image", codex, local);
+    assert.equal(preferredMediaModel("p", "thread", "image", api, local, codex, true), codex);
+  });
+
+  test("an old conversation without selection provenance follows available defaults unless its picker was used", () => {
+    const local = storage();
+    const api = [{id: "replacement"}];
+    assert.deepEqual(mediaPreference("p", "old", "image", api, local, "retired"), {id: undefined, automatic: true});
+    assert.deepEqual(mediaPreference("p", "old", "image", api, local, "replacement"), {id: "replacement", automatic: true});
+    rememberMediaSelection("p", "old", "image", "retired", local);
+    assert.deepEqual(mediaPreference("p", "old", "image", api, local, "retired"), {id: "retired", automatic: false});
+  });
+
+  test("a saved Codex image choice survives discovery even when browser storage is unavailable", () => {
+    const codex = "codex-image";
+    const api = [{ id: "api-image" }];
+    const local = storage();
+    rememberMediaSelection("other", "thread-b", "image", api[0].id, local);
+    assert.equal(preferredMediaModel("p", "thread-a", "image", api, local, codex, false), codex);
+    const blocked = { ...local, getItem(): string { throw new Error("blocked"); } };
+    assert.equal(preferredMediaModel("p", "thread-a", "image", api, blocked, codex, false), codex);
+    rememberMediaSelection("p", "thread-a", "image", api[0].id, local);
+    assert.equal(preferredMediaModel("p", "thread-a", "image", api, local, codex, false), api[0].id);
+  });
+
+  test("an unavailable explicit image choice never silently moves to a different provider", () => {
+    const local = storage();
+    const fallback = [{id: "codex-image"}];
+    assert.deepEqual(mediaPreference("p", "t", "image", [], local, "deleted", false),
+      { id: "deleted", automatic: false });
+    assert.equal(preferredMediaModel("p", "t", "image", fallback, local, "deleted", false), "deleted");
+    assert.equal(preferredMediaModel("p", "t", "image", fallback, local, "deleted", true), undefined);
+    rememberMediaSelection("p", "t", "image", "deleted", local);
+    assert.equal(preferredMediaModel("p", "t", "image", fallback, local), "deleted");
+  });
+
+  test("ordinary defaults follow the last valid choice until a conversation makes its own selection", () => {
+    const local = storage();
+    const options = [{ id: "auto" }, { id: "explicit" }];
+    for (const kind of ["image", "video", "audio"] as const) {
+      rememberMediaSelection("p", "thread-a", kind, "explicit", local);
+      assert.equal(preferredMediaModel("q", "thread-b", kind, options, local, "auto", true), "explicit");
+      rememberMediaSelection("q", "thread-b", kind, "deleted", local);
+      assert.equal(preferredMediaModel("q", "thread-b", kind, options, local, "deleted"), kind === "image" ? "deleted" : undefined);
+      assert.equal(preferredMediaModel("q", "thread-b", kind, options, local, "auto"), kind === "image" ? "deleted" : "auto");
+    }
+  });
 
   test("Agent Preferences — draft", () => {
     // refresh restores the selected harness and each harness's model before server autosave
@@ -338,6 +429,8 @@ import {
   });
 
   test("draftOf strips revision, activeTurnId, and messages for strict draft endpoints", () => {
+    assert.equal(draftOf(conversation({ automaticImageSelection: true })).automaticImageSelection, true);
+    assert.equal(draftOf(conversation({ automaticImageSelection: false })).automaticImageSelection, false);
     const payload = draftOf(conversation({ activeTurnId: "turn-1", revision: 72 }));
     assert.ok(!("activeTurnId" in payload));
     assert.ok(!("revision" in payload));

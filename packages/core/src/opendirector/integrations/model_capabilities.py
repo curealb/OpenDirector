@@ -108,7 +108,7 @@ async def read_service_models(config, transport=None):
     if config.get('protocol') in {'bailian_image', 'bailian_audio'} or (
             config.get('kind') == 'agent' and bailian.is_bailian_url(config.get('url'))):
         return await _bailian_native_models(config, transport)
-    if config.get('protocol') == opendev_magi.PROTOCOL:
+    if config.get('protocol') in {opendev_magi.PROTOCOL, opendev_magi.SAND_PROTOCOL}:
         return [{'id': opendev_magi.MODEL, 'videoCapabilities': higgsfield.magi2_capabilities()}]
     if config.get('protocol') == 'higgsfield_open':
         return [{'id': higgsfield.MODEL, 'videoCapabilities': higgsfield.magi2_capabilities()},

@@ -19,6 +19,8 @@ def image_outputs(config, profile):
         return [dict(aspectRatio='1:1', size='2048x2048')]
     if profile == 'vllm-omni-moss-image':
         return [dict(aspectRatio='1:1', size=size) for size in ('512x512', '1024x1024')]
+    if profile == 'harness':
+        return [dict(aspectRatio='auto', size='auto')]
     if profile == OPENROUTER_IMAGE_PROFILE:
         return [dict(aspectRatio=ratio, size=size) for ratio, size in OPENROUTER_IMAGE_OUTPUTS]
     if profile == 'bigmodel-glm-image':

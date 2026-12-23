@@ -13,6 +13,7 @@ export const settings = {
   "settings.workspaceHint": "工程、素材和业务数据保存在这里。推理环境默认位于其 .opendirector/local-inference 子目录。请选择可信的私人目录。重启后切换工程列表，应用配置和密钥仍保留在原处。",
   "settings.folderPath": "当前位置",
   "settings.folderPlaces": "位置",
+  "settings.folderDrives": "切换磁盘",
   "settings.folderHome": "个人文件夹",
   "settings.folderSystem": "系统磁盘",
   "settings.folderVolumes": "其他磁盘",

@@ -12,6 +12,7 @@ export const settings = {
   "settings.workspaceHint": "Projects, assets and project data live here. Inference environments default to the .opendirector/local-inference subfolder. Choose a trusted private folder. Restart to switch projects. App settings and credentials stay in place.",
   "settings.folderPath": "Current folder",
   "settings.folderPlaces": "Locations",
+  "settings.folderDrives": "Switch drive",
   "settings.folderHome": "Home",
   "settings.folderSystem": "System drive",
   "settings.folderVolumes": "Other drives",

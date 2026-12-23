@@ -24,6 +24,7 @@ const protocolLabels: Record<string, MessageKey> = {
   kling_video: "models.protocolOption.klingVideo",
   higgsfield_open: "models.protocolOption.higgsfieldOpen",
   openrouter: "models.protocolOption.openrouterVideo",
+  sandai_magi: "models.protocolOption.sandMagi",
   opendev_magi: "models.protocolOption.opendevMagi",
   bigmodel_video: "models.protocolOption.bigmodelVideo",
   volcengine: "models.protocolOption.volcengine",

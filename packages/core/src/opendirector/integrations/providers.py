@@ -25,7 +25,7 @@ from opendirector.integrations.runninghub import RunningHubGeneration
 from opendirector.integrations.kling_video import KlingVideoGeneration
 from opendirector.integrations.happywan_video import HappyWanVideoGeneration
 from opendirector.integrations.higgsfield_open import HiggsfieldOpenGeneration
-from opendirector.integrations.opendev_magi import OpenDevMagiGeneration
+from opendirector.integrations.opendev_magi import OpenDevMagiGeneration, SandMagiGeneration
 from opendirector.integrations.bigmodel_video import BigModelVideoGeneration
 from opendirector.integrations.openrouter import OpenRouterGeneration
 from opendirector.integrations.vllm_omni import VllmOmniGeneration, download_omni_video, _continuation_failure, _missing_latents, _upload, continuation_rejection, timeline_guide_parts, reference_upload
@@ -68,6 +68,7 @@ class GenerationProviders(VolcengineGeneration):
         self.runninghub = RunningHubGeneration(store, transport, poll_interval, retry_delays)
         self.kling_video = KlingVideoGeneration(store, transport, poll_interval, retry_delays)
         self.higgsfield_open = HiggsfieldOpenGeneration(store, transport, poll_interval, retry_delays)
+        self.sandai_magi = SandMagiGeneration(store, transport, 10, (10, 10))
         self.opendev_magi = OpenDevMagiGeneration(store, transport, 5, (5, 5))
         self.vllm_omni = VllmOmniGeneration(store, transport, poll_interval, retry_delays)
         self.comfyui = ComfyLocalGeneration(store, transport, poll_interval)
@@ -85,6 +86,8 @@ class GenerationProviders(VolcengineGeneration):
     def _profile_adapter(self, config):
         if config and config.get('protocol') == 'openrouter':
             return self.openrouter
+        if config and config.get('protocol') == 'sandai_magi':
+            return self.sandai_magi
         if config and config.get('protocol') == 'opendev_magi':
             return self.opendev_magi
         if config and config.get('protocol') == 'comfyui':
@@ -242,8 +245,8 @@ class GenerationProviders(VolcengineGeneration):
             return result.suffix, result.data
         if config.get('protocol') == 'higgsfield_open':
             return await self.higgsfield_open.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
-        if config.get('protocol') == 'opendev_magi':
-            return await self.opendev_magi.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
+        if config.get('protocol') in {'opendev_magi', 'sandai_magi'}:
+            return await self._profile_adapter(config).generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
         if input_rules(config)['profile'] == 'bigmodel-glm-image':
             prepared = await asyncio.to_thread(generation_references, self.store, task, config)
             width, height = map(int, task['parameters']['size'].split('x'))
@@ -425,8 +428,8 @@ class GenerationProviders(VolcengineGeneration):
             data, meta['name'], melody_only=params['score_mode'] == 'melody'))
 
     async def cancel(self, config, external_id, *, recovery_cache=None):
-        if config.get('protocol') == 'opendev_magi':
-            return await self.opendev_magi.cancel(config, external_id)
+        if config.get('protocol') in {'opendev_magi', 'sandai_magi'}:
+            return await self._profile_adapter(config).cancel(config, external_id)
         if config.get('protocol') == 'higgsfield_open':
             return await self.higgsfield_open.cancel(config, external_id, recovery_cache=recovery_cache)
         adapter = self._profile_adapter(config)

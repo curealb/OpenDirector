@@ -928,6 +928,7 @@
       seek(t, false);
     }
 
+    if (opts.waitForPaint === false) return true;
     const singleRaf = Boolean(opts.singleRaf) && !videoSought && imgs.length === 0;
     if (singleRaf) {
       await new Promise((r) => requestAnimationFrame(r));
@@ -1816,7 +1817,7 @@
   }
 
   async function inspectFrame(t, opts = {}) {
-    await seekAndReady(t, { singleRaf: Boolean(opts.singleRaf) });
+    await seekAndReady(t, { singleRaf: Boolean(opts.singleRaf), waitForPaint: opts.waitForPaint });
     const sampleT = clamp(t, 0, curDuration);
     const stageRect = stage.getBoundingClientRect();
     const sx = stageRect.width > 0 ? (BOOT.baseWidth || 1920) / stageRect.width : 1;

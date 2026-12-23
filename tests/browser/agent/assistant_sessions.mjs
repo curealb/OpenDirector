@@ -743,6 +743,13 @@ test("assistant_sessions", async () => {
       value.decisions?.some((decision) => decision.status === "waiting_input") && !value.activeTurnId,
       "Wait for the first session to release its turn");
     const question = deciding.decisions.find((decision) => decision.status === "waiting_input");
+    const openLivePreview = async () => {
+      const tab = await context.newPage();
+      await tab.goto(`${base}/projects/${projectId}`);
+      await tab.locator('[data-edit-mode="preview"]').waitFor();
+      await tab.getByTestId("workspace-mode-agent").click();
+      return tab;
+    };
     const verifyPreview = async (stateSelector) => {
       for (const locale of ["zh-CN", "en-US"]) {
         const preview = await browser.newPage({ locale, viewport: { width: 1440, height: 1000 } });
@@ -869,9 +876,16 @@ test("assistant_sessions", async () => {
     assert.equal(await editor.isEditable(), false);
     await page.keyboard.type("extra");
     await expectComposer(customAnswer);
+    const answeringPreview = await openLivePreview();
+    const previewStatus = status => answeringPreview.locator(
+      `[data-question-summary-card="${question.requestId}"][data-decision-status="${status}"]`);
+    await previewStatus("waiting_input").waitFor();
+    const beforeAnswer = await api(path);
     const response = await answerRoute.fetch();
     const answerReceipt = await response.json();
     assert.equal(answerReceipt.status, "answer_saved");
+    await previewStatus("answer_saved").waitFor();
+    await answeringPreview.close();
     assert.equal(answerReceipt.task.conversationId, deciding.conversationId);
     assert.equal(answerReceipt.decision.answers[0].customText, customAnswer);
     assert.equal((await api(path)).draft, normalDraft);
@@ -885,6 +899,12 @@ test("assistant_sessions", async () => {
       if (request.url().includes("/assistant/continuations/")) unexpectedStarts.push(request.url());
     };
     page.on("request", observe);
+    const activating = Promise.withResolvers();
+    const pollPath = conversation => "**" + path + "/conversations/" + conversation.conversationId;
+    await page.route(pollPath(deciding) + "/activate", route => activating.resolve(route), { times: 1 });
+    await history.click();
+    await answeringSession.click();
+    const activation = await activating.promise;
     const answerDelivered = page.waitForResponse((response) => answersPattern.test(response.url()));
     await answerRoute.fulfill({ response });
     await (await answerDelivered).finished();
@@ -897,9 +917,13 @@ test("assistant_sessions", async () => {
     assert.equal(await card.count(), 0);
     assert.deepEqual(unexpectedStarts, []);
     page.off("request", observe);
-    await history.click();
-    await answeringSession.click();
+    await page.route(pollPath(deciding), route => route.fulfill({ status: 503 }), { times: 1 });
+    const refresh = page.waitForResponse(pollPath(deciding));
+    await activation.fulfill({ response: await activation.fetch(), json: beforeAnswer });
+    assert.equal((await refresh).status(), 503);
     await expectComposer(normalDraft);
+    await card.locator(".cw-question-continue-button").waitFor();
+    assert.equal((await api(path)).conversationId, deciding.conversationId);
     await verifyPreview(`[data-question-summary-card="${question.requestId}"][data-decision-status="answer_saved"]`);
     for (const layoutMode of ["canvas", "agent"]) {
       await selectWorkspaceMode(layoutMode);
@@ -1057,9 +1081,7 @@ test("assistant_sessions", async () => {
     await history.click();
     await picker.locator(".cw-assistant-session-row").first().waitFor();
     const panelBox = await panel.boundingBox();
-    for (const control of await panel
-      .locator(".cw-assistant-header button")
-      .all()) {
+    for (const control of [...await panel.locator(".cw-assistant-header button").all(), mode, send]) {
       const box = await control.boundingBox();
       assert.ok(
         box.x >= panelBox.x && box.x + box.width <= panelBox.x + panelBox.width,
@@ -1427,7 +1449,6 @@ test("assistant_sessions", async () => {
     assert.equal(kept.tasks[0].plan.steps[0].operationId, partialTask.plan.steps[0].operationId);
     assert.equal(kept.tasks[0].plan.steps[1].content, "检查 8 秒结尾的署名");
     assert.equal(kept.tasks[0].plan.steps[1].kind, "inspection");
-    const pollPath = conversation => "**" + path + "/conversations/" + conversation.conversationId;
     const checkJobRefresh = async (snapshot, outcome = "completed", newer, changeInputs = false) => {
       const withJob = structuredClone(snapshot);
       const retained = withJob.tasks[0];
@@ -1579,9 +1600,15 @@ test("assistant_sessions", async () => {
     assert.equal(await panel.locator(".cw-question-continue-button").count(), 0);
     await verifyPreview(`[data-plan-confirmation-card="${interruptedPlan.taskId}"]`);
     await checkJobRefresh(stoppedAnswer);
+    const idlePreview = await openLivePreview();
+    const previewPlan = task => idlePreview.locator(
+      `[data-plan-confirmation-card="${task.taskId}"][data-plan-revision="${task.planRevision}"]`);
+    await previewPlan(interruptedPlan).waitFor();
+    await idlePreview.route(pollPath(stoppedAnswer), route => route.fulfill({ status: 503 }), { times: 1 });
     await adjust.click();
     await revisionForm.locator("select").selectOption("keep");
     await loseSaveResponse(200);
+    await previewPlan({ ...interruptedPlan, planRevision: interruptedPlan.planRevision + 1 }).waitFor();
     await confirmPlan.waitFor();
     assert.equal(await mode.getAttribute("data-mode"), "ask");
     assert.equal(await unsaved.count(), 0);
@@ -1598,6 +1625,10 @@ test("assistant_sessions", async () => {
     assert.equal(recoveredPlan.planRevision, interruptedPlan.planRevision + 1);
     assert.equal(recoveredPlan.plan.steps[0].operationId, interruptedPlan.plan.steps[0].operationId);
     assert.deepEqual(recoveredPlan.acceptedReceipts, interruptedPlan.acceptedReceipts);
+    let previewReads = 0;
+    idlePreview.on("request", request => {
+      if (request.url().endsWith("/assistant/conversations/" + stoppedAnswer.conversationId)) previewReads++;
+    });
 
     await selectWorkspaceMode("agent");
     await create.click();
@@ -1619,6 +1650,8 @@ test("assistant_sessions", async () => {
     const pendingQuestions = await waitForConversation((state) => !state.activeTurnId &&
       state.decisions?.filter((item) => item.status === "waiting_input").length === 2, "Keep both questions pending");
     const [earlier, later] = pendingQuestions.decisions;
+    assert.equal(previewReads, 0, "Runs in another chat must not refresh the idle preview");
+    await idlePreview.close();
     assert.notEqual(earlier.taskId, later.taskId);
     const reopen = async (item, draft) => {
       await panel.locator(`button[data-question-summary-card="${item.requestId}"]`).click();
@@ -1634,10 +1667,7 @@ test("assistant_sessions", async () => {
     await collapse.click();
     await reopen(earlier, earlierDraft);
     await reopen(later, customAnswer);
-    const livePreview = await context.newPage();
-    await livePreview.goto(`${base}/projects/${projectId}`);
-    await livePreview.locator('[data-edit-mode="preview"]').waitFor();
-    await livePreview.getByTestId("workspace-mode-agent").click();
+    const livePreview = await openLivePreview();
     const previewChat = livePreview.locator("#canvas-assistant");
     const previewQuestion = `[data-question-summary-card="${later.requestId}"]`;
     await previewChat.locator(`${previewQuestion}[data-decision-status="waiting_input"]`).waitFor();

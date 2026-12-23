@@ -23,6 +23,7 @@ import {
   hasImplicitTextPrompt,
   isGenerationModel,
   serviceGenerationSettings,
+  serviceVideoSettings,
   type ModelConfig,
   canvasReferenceRole,
   MUSIC_SECONDS,
@@ -580,6 +581,24 @@ import { sameJsonValue } from "../../../apps/web/src/backend/sameJsonValue.ts";
         backendReferences(video({ videoMode: "reference" }), [depth], fasth3).map((item) => item.role),
         ["reference"],
       );
+    }
+    {
+      const model = { ...config("video", {
+        profile: "sandai-magi-2", allowedKinds: ["text", "image", "video", "audio"], maxImages: 10,
+        maxVideos: 5, maxAudios: 5, videoModes: ["first_frame", "reference"], frameRoles: ["first_frame", "last_frame"],
+      }), protocol: "sandai_magi" as const };
+      const image = media("image");
+      const settings = video({ videoMode: "first-last", prompt: "", modelConfigId: model.id, firstFrameNodeId: image.id });
+      assert.equal(serviceVideoSettings(settings, model, [image]).videoMode, "first-last");
+      assert.equal(backendBlocker(settings, [image], [model]), null);
+      const reference = { ...settings, videoMode: "reference" as const, firstFrameNodeId: undefined };
+      assert.equal(backendBlocker(reference, [image], [model]), null);
+      assert.equal(backendBlocker({ ...reference, referenceMediaUrls: [
+        { kind: "audio", url: "https://example.org/music.mp3" },
+      ] }, [], [model]), null);
+      assert.ok(backendBlocker(reference, [], [model]));
+      assert.ok(backendBlocker({ ...settings, firstFrameNodeId: undefined, lastFrameNodeId: image.id }, [image], [model]));
+      assert.ok(backendBlocker({ ...settings, referenceMediaUrls: [{ kind: "image", url: "https://example.org/a.png" }] }, [image], [model]));
     }
     // OpenDev local images require upload credentials and share the linked-image budget
     {

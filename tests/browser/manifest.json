@@ -1,6 +1,12 @@
 {
   "scripts": [
     {
+      "file": "providers/folder_picker.mjs",
+      "lanes": ["gate"],
+      "previewSafe": true,
+      "note": "Route-mocked folder settings and browse: bilingual project/model folder pickers, keyboard/mouse drive switching and selection, Cancel/Escape unchanged values, 360/480px narrow windows and deep paths. No host folders touched."
+    },
+    {
       "file": "ci/nextlabs_upload.mjs",
       "lanes": [
         "manual"
@@ -298,6 +304,12 @@
         "gate"
       ],
       "note": "First launch: workspace mode, assistant prerequisite, task-specific model setup and direct access to examples."
+    },
+    {
+      "file": "agent/assistant_harness_selection.mjs",
+      "previewSafe": true,
+      "lanes": ["gate"],
+      "note": "The assistant retains a selected Codex image source during readiness and a scoped catalog refresh, including verification expiry. Uses only local fixture responses."
     },
     {
       "file": "canvas/first_run_harness_without_model.mjs",

@@ -3,7 +3,7 @@ import { ModelLogo } from "../providers/ModelLogo";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { CanvasIcon as Icon } from "../canvas/CanvasIcon";
 import type { ModelConfig, ModelKind } from "../../backend/rules";
-import { isGenerationModel } from "../../backend/rules";
+import { isGenerationModel, modelLabel } from "../../backend/rules";
 import type { InteractionMode, ModelSelections } from "../../backend/chat";
 import { useT } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
@@ -28,11 +28,12 @@ function modelOptions(models: ModelConfig[], kind: ModelKind) {
     const duplicate = options.some(
       (item) => item.id !== model.id && item.modelId === model.modelId,
     );
+    const label = model.connectionType === "harness" ? modelLabel(model) : model.modelId;
     return {
       id: model.id,
       modelId: model.modelId,
       localDeployment: model.localDeployment,
-      label: duplicate ? `${model.modelId} · ${host}` : model.modelId,
+      label: duplicate ? `${label} · ${host}` : label,
       description: [modelDescription(model), host].filter(Boolean).join(" · "),
     };
   });
@@ -50,6 +51,7 @@ export function ModelPicker({
   onConfigure,
   disabled,
   includeAgent = true,
+  harnessChecking = false,
   onStartLocal,
 }: {
   models: ModelConfig[];
@@ -58,6 +60,7 @@ export function ModelPicker({
   onConfigure: (kind: AssistantKind) => void;
   disabled: boolean;
   includeAgent?: boolean;
+  harnessChecking?: boolean;
   onStartLocal?: (deploymentId: string) => Promise<void>;
 }) {
   const t = useT();
@@ -75,6 +78,8 @@ export function ModelPicker({
   const id = useId();
   const category = kinds.find((item) => item.id === kind)!;
   const options = modelOptions(models, kind);
+  const selectedMissing = kind !== "agent" && Boolean(selections[kind]) &&
+    !options.some(option => option.id === selections[kind]);
   const agent = modelOptions(models, "agent").find(
     (item) => item.id === selections.agent,
   );
@@ -260,6 +265,11 @@ export function ModelPicker({
             {localError && (
               <p role="alert" className="cw-model-feedback">
                 {localError}
+              </p>
+            )}
+            {selectedMissing && (
+              <p role="status" className="cw-model-feedback">
+                {t(kind === "image" && harnessChecking ? "models.harness.checking" : "assistant.modelPicker.reselect")}
               </p>
             )}
             {options.length === 0 ? (

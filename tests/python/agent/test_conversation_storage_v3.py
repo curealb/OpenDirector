@@ -553,9 +553,13 @@ def test_draft_clients_are_isolated_via_header_and_body(tmp_path):
         header_a = {'X-OpenDirector-Client-Partition': 'client-a'}
         header_b = {'X-OpenDirector-Client-Partition': 'client-b'}
         assert client.put(path + '/draft', headers=header_a,
-                          json={'draft': 'A', 'clientId': 'client-a'}).status_code == 200
-        assert client.get(path, headers=header_a).json()['draft'] == 'A'
-        assert client.get(path, headers=header_b).json()['draft'] == ''
+                          json={'draft': 'A', 'clientId': 'client-a', 'automaticImageSelection': False}).status_code == 200
+        saved_a = client.get(path, headers=header_a).json()
+        assert saved_a['draft'] == 'A'
+        assert saved_a['automaticImageSelection'] is False
+        saved_b = client.get(path, headers=header_b).json()
+        assert saved_b['draft'] == ''
+        assert saved_b['automaticImageSelection'] is True
         assert client.get(path).json()['draft'] == ''
 
         conversations_root = tmp_path / 'projects' / pid / 'agent-runs' / 'conversations'

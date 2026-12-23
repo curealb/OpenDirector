@@ -12,7 +12,7 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-Protocol = Literal['openai', 'volcengine', 'openrouter', 'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'bailian_image', 'bailian_audio', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'vllm_omni_segmentation', 'vllm_omni_music', 'vllm_omni_depth', 'vllm_omni_score', 'vllm_omni_bodies', 'vllm_omni_asr', 'comfyui']
+Protocol = Literal['openai', 'volcengine', 'openrouter', 'higgsfield_open', 'opendev_magi', 'sandai_magi', 'bigmodel_video', 'happywan_video', 'bailian_image', 'bailian_audio', 'kling_video', 'runninghub', 'minimax_video_v2', 'vllm_omni', 'vllm_omni_segmentation', 'vllm_omni_music', 'vllm_omni_depth', 'vllm_omni_score', 'vllm_omni_bodies', 'vllm_omni_asr', 'comfyui']
 
 
 class Session(Model):
@@ -153,6 +153,22 @@ class ModelConfigPublic(ModelConnection):
     kind: Literal["agent", "image", "video", "audio", "vision"]
     url: str
     modelId: str
+
+
+HarnessRuntime = Literal['codex', 'claude', 'opencode', 'deepseek', 'jiuwenswarm', 'pi', 'antigravity', 'workbuddy']
+HarnessCapability = Literal['agent', 'image', 'video', 'audio']
+
+
+class HarnessCapabilitiesSave(Model):
+    runtime: HarnessRuntime
+    capabilities: list[HarnessCapability] = Field(max_length=4)
+
+
+class HarnessCapabilityCheck(Model):
+    runtime: HarnessRuntime
+    kind: HarnessCapability
+    force: bool = False
+    modelId: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class ToolBox(Model):

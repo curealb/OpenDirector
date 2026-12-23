@@ -1,6 +1,6 @@
 import { CanvasIcon } from "./CanvasIcon";
 import type { PipelineControlAction, PipelineExecution, PipelineStepStatus } from "./workspace/useWorkspaceGeneration";
-import { useT } from "../../i18n/I18nProvider";
+import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageKey } from "../../i18n/messages";
 import "./pipeline-drawer.css";
 
@@ -44,7 +44,7 @@ export function PipelineDrawer({
   onFocusNode: (itemId: string) => void;
   onClose: () => void;
 }) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const isActive = execution.status === "queued" || execution.status === "running" || execution.status === "pausing";
   const isPaused = execution.status === "paused";
   const canRetry = execution.status === "failed" || execution.status === "cancelled" || isPaused;
@@ -127,7 +127,9 @@ export function PipelineDrawer({
               </span>
             </button>
             {step.issue?.message && (
-              <div className="cw-pipeline-step-error">{step.issue.message}</div>
+              <div className="cw-pipeline-step-error">
+                {step.issue.localizedMessages?.[locale] ?? step.issue.message}
+              </div>
             )}
           </li>
         ))}

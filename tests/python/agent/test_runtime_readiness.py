@@ -6,6 +6,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from capabilities import requires_posix
@@ -42,6 +44,32 @@ def test_login_readiness(tmp_path, monkeypatch, engine, output, exit_code, expec
 def test_missing_install(monkeypatch):
     monkeypatch.setattr(runtime.native, 'executable', lambda _: None)
     assert asyncio.run(runtime.runtime_readiness('codex')) == 'not_installed'
+
+
+def test_cold_installation_requests_on_distinct_event_loops(monkeypatch):
+    started, peer_finished, release = Event(), Event(), Event()
+
+    def install(_):
+        started.set()
+        assert release.wait(8)
+        return '/installed/codex'
+
+    async def peer():
+        task = asyncio.create_task(runtime.installation_cached('codex'))
+        await asyncio.sleep(0)
+        peer_finished.set()
+        return await task
+
+    monkeypatch.setattr(runtime, 'installation', install)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        leader = executor.submit(lambda: asyncio.run(runtime.installation_cached('codex')))
+        try:
+            assert started.wait(5)
+            follower = executor.submit(lambda: asyncio.run(peer()))
+            assert peer_finished.wait(5)
+        finally:
+            release.set()
+        assert leader.result(timeout=6) == follower.result(timeout=6) == '/installed/codex'
 
 
 def test_missing_git_is_not_reported_ready():
@@ -125,6 +153,40 @@ def check_opencode_cli_and_default_use_separate_model_paths(tmp_path, monkeypatc
     assert config['provider']['opendirector']['options']['baseURL'] == 'http://loopback'
     assert runtime.runtime_spec('opencode').modelSource == 'cli'
     assert runtime.runtime_spec('default').modelSource == 'settings'
+
+
+@pytest.mark.parametrize('path_suffix', ['/runtimes/codex/status', '/runtimes'])
+def test_assistant_login_expiry_revokes_only_unchanged_verifications(tmp_path, monkeypatch, path_suffix):
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+    from opendirector_api.main import create_app
+    from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector.infrastructure.model_configs import ModelConfigs
+
+    configs = ModelConfigs(tmp_path)
+    configs.save_harness_capabilities('codex', ['agent', 'image'])
+    for kind in ('agent', 'image'):
+        _, revision = configs.harness_for_verification('codex', kind)
+        configs.mark_harness_verified('codex', kind, revision, 'original')
+
+    async def probe(engine):
+        if engine != 'codex':
+            return 'ready'
+        _, revision = configs.harness_for_verification('codex', 'image', force=True)
+        configs.mark_harness_verified('codex', 'image', revision, 'new')
+        return 'needs_login'
+
+    monkeypatch.setattr(runtime, 'runtime_readiness', probe)
+    monkeypatch.setattr(runtime, 'installation', lambda _: '/installed/cli')
+    pid = str(uuid4())
+    path = f'/api/creation/projects/{pid}'
+    with TestClient(create_app(LocalProjects(tmp_path)), headers={
+        'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
+        client.post(path + '/commands', json={'type': 'project.create', 'projectId': pid,
+            'commandId': str(uuid4()), 'payload': {'name': 'Login'}}).raise_for_status()
+        client.get(path + '/assistant' + path_suffix).raise_for_status()
+    remaining, = configs.verified_harness_configs('codex')
+    assert remaining['kind'] == 'image' and remaining['verificationFingerprint'] == 'new'
 
 
 def test_runtime_catalog_can_skip_probes_and_check_one_harness(tmp_path, monkeypatch):
@@ -502,3 +564,38 @@ def test_powershell_launcher_cancel_kills_child(tmp_path):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.05)
+
+
+def test_codex_verification_observes_the_account_and_paginated_image_tool_state(tmp_path, monkeypatch):
+    script = python_cli(tmp_path / 'cli', f'''#!{sys.executable}
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    if method == 'initialized':
+        continue
+    if method == 'initialize':
+        result = {{}}
+    elif method == 'config/read':
+        result = {{'config': {{'model': 'configured', 'model_provider': 'fixture', 'other': 'ignored'}}}}
+    elif method == 'account/read':
+        assert request['params'] == {{'refreshToken': False}}
+        result = {{'userId': 'fixture-user', 'account': {{'type': 'chatgpt', 'email': 'ignored'}}}}
+    elif method == 'experimentalFeature/list':
+        if request['params']['cursor'] is None:
+            result = {{'data': [{{'name': 'view_image', 'enabled': True}}], 'nextCursor': 'next'}}
+        else:
+            assert request['params']['cursor'] == 'next'
+            result = {{'data': [{{'name': 'image_generation', 'enabled': False}}]}}
+    elif method == 'model/list':
+        result = {{'data': [{{'model': 'configured', 'displayName': 'Configured', 'inputModalities': ['text', 'image']}}]}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({{'id': request['id'], 'result': result}}), flush=True)
+''')
+    script.chmod(0o755)
+    monkeypatch.setattr(catalog, 'executable', lambda _: str(script))
+    context = {}
+    default = asyncio.run(catalog.codex_default_choice(verification_context=context))
+    assert default['id'] == 'configured' and default['inputModalities'] == ['text', 'image']
+    assert context == {'modelProvider': 'fixture', 'user': 'fixture-user', 'type': 'chatgpt', 'imageGeneration': False}

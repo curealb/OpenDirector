@@ -98,7 +98,7 @@ Default 将模型配置中的输入模态传入内置引擎。外部 harness 使
 
 Search citations keep their native markers in the original reply and trace. Completed Codex MCP web-search results supply validated source IDs, HTTP(S) URLs and titles through `sources` events; the conversation retains this metadata with the reply. The UI splits tool activities using raw text offsets before formatting prose citations as source links, and uses the same formatting for copying. Code examples remain literal. Missing sources and incomplete final markers have a localized fallback. For saved Codex replies without source metadata, queries derive it from the matching turn's project-local trace without rewriting the conversation; a bounded metadata cache is invalidated by trace modification time and size. Reading a trace never requests a model call.
 
-同一工程的不同会话可以同时回复。打开历史会话先预览，选择「切换到此会话」后即可编辑草稿或发送消息。切换会话、关闭画布和断开事件流只会停止当前视图的订阅。回到会话时，客户端读取已保存的消息和草稿，并重新连接仍在运行的回合。协议 2 通过 `assistant_runs` 更新运行中的会话列表。
+同一工程的不同会话可以同时回复。打开历史会话先预览，选择「切换到此会话」后即可编辑草稿或发送消息。切换会话、关闭画布和断开事件流只会停止当前视图的订阅。回到会话时，客户端读取已保存的消息和草稿，并重新连接仍在运行的回合。协议 2 通过 `assistant_runs` 更新运行中的会话列表。运行状态变化或手动保存计划后，`changedConversationIds` 列出受影响的会话。只读预览只重读命中的会话，重连时重新读取当前会话。
 
 普通消息发送后，如果浏览器没有收到确认，同一标签页会保留回合 ID 和请求摘要。原样重试时，客户端先检查会话，接回运行中的回复或读取已保存的结果。服务端未收到请求时沿用原 ID。修改请求或在确认后再次发送会创建新回合。
 
@@ -112,7 +112,7 @@ Default 的模型网关在 `agent-runs/<turn-id>.model.jsonl` 记录实际转发
 
 同一会话的执行链从接收请求到排队消息处理和在途写入收尾期间，持续持有跨进程文件锁。另一个 API 实例可以预览会话，但接管画布编辑权不会转移执行权。其他实例尝试启动、接续、确认、停止或删除正在执行的会话时，API 返回 `409 project_assistant_busy`。进程退出后，系统释放文件锁。读取会话和切换会话只展示状态，若进程在工程写入提交后、助手保存回执前退出，重开会话时会根据工程回执显示步骤结果。接续和确认请求取得执行权后才会保存恢复结果。提交答案返回的 `busy` 反映同一会话在所有实例中的执行状态。值为 `true` 时，答案已保存，客户端应等待当前回复结束再接续。
 
-Conversations in the same project can run concurrently. Open the history list to preview another chat, then select **Open chat** to edit its draft or send a message. Switching chats or disconnecting detaches the viewer. Reopening restores the saved messages and draft and reconnects to any active reply. Protocol 2 reports running chats through `assistant_runs`.
+Conversations in the same project can run concurrently. Open the history list to preview another chat, then select **Open chat** to edit its draft or send a message. Switching chats or disconnecting detaches the viewer. Reopening restores the saved messages and draft and reconnects to any active reply. Protocol 2 reports running chats through `assistant_runs`. On run changes and manual plan saves, `changedConversationIds` lists the affected chats. A read-only preview reloads its chat when listed or on reconnect.
 
 Until the browser confirms an ordinary send, the tab retains the turn ID and a digest of the request. An unchanged retry first checks the conversation and attaches to an active reply or restores a saved result. If the request never arrived, the retry uses the original ID. Changing the request or sending again after confirmation starts a new turn.
 

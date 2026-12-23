@@ -14,6 +14,7 @@ from .providers import higgsfield, opendev_magi, runninghub_models
 from .providers.kling_models import KLING_MODELS, KLING_RATIOS, PREVIEW, PREVIEW_RATIOS, kling_capabilities
 from .providers.bigmodel_image import is_bigmodel_image
 from .providers.zhipu_speech import ZHIPU_DEFAULT_VOICE, ZHIPU_SPEECH_CHARACTERS, is_zhipu_speech
+from .creation.harness_sources import HARNESS_PROTOCOL
 
 VideoMode = Literal['first_frame', 'reference', 'continuation', 'edit', 'extend']
 H3_KEYFRAMES = 8
@@ -29,6 +30,10 @@ def _adapter_rules(config):
              'maxAudios': 0, 'imageBytes': 8 * 1024 * 1024, 'requestBytes': 48 * 1024 * 1024,
              'videoModes': ['first_frame'] if kind == 'video' else []}
     rules.update(maxVideos=0, videoBytes=DEFAULT_VIDEO_BYTES)
+    if config.get('protocol') == HARNESS_PROTOCOL:
+        if 'image' not in (config.get('inputModalities') or ()):
+            return {**rules, 'profile': 'harness', 'allowedKinds': ['text'], 'maxImages': 0}
+        return {**rules, 'profile': 'harness'}
     if config.get('protocol') == openrouter.PROTOCOL:
         openrouter.validate_model(config)
         if kind == 'image':
@@ -69,6 +74,15 @@ def _adapter_rules(config):
                      referenceMediaMinSeconds=2, referenceMediaSeconds=30, maxPromptCharacters=15000,
                      videoModes=['first_frame', 'reference'], frameRoles=['first_frame', 'last_frame'],
                      audioReferenceStandalone=True, aspectRatios=list(RATIOS))
+        return rules
+    if config.get('protocol') == opendev_magi.SAND_PROTOCOL:
+        opendev_magi.validate_model(config)
+        rules.update(profile=opendev_magi.SAND_PROFILE, allowedKinds=['text', 'image', 'video', 'audio'],
+                     maxImages=10, maxVideos=5, maxAudios=5, imageBytes=29_999_999,
+                     videoBytes=200_000_000, audioBytes=15_000_000, requestBytes=1_375_000_000,
+                     referenceMediaMinSeconds=2, referenceMediaSeconds=30, audioReferenceStandalone=True,
+                     maxPromptCharacters=opendev_magi.PROMPT_LIMIT, videoModes=['first_frame', 'reference'],
+                     frameRoles=['first_frame', 'last_frame'], aspectRatios=list(RATIOS), generateAudioOptions=[True, False])
         return rules
     if config.get('protocol') == opendev_magi.PROTOCOL:
         opendev_magi.validate_model(config)

@@ -10,6 +10,7 @@ from .base import Contract, digest
 from .canvas import GroupCanvasItem, MediaCanvasItem, role_after
 from .commands import BatchPayload, Command, ContractIssue, IssueCode
 from .contract_messages import contract_text
+from .harness_sources import HARNESS_PROTOCOL
 from .plan_guides import GUIDE_MISMATCH, invalid_guides
 from .project import ProjectSnapshot
 from .replacement_prompts import PICTURE_MISMATCH, invalid_pictures
@@ -21,10 +22,13 @@ class ContractError(ValueError):
         self.issue = ContractIssue(code=code, message=message, objectId=object_id, relatedObjectId=related_object_id)
 
     @classmethod
-    def from_error(cls, error: ValueError | ProjectError, object_id: UUID | None = None) -> 'ContractError':
+    def from_error(cls, error: ValueError | ProjectError, object_id: UUID | None = None, *,
+                   model_protocol: str | None = None) -> 'ContractError':
         if isinstance(error, cls):
             return error
         code = error.code if isinstance(error, ProjectError) and error.code in get_args(IssueCode) else 'invalid_input'
+        if code == 'image_input_count' and model_protocol != HARNESS_PROTOCOL:
+            code = 'invalid_input'
         return cls(code, str(error), object_id)
 
 

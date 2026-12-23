@@ -12,6 +12,7 @@ from opendirector.application.creation.creation_canvas import (
 from opendirector.domain.creation.generation import FollowingReference, validate_generation
 from opendirector.domain.creation.canvas import VideoCanvasItem, media_card_size
 from opendirector.domain.creation.commands import EditorWrite
+from opendirector.domain.creation.harness_sources import HARNESS_PROTOCOL
 from opendirector.domain.creation.models import ModelConfigPublic
 from opendirector.domain.creation.index import object_index
 from opendirector.domain.creation.validation import ContractError
@@ -61,8 +62,11 @@ def available_model(projects, frozen):
         fields = ('kind', 'url', 'modelId', 'protocol', 'connectionType', 'videoAdapter')
         if any(getattr(public, field) != getattr(frozen, field) for field in fields):
             return None
-        if frozen.inputRules is not None and not same_rules(public.inputRules, frozen.inputRules):
-            return None
+        if frozen.inputRules is not None:
+            if public.protocol == HARNESS_PROTOCOL:
+                return public.model_copy(update={'inputRules': frozen.inputRules})
+            if not same_rules(public.inputRules, frozen.inputRules):
+                return None
         return public
     except (ProjectError, ValueError):
         return None

@@ -348,8 +348,18 @@ def test_codex_isolation_preserves_windows_workspace_sandbox(tmp_path, monkeypat
     assert '--dangerously-bypass-approvals-and-sandbox' not in args
 
 
+def test_codex_terminal_authentication_error_without_turn_completion():
+    notice = {'type': 'error', 'error': {'codexErrorInfo': 'unauthorized'}}
+    native.check_cli_login('codex', notice)
+    native.check_cli_login('codex', {**notice, 'willRetry': True})
+    with pytest.raises(ProjectError) as error:
+        native.check_cli_login('codex', {**notice, 'willRetry': False})
+    assert error.value.code == 'agent_cli_login'
+
+
 def test_codex_reconnect_does_not_end_turn():
     assert native.text_events('codex', {'type': 'error', 'message': 'Reconnecting...'}) == []
+    assert native.text_events('codex', {'type': 'error', 'error': {'codexErrorInfo': 'unauthorized'}}) == []
     assert native.text_events('codex', {'type': 'item.completed', 'item': {
         'type': 'agent_message', 'text': 'Connected'}}) == [{'type': 'delta', 'text': 'Connected'}]
     with pytest.raises(ProjectError):
@@ -1235,13 +1245,6 @@ sys.stdin.read()
 print(json.dumps({'type': 'log', 'level': 'error', 'message': 'provider unavailable'}), flush=True)
 '''
 
-REJECTED_LOGIN = '''import json, sys
-sys.stdin.read()
-print(json.dumps({'type':'assistant','error':'authentication_failed',
-                  'message':{'content':[]}}))
-'''
-
-
 def broken_cli_turn(tmp_path, monkeypatch, script, runtime='opencode', runtime_model='test-model'):
     local = LocalProjects(tmp_path)
     source = tmp_path / 'broken_cli.py'
@@ -1295,8 +1298,22 @@ def test_a_cli_that_prints_only_typed_log_json_stores_its_own_reason(tmp_path, m
     assert reloaded['errorCode'] == 'agent_cli_output_invalid'
 
 
-def test_a_rejected_login_is_stored_with_its_cause(tmp_path, monkeypatch):
-    path, client, events = broken_cli_turn(tmp_path, monkeypatch, REJECTED_LOGIN, runtime='claude')
+@pytest.mark.parametrize('engine,event', [
+    ('claude', {'type': 'assistant', 'error': 'authentication_failed', 'message': {'content': []}}),
+    ('codex', {'type': 'turn.failed', 'error': {'codexErrorInfo': 'unauthorized'}}),
+])
+def test_a_rejected_login_is_stored_with_its_cause(tmp_path, monkeypatch, engine, event):
+    configs = ModelConfigs(tmp_path)
+    for runtime, kinds in [('claude', ['agent']), ('codex', ['agent', 'image'])]:
+        configs.save_harness_capabilities(runtime, kinds)
+        for kind in kinds:
+            _, revision = configs.harness_for_verification(runtime, kind)
+            configs.mark_harness_verified(runtime, kind, revision, 'proof')
+    script = f"import sys\nsys.stdin.read()\nprint({json.dumps(event)!r})"
+    path, client, events = broken_cli_turn(tmp_path, monkeypatch, script, runtime=engine)
+    remaining = ModelConfigs(tmp_path).harness_sources()
+    expected = {('harness://codex', 'agent'), ('harness://codex', 'image'), ('harness://claude', 'agent')}
+    assert {(item['url'], item['kind']) for item in remaining} == {row for row in expected if row[0] != f'harness://{engine}'}
     reply = events[-1]['conversation']['messages'][-1]
     assert reply['errorCode'] == 'agent_cli_login', reply
     assert reply['text'] == ''

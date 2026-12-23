@@ -4,7 +4,7 @@
 
 ## Choosing a local models folder
 
-Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use **Locations** to switch drives. Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
+Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use the standalone button above the path to switch locations (**Switch drive** on Windows drives; **Locations** for Linux and macOS locations such as Home, `/`, or `/Volumes`). Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
 
 1. A manually selected home uses its `hub` subfolder. Choosing `D:\OpenDirector\huggingface` sets the cache to `D:\OpenDirector\huggingface\hub`, even when `HF_HUB_CACHE` is set. Choose a private home because it may contain sign-in data.
 2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.

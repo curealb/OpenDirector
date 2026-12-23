@@ -24,6 +24,7 @@ export interface TurnRequest {
   assets: string[];
   thinking: Thinking;
   modelSelections: ModelSelections;
+  automaticImageSelection?: boolean;
   skills: string[];
   revisionOf?: string;
   expectedRevision?: number;
@@ -51,6 +52,7 @@ export function turnRequest(
     content: input.draftContent,
     assets: input.assets.map((asset) => asset.id),
     modelSelections: input.modelSelections,
+    automaticImageSelection: input.automaticImageSelection,
     skills: input.skills ?? [],
     ...(editing
       ? { revisionOf: editing.turnId, expectedRevision: revision }

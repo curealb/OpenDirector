@@ -44,6 +44,33 @@ ENGLISH_BY_CODE = {
     'local_moss_generation': 'Local MOSS image generation failed.',
     'local_moss_output': 'ComfyUI did not return the requested PNG image.',
     'local_moss_mode': 'The MOSS memory profile or acceleration mode changed. Review the task before retrying.',
+    'harness_settings': 'Could not read the Harness capability settings.',
+    'harness_unsupported': 'The selected Harness has no integration for this capability.',
+    'harness_not_ready': 'Install and sign in to the selected Harness first.',
+    'harness_selection_pending': 'Wait for the assistant model to load, then try again.',
+    'history_model_restore_required': 'Applying the full version would change the model. Confirm the historical model or adopt the result on its own.',
+    'pipeline_submission_unknown': 'The previous submission may still have completed. Check the original job before generating again.',
+    'generation_submission_unknown': 'The previous submission may still have completed. Check the original job before generating again.',
+    'pipeline_source_changed': 'The generation source changed. Restore the original source before retrying, or start a new pipeline with the new source.',
+    'harness_model_unavailable': 'The selected Harness model is unavailable. Choose a model in the assistant and try again.',
+    'harness_save_first': 'Save this Harness capability before verifying it.',
+    'harness_settings_changed': 'The Harness settings or runtime changed. Verify the capability again in Settings → Model connections → External Harness.',
+    'harness_catalog_timeout': 'The Harness model list timed out. No generation request was sent. Try again shortly.',
+    'harness_pipeline_result_unadopted': 'Adopt the saved Harness result, then retry the pipeline.',
+    'harness_image_selection_changed': 'The image source differs from the node or assistant selection. Confirm an existing node’s source on the canvas. When using the assistant, choose the same source under Multimodal and try again.',
+    'harness_text_selection_changed': 'The text source differs from the node selection. Keep the original source or select the new text source on the canvas node and try again.',
+    'harness_text_test': 'The Harness returned no usable test text. Check its sign-in and model.',
+    'harness_authentication': 'Sign in to the selected Harness again.',
+    'harness_quota': 'Check the remaining quota for the Harness account.',
+    'harness_text_invalid': 'The Harness returned empty or invalid text, or more than 1 MiB. Check the original result before retrying.',
+    'harness_image_invalid': 'The Harness returned a damaged or oversized image. Check the original result before retrying.',
+    'harness_image_missing': 'The Harness returned no image. Check that its image tool is available.',
+    'harness_timeout': 'The Harness request timed out. Check the original request before retrying.',
+    'harness_generation_failed': 'The Harness returned no usable result. Check the original request before retrying.',
+    'harness_request_failed': 'The Harness could not complete this request. Check its sign-in and tool settings.',
+    'harness_reference_image_unsupported': 'The current Codex model cannot read images. Select a model that supports image input.',
+    'harness_connection_lost': 'The Harness connection was lost. Check the original request before retrying.',
+    'harness_image_test': 'The Harness returned no importable test image. Check its image generation capability.',
     'local_h3_not_installed': 'The local H3 runtime is not installed. Open Settings, Local model, and install it first.',
     'local_h3_not_running': 'The local H3 runtime is not running. Start it before generating.',
     'local_h3_installing': 'The local H3 runtime is already being installed.',
@@ -110,6 +137,10 @@ ENGLISH_BY_CODE = {
     'higgsfield_kling_prompt': 'Kling 4.5 Preview allows up to 52,000 characters. Text-to-video requires a prompt.',
     'higgsfield_prompt': 'MAGI-2 prompts allow up to 15,000 characters. Text-to-video requires a prompt.',
     'nextlabs_token': 'The NextLabs upload token is invalid.',
+    'sandai_model': 'Choose Sand AI MAGI-2 with the official API address.',
+    'sandai_key': 'Enter your Sand AI API key.',
+    'sandai_mode': 'Provide a first frame and optionally a last frame. Remove ordinary references and links in frame mode.',
+    'sandai_media': 'Check the Sand AI reference format and dimensions. Use JPEG, PNG, WebP, GIF, MP4, MOV, WAV or MP3.',
     'opendev_magi_model': 'Choose OpenDev MAGI-2 with the official API address.',
     'opendev_magi_key': 'Enter your OpenDev API key.',
     'opendev_magi_prompt': 'Enter a MAGI-2 prompt of up to 15,000 characters.',
@@ -536,6 +567,21 @@ def model_list_message(chinese: str) -> str | None:
     )
 
 
+_UNAVAILABLE_MODEL = '所选模型不存在或类别不符，请在设置中配置并重新选择。'
+
+
+def localized_pipeline_issue(language, issue):
+    if not issue or not (issue['code'].startswith(('harness_', 'image_input_')) or issue['code'] in {
+                         'reference_invalid', 'revision_conflict', 'pipeline_submission_unknown',
+                         'generation_submission_unknown', 'pipeline_source_changed'}
+                         or issue['message'] == _UNAVAILABLE_MODEL):
+        return issue
+    messages = {locale: localized_error_for_language(locale, chinese=issue['message'], status=422, code=issue['code'])
+                for locale in ('zh-CN', 'en-US')}
+    locale = 'en-US' if wants_english_language(language) else 'zh-CN'
+    return {**issue, 'message': messages[locale], 'localizedMessages': messages}
+
+
 def localized_error_for_language(
     language: str | None,
     *,
@@ -572,11 +618,17 @@ def localized_error_for_language(
     if code == 'reference_invalid' and chinese == GUIDE_MISMATCH:
         return 'Restore the anchor, guide source and frame order from the published plan.'
     if code == 'reference_invalid':
+        if chinese == '文本参考文件应不超过 64 KB，请缩短文件后重新添加。':
+            return 'Text references must be 64 KiB or smaller. Shorten the file and add it again.'
+        if chinese == '此 Harness 不支持该参考图格式，请改用 PNG、JPEG、WebP 或 GIF。':
+            return 'This Harness cannot use that image format. Choose a PNG, JPEG, WebP or GIF reference.'
         segment = re.fullmatch(r'组装片段「(.+)」的生成任务缺少来源画布节点（originItemId）。', chinese, re.DOTALL)
         if segment:
             return f'The generation job for assembly segment “{segment[1]}” is missing its source canvas node (originItemId).'
     if code == 'command_conflict' and chinese == '该工程标识已经使用。':
         return 'This project ID is already in use.'
+    if code == 'invalid_input' and chinese == _UNAVAILABLE_MODEL:
+        return 'The selected model is unavailable or does not match this task. Choose an available model and try again.'
     if code == 'invalid_input' and chinese == '对象标识已存在。':
         return 'This object ID is already in use.'
     if code == 'invalid_input' and chinese == '聊天引用超过数量上限，请移除部分引用。':

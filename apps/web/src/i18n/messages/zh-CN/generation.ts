@@ -1,5 +1,7 @@
 /** Composer, generation state, model choice and generation rules. */
 export const generation = {
+  "generation.magiLinks.frames": "请先选首帧，再按需添加尾帧。首尾帧模式请移除普通参考链接。",
+  "generation.magiLinks.combinedLimit": "本地素材与链接合计最多 10 张图片、5 段视频和 5 段音频。",
   "generation.seedance.videoRequired": "编辑需要一段 4–30 秒的视频，延长需要一段 2–30 秒的视频。",
   "generation.seedance.referenceRequired": "请添加参考素材或选择自动识别。",
   "generation.seedance.priority": "队列优先级",
@@ -231,6 +233,7 @@ export const generation = {
   "generation.agent.settings": "Agent 参数设置",
   "generation.agent.thinking": "思考程度",
   "generation.agent.thinkingLabel": "Agent 思考程度",
+  "generation.agent.targetLength": "建议输出长度（Token）",
   "generation.agent.maxOutput": "最大输出长度",
   "generation.agent.maxOutputLabel": "Agent 最大输出长度",
   "generation.thinking.low": "低",
@@ -348,6 +351,9 @@ export const generation = {
   "generation.history.readingPreview": "正在读取结果预览…",
   "generation.history.requestedDuration": "请求时长：{seconds} 秒",
   "generation.history.resultDuration": "成片时长：{seconds} 秒",
+  "generation.history.source": "生成来源：{source}",
+  "generation.history.executionModel": "执行模型：{model}",
+  "generation.history.selectedModel": "所选模型：{model}",
   "generation.runninghub.chooseFrame": "请选择首帧或尾帧。如要文生视频，请先断开图片连接。",
   "generation.klingPreview.frameRatio": "画幅跟随首帧。",
   "generation.runninghub.frameRatio": "画幅跟随首帧，仅有尾帧时跟随尾帧。",

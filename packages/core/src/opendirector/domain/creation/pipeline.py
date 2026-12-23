@@ -308,6 +308,7 @@ def _matching_cached_job(
     spec: GenerationSpec,
     items: dict[UUID, CanvasItem],
     model_fingerprint: str | None,
+    harness_model_id: str | None,
 ) -> tuple[Job, UUID] | None:
     """Return (job, asset_id) when the node's adopted result matches current inputs."""
     if not isinstance(item.binding, GenerationBinding) or item.binding.materialOverride is not None:
@@ -327,8 +328,13 @@ def _matching_cached_job(
         return None
     if _step_spec_signature(job.inputSnapshot.spec) != _step_spec_signature(spec):
         return None
-    if job.inputSnapshot.model.modelConfigId != spec.modelConfigId:
+    model = job.inputSnapshot.model
+    if model.modelConfigId != spec.modelConfigId:
         return None
+    if harness_model_id is not None:
+        cached_selection = model.harnessModelId if model.harnessModelExplicit else 'default'
+        if cached_selection != harness_model_id:
+            return None
     if model_fingerprint is not None and _sha256_json(job.inputSnapshot.model.model_dump(mode='json')) == '':
         return None
 
@@ -367,6 +373,7 @@ def compile_pipeline(
     cache_policy: PipelineCachePolicy = 'reuse',
     force_from_item_id: UUID | None = None,
     model_fingerprints: dict[UUID, str] | None = None,
+    harness_models: dict[UUID, str] | None = None,
 ) -> CompiledPipelineGraph:
     """Compile a deterministic, validated DAG from a ProjectSnapshot."""
     items = {item.id: item for item in snapshot.canvasItems}
@@ -475,11 +482,13 @@ def compile_pipeline(
         spec = specs[item.binding.objectRef.id]
         deps = upstream[item_id]
         model_fp = model_fingerprints.get(spec.modelConfigId) if (model_fingerprints and spec.modelConfigId) else None
+        harness_model_id = (harness_models or {}).get(spec.modelConfigId)
         ref_sig = _active_references_signature(snapshot, spec.id, items, step_fingerprints)
         fp = _sha256_json({
             'itemId': str(item_id),
             'spec': _step_spec_signature(spec),
             'modelFingerprint': model_fp,
+            **({'harnessModelId': harness_model_id} if harness_model_id else {}),
             'references': ref_sig,
         })
         step_fingerprints[item_id] = fp
@@ -487,7 +496,7 @@ def compile_pipeline(
         all_upstreams_cached = all(step_cached.get(dep, False) for dep in deps)
         cached_match = None
         if cache_policy != 'force_all' and item_id not in forced_ids and all_upstreams_cached:
-            cached_match = _matching_cached_job(snapshot, item, spec, items, model_fp)
+            cached_match = _matching_cached_job(snapshot, item, spec, items, model_fp, harness_model_id)
 
         is_cached = cached_match is not None
         step_cached[item_id] = is_cached

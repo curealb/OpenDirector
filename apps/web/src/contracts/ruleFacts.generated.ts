@@ -94,7 +94,7 @@ export function aspectRatioChoices(input: {
     ];
   }
   if (input.kind === "video" && input.publishedRatios != null) {
-    if (input.videoMode === "control" || (input.videoMode === "edit" && input.protocol !== "higgsfield_open") || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
+    if (input.videoMode === "control" || (input.videoMode === "edit" && input.protocol !== "higgsfield_open") || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "sandai_magi" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
     return ["auto", ...input.publishedRatios];
   }
   const framed = input.protocol === "volcengine" || input.dimensioned;
@@ -215,6 +215,7 @@ export function promptOptionalWithMedia(input: {
   readonly hasMedia: boolean;
 }): boolean {
   return input.hasMedia && (input.profile === "higgsfield-magi-2" || input.profile === "higgsfield-kling-4.5-preview" || input.profile === "runninghub" ||
+    input.profile === "sandai-magi-2" ||
     (input.profile === "happywan" && input.mode !== "edit" && input.mode !== "extend"));
 }
 
@@ -312,6 +313,26 @@ export const RULE_DERIVATION_VECTORS = [
       "audioBytes": 15728640
     },
     "expected": 15728640
+  },
+  {
+    "name": "sand-frames-no-text",
+    "fn": "promptOptionalWithMedia",
+    "input": {
+      "profile": "sandai-magi-2",
+      "mode": "first-last",
+      "hasMedia": true
+    },
+    "expected": true
+  },
+  {
+    "name": "sand-reference-no-text",
+    "fn": "promptOptionalWithMedia",
+    "input": {
+      "profile": "sandai-magi-2",
+      "mode": "reference",
+      "hasMedia": true
+    },
+    "expected": true
   },
   {
     "name": "magi2-media-prompt-optional",

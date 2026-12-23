@@ -240,7 +240,7 @@ export function GenerationComposerDock({
             node={composerNode}
             incoming={composerIncoming}
             referenceControls={generationReferenceControls(composerNode)}
-            models={backendCatalog.models}
+            models={backendCatalog.generationModels}
             onCheckModels={backendCatalog.refreshAvailability}
             onUpdate={(patch) =>
               command({
@@ -360,7 +360,7 @@ export function GenerationComposerDock({
                 },
               );
             }}
-            backendModels={backendCatalog.models}
+            backendModels={backendCatalog.generationModels}
             onCheckModels={backendCatalog.refreshAvailability}
             removeWatermark={backendCatalog.settings?.removeWatermark}
             modelSetupFor={modelSetupFor}

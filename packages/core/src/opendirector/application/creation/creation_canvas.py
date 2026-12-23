@@ -4,6 +4,7 @@ Mutations work on a private draft. The repository validates and publishes the
 entire transaction once, including versions, receipt and outbox event.
 """
 import asyncio
+from functools import cache, partial
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
@@ -13,8 +14,9 @@ from opendirector.application.library.creation_assets import CreationAssets
 
 from opendirector.domain.creation.assets import AssetRef
 from opendirector.domain.creation.base import CanvasItemVersion, ObjectVersion, Point
-from opendirector.domain.creation.commands import CanvasShow, EditorWrite, Query, SpecWrite
+from opendirector.domain.creation.commands import CanvasCreateGeneration, CanvasShow, EditorWrite, Query, SpecWrite
 from opendirector.domain.creation.generation import FollowingSource, ResolvedReference
+from opendirector.domain.creation.harness_sources import HARNESS_CONFIG_KINDS
 from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, TimelineCanvasItem, VideoCanvasItem
 from opendirector.domain.creation.models import ModelConfigPublic
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
@@ -318,6 +320,21 @@ def bind_unique_timeline_sources(data, document, *, new_slot_ids):
     document['inputConnections'] = connections
 
 
+def validate_agent_source_change(kind, current_model, requested_model, spec_id):
+    current, requested = str(current_model), str(requested_model)
+    harness_kinds = (HARNESS_CONFIG_KINDS.get(current), HARNESS_CONFIG_KINDS.get(requested))
+    if current == requested:
+        return
+    if kind == 'image' and 'image' in harness_kinds:
+        raise ContractError('harness_image_selection_changed',
+                            '图片来源与节点或助手的选择不一致。已有节点请在画布确认来源。使用助手生成时，请在「媒体模型」中选择相同来源后重试。',
+                            spec_id)
+    if kind == 'text' and 'agent' in harness_kinds:
+        raise ContractError('harness_text_selection_changed',
+            '文本来源与节点当前选择不一致。请沿用原来源，或在画布节点上手动选择新的文本来源后重试。',
+            spec_id)
+
+
 class CreationCanvas:
     def __init__(self, projects):
         self.projects = projects
@@ -327,10 +344,12 @@ class CreationCanvas:
     def _available(self, asset):
         return self.assets.reference_available(asset.projectId, asset.id)
 
-    def execute(self, command, *, session=None, source='ui'):
-        return self.projects.commit(command, lambda before: self.apply(before, command), session=session, source=source)
+    def execute(self, command, *, session=None, source='ui', preferred_image_model=None, assignment_models=None):
+        apply = partial(self.apply, command=command, source=source, preferred_image_model=preferred_image_model,
+                        assignment_models=assignment_models)
+        return self.projects.commit(command, apply, session=session, source=source)
 
-    def apply(self, before, command):
+    def apply(self, before, command, *, source='ui', preferred_image_model=None, assignment_models=None):
         data = before.model_dump(mode='json')
         operations = command.payload.operations if command.type == 'creation.batch' else [command]
         for operation in operations:
@@ -347,6 +366,17 @@ class CreationCanvas:
         previous_specs = {str(spec.id): spec.model_dump(mode='json') for spec in before.generationSpecs}
         for spec in data['generationSpecs']:
             previous = previous_specs.get(spec['id'])
+            if source == 'agent':
+                current_model = previous['modelConfigId'] if previous else None
+                if current_model:
+                    validate_agent_source_change(spec['kind'], current_model, spec['modelConfigId'], UUID(spec['id']))
+                elif assignment_models is not None and spec['modelConfigId']:
+                    requested = spec['modelConfigId']
+                    kind = 'agent' if spec['kind'] == 'text' else spec['kind']
+                    if requested in HARNESS_CONFIG_KINDS and assignment_models.get(requested) != kind:
+                        raise ContractError('harness_settings_changed', 'Harness 环境已变化，请在设置中重新验证。', UUID(spec['id']))
+                    if kind == 'image' and assignment_models.get(preferred_image_model) == 'image':
+                        validate_agent_source_change('image', preferred_image_model, requested, UUID(spec['id']))
             if spec['promptContent'] is not None and (previous is None or any(spec[key] != previous[key] for key in ('prompt', 'promptContent'))):
                 spec['prompt'] = prompt_projection(data, spec)
         # Bind after every mutation in this transaction so a later canvas.show
@@ -1082,7 +1112,44 @@ class CreationCanvas:
                 targetSpecId=spec.id, state=state))
         return edges
 
-    def projection(self, project_id, snapshot=None):
+    @staticmethod
+    def _harness_environment(configs, runtime, *, model_id=None):
+        try:
+            selection = {'model_id': model_id} if model_id and model_id != 'default' else {}
+            return gateway().harness_generation_environment(configs, runtime, **selection)
+        except ProjectError:
+            return {}
+
+    def model_catalog(self, availability, active_harness, *, harness_model=None):
+        configs = gateway().models(self.projects.local.repository)
+        models = availability.catalog() if availability is not None else configs.list()
+        if active_harness and configs.harness_sources(runtime=active_harness):
+            environment = self._harness_environment(configs, active_harness, model_id=harness_model)
+            models.extend(configs.harness_sources(runtime=active_harness, environment=environment))
+        return models
+
+    def models_for_assignment(self, command, preferred_image_model, availability, active_harness, *, harness_model=None):
+        operations = command.payload.operations if command.type == 'creation.batch' else (command,)
+        assignments = [
+            operation for operation in operations
+            if isinstance(operation.payload, (CanvasCreateGeneration, SpecWrite))
+            and operation.payload.spec.modelConfigId
+            and (str(operation.payload.spec.modelConfigId) in HARNESS_CONFIG_KINDS
+                 or (operation.payload.spec.kind == 'image' and preferred_image_model in HARNESS_CONFIG_KINDS))
+        ]
+        if not assignments:
+            return None
+        if all(operation.type == 'generationSpec.update' for operation in assignments):
+            snapshot = self.projects.snapshot(command.projectId)
+            configured = {spec.id for spec in snapshot.generationSpecs if spec.modelConfigId}
+            if all(operation.payload.spec.id in configured for operation in assignments):
+                return None
+        models = self.model_catalog(availability, active_harness, harness_model=harness_model)
+        return {model['id']: model['kind'] for model in models}
+
+    def projection(self, project_id, snapshot=None, *, active_harness=None, harness_model=None):
+        from opendirector.application.creation.creation_generation import CreationGeneration
+
         snapshot = self.projects.snapshot(project_id) if snapshot is None else snapshot
         snapshot = live_snapshot(self.projects, snapshot)
         check_asset = self._asset_checker(snapshot)
@@ -1091,6 +1158,8 @@ class CreationCanvas:
         capabilities = {}
         models = gateway().models(self.projects.local.repository)
         public_models = {}
+
+        read_environment = cache(partial(self._harness_environment, models, model_id=harness_model))
         presentation = snapshot.model_dump(mode='json')
         for item in snapshot.canvasItems:
             spec, model, references, available = None, None, (), False
@@ -1100,7 +1169,10 @@ class CreationCanvas:
                 try:
                     key = (str(spec.modelConfigId), spec.kind)
                     if key not in public_models:
-                        config = models.resolve(str(spec.modelConfigId), 'agent' if spec.kind == 'text' else spec.kind)
+                        config = models.resolve(str(spec.modelConfigId), 'agent' if spec.kind == 'text' else spec.kind,
+                                                active_harness=active_harness)
+                        if active_harness is not None:
+                            config = CreationGeneration.with_harness_inputs(config, read_environment)
                         public_models[key] = ModelConfigPublic.from_service(config, input_rules(config))
                     model = public_models[key]
                     spec, references = current_generation_inputs(snapshot, spec, model.inputRules, visible)
@@ -1134,7 +1206,7 @@ class CreationCanvas:
         return dict(snapshot=snapshot, visibleItemIds=[i.id for i in snapshot.canvasItems if i.id in visible],
                     hiddenItemIds=[i.id for i in snapshot.canvasItems if i.id not in visible], edges=edges, capabilities=capabilities)
 
-    def project_view(self, snapshot: ProjectSnapshot, *, view: str = 'full', item_ids: tuple[UUID, ...] = (), availability=None):
+    def project_view(self, snapshot: ProjectSnapshot, *, view: str = 'full', item_ids: tuple[UUID, ...] = (), model_entries=None):
         snapshot = live_snapshot(self.projects, snapshot)
         if view == 'full' and not item_ids:
             return snapshot
@@ -1245,10 +1317,8 @@ class CreationCanvas:
                 'editorId': str(item.binding.objectRef.id) if item.binding.role == 'editor' else None,
                 'status': status_job.status if status_job else 'idle',
             })
-        model_entries = (
-            availability.catalog() if availability is not None
-            else gateway().models(self.projects.local.repository).list()
-        )
+        if model_entries is None:
+            model_entries = gateway().models(self.projects.local.repository).list()
         result = {
             'view': 'summary',
             'project': snapshot.project.model_dump(mode='json'),
@@ -1305,13 +1375,14 @@ class CreationCanvas:
             result['scopedItemIds'] = [str(item_id) for item_id in item_ids]
         return result
 
-    def generation_precheck(self, snapshot: ProjectSnapshot, spec_ids: tuple[UUID, ...], *, generation=None) -> dict:
+    def generation_precheck(self, snapshot: ProjectSnapshot, spec_ids: tuple[UUID, ...], *,
+                            generation=None, active_harness=None, harness_model=None) -> dict:
         if generation is None:
             from opendirector.application.creation.creation_generation import CreationGeneration
             generation = CreationGeneration(self.projects, gateway().models(self.projects.local.repository))
-        return generation.precheck(snapshot, spec_ids)
+        return generation.precheck(snapshot, spec_ids, active_harness=active_harness, harness_model=harness_model)
 
-    async def query(self, query: Query, *, generation=None, availability=None) -> JsonValue:
+    async def query(self, query: Query, *, generation=None, availability=None, active_harness=None, harness_model=None) -> JsonValue:
         if query.type == 'canvas.status':
             return await self.wait_item_status(query.projectId, query.objectId, query.waitSeconds)
         if query.type == 'job.status':
@@ -1323,17 +1394,21 @@ class CreationCanvas:
             return await asyncio.to_thread(CreationAssets(self.projects).preview, query.projectId, query.objectId, target)
         return to_jsonable_python(await asyncio.to_thread(
             self.query_snapshot, query, generation=generation, availability=availability,
+            active_harness=active_harness, harness_model=harness_model,
         ))
 
-    def query_snapshot(self, query, *, generation=None, availability=None):
+    def query_snapshot(self, query, *, generation=None, availability=None, active_harness=None, harness_model=None):
         from opendirector.application.creation.creation_history import CreationHistory
         snapshot = self.projects.snapshot(query.projectId)
         history = CreationHistory(self.projects)
         if query.type == 'project.get':
             resolved_availability = availability or getattr(generation, 'availability', None)
-            return self.project_view(snapshot, view=query.view, item_ids=query.itemIds, availability=resolved_availability)
+            models = (self.model_catalog(resolved_availability, active_harness, harness_model=harness_model)
+                      if query.view == 'summary' else None)
+            return self.project_view(snapshot, view=query.view, item_ids=query.itemIds, model_entries=models)
         if query.type == 'generation.precheck':
-            return self.generation_precheck(snapshot, query.specIds, generation=generation)
+            return self.generation_precheck(snapshot, query.specIds, generation=generation,
+                                            active_harness=active_harness, harness_model=harness_model)
         if query.type == 'generationSpec.versions':
             return history.versions(query.projectId, query.objectId)
         if query.type == 'canvas.versions':

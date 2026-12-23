@@ -159,6 +159,13 @@ def execution_outcome(task: dict, jobs: dict, directory: Path) -> str:
         return 'completed'
     return 'status_unknown'
 
+
+class DecisionInvalidated(ProjectError):
+    def __init__(self, message: str, conversation_id: str):
+        super().__init__(message, 409, code='decision_version_invalidated')
+        self.conversation_id = conversation_id
+
+
 class DecisionStore:
     """Persist revision-bound decisions, execution claims and receipts.
 
@@ -1039,7 +1046,7 @@ class DecisionStore:
                 else:
                     with lease_write:
                         pass
-                raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+                raise DecisionInvalidated('该问题已失效。请查看当前任务状态后再继续。', task['conversationId'])
 
             if decision.get('answers') is not None:
                 if decision.get('answerFingerprint') == fingerprint:
@@ -1108,7 +1115,7 @@ class DecisionStore:
             ):
                 if self._invalidate_decision(decision, task):
                     self._write_raw(directory, data, publish_guard=lease_write)
-                raise ProjectError('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', 409, code='decision_version_invalidated')
+                raise DecisionInvalidated('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', task['conversationId'])
             if decision['status'] not in {'answer_saved', 'resume_failed'}:
                 raise ProjectError('当前问题尚未保存答案，无法接续。', 409, code='decision_not_answered')
 
@@ -1204,7 +1211,7 @@ class DecisionStore:
                     task.update(stage='interrupted', activeDecisionId=None, pendingContinuationId=None)
                     task.pop('pendingModelTurnId')
                     self._write_raw(directory, data)
-                    raise ProjectError('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', 409, code='decision_version_invalidated')
+                    raise DecisionInvalidated('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', task['conversationId'])
             elif not self._plan_inputs_current(project_id, directory, index, task, snapshot):
                 task.update(stage='waiting_confirmation', confirmedPlanRevision=None)
                 task.pop('pendingModelTurnId')
@@ -1273,7 +1280,7 @@ class DecisionStore:
                         index.superseded_turns(task['conversationId']),
                     )
                 ):
-                    raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+                    raise DecisionInvalidated('该问题已失效。请查看当前任务状态后再继续。', task['conversationId'])
                 adjusted_turn = decision['continuationId']
 
             if not self._plan_inputs_current(project_id, directory, index, task, snapshot):

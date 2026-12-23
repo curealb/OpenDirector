@@ -5650,7 +5650,10 @@
               "missing_object",
               "reference_invalid",
               "result_not_adoptable",
+              "history_model_restore_required",
+              "image_input_count",
               "image_quality_unsupported",
+              "harness_text_selection_changed",
               "h3_timeline_guides_source_limit",
               "keyframe_unsupported",
               "keyframe_mode",
@@ -5719,6 +5722,10 @@
               "higgsfield_frames",
               "higgsfield_references",
               "higgsfield_prompt",
+              "sandai_model",
+              "sandai_key",
+              "sandai_mode",
+              "sandai_media",
               "opendev_magi_model",
               "opendev_magi_key",
               "opendev_magi_prompt",
@@ -5726,6 +5733,12 @@
               "opendev_magi_reference_count",
               "opendev_magi_local_reference",
               "opendev_magi_reference_model",
+              "harness_image_selection_changed",
+              "harness_settings_changed",
+              "harness_not_ready",
+              "harness_model_unavailable",
+              "harness_settings",
+              "harness_catalog_timeout",
               "capability_unavailable",
               "capability_paused",
               "capability_connection_changed",
@@ -5733,6 +5746,7 @@
               "preview_expired",
               "storage_unavailable",
               "submission_unknown",
+              "generation_submission_unknown",
               "provider_error",
               "audio_music_unsupported",
               "audio_mode_required",
@@ -7951,6 +7965,21 @@
       "GenerationSubmit": {
         "additionalProperties": false,
         "properties": {
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.",
+            "title": "Harnessmodelid"
+          },
           "specId": {
             "description": "Include its current generation_spec revision in expectedVersions.",
             "format": "uuid",
@@ -9414,9 +9443,12 @@
             "title": "Responseformat"
           },
           "outputFormat": {
-            "const": "png",
             "default": "png",
-            "description": "Generated image encoding.",
+            "description": "Requested encoding. Auto preserves the format returned by the image tool.",
+            "enum": [
+              "png",
+              "auto"
+            ],
             "title": "Outputformat",
             "type": "string"
           },
@@ -10501,6 +10533,21 @@
             "default": null,
             "description": "First observed remote success, independent of media download and adoption.",
             "title": "Runninghubsucceededat"
+          },
+          "harnessExecutionModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Model reported at Harness thread start or passed to the text CLI, when known. Excludes internal tool models.",
+            "title": "Harnessexecutionmodelid"
           },
           "providerRequestId": {
             "anyOf": [
@@ -11877,10 +11924,11 @@
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -11893,6 +11941,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -11907,7 +11956,8 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
@@ -12078,10 +12128,11 @@
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -12094,6 +12145,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -12108,7 +12160,8 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
@@ -12266,10 +12319,11 @@
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -12282,6 +12336,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -12296,7 +12351,8 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
@@ -12437,6 +12493,41 @@
             "title": "Modelid",
             "type": "string"
           },
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Explicit CLI model or Harness default observed at job acceptance, when available.",
+            "title": "Harnessmodelid"
+          },
+          "harnessModelExplicit": {
+            "default": false,
+            "description": "Keep the requested Harness model through queueing and recovery.",
+            "title": "Harnessmodelexplicit",
+            "type": "boolean"
+          },
+          "harnessVerificationFingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the verified Harness environment at job acceptance.",
+            "title": "Harnessverificationfingerprint"
+          },
           "url": {
             "description": "Provider API base URL.",
             "maxLength": 2048,
@@ -12452,6 +12543,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -12466,16 +12558,18 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -13886,6 +13980,19 @@
             ],
             "title": "Referencepolicy",
             "type": "string"
+          },
+          "restoreModel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Allow a historical version to replace the selected model. Set only when the user requests that model.",
+            "title": "Restoremodel"
           }
         },
         "required": [
@@ -14903,6 +15010,21 @@
       "PipelineRetry": {
         "additionalProperties": false,
         "properties": {
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.",
+            "title": "Harnessmodelid"
+          },
           "executionId": {
             "description": "Target settled Pipeline execution ID to retry.",
             "format": "uuid",
@@ -14992,6 +15114,21 @@
       "PipelineStart": {
         "additionalProperties": false,
         "properties": {
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.",
+            "title": "Harnessmodelid"
+          },
           "scope": {
             "description": "Target canvas scope to compile and execute.",
             "discriminator": {
@@ -17472,6 +17609,19 @@
             ],
             "title": "Referencepolicy",
             "type": "string"
+          },
+          "restoreModel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Restore the historical model. Omit when the assistant is asked to restore settings only.",
+            "title": "Restoremodel"
           }
         },
         "required": [
@@ -18520,11 +18670,25 @@
           },
           "maxTokens": {
             "default": 8192,
-            "description": "Maximum generated text tokens.",
+            "description": "Maximum generated text tokens for API models. External Harnesses use this as a prompt target and may exceed it.",
             "maximum": 32768,
             "minimum": 1,
             "title": "Maxtokens",
             "type": "integer"
+          },
+          "lengthMode": {
+            "anyOf": [
+              {
+                "const": "prompt_target",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A prompt target requests an approximate length and preserves the full response.",
+            "title": "Lengthmode"
           },
           "kind": {
             "const": "text",
@@ -18726,7 +18890,7 @@
           },
           "maxTokens": {
             "default": 8192,
-            "description": "Maximum generated text tokens.",
+            "description": "Maximum generated text tokens for API models. External Harnesses use this as a prompt target and may exceed it.",
             "maximum": 32768,
             "minimum": 1,
             "title": "Maxtokens",
@@ -21189,7 +21353,7 @@
           },
           "referenceMediaUrls": {
             "default": [],
-            "description": "OpenDev MAGI-2 remote references, in the order supplied.",
+            "description": "Sand AI and OpenDev MAGI-2 remote references, in the order supplied.",
             "items": {
               "$ref": "#/$defs/VideoReferenceUrl"
             },
@@ -29294,7 +29458,10 @@
               "missing_object",
               "reference_invalid",
               "result_not_adoptable",
+              "history_model_restore_required",
+              "image_input_count",
               "image_quality_unsupported",
+              "harness_text_selection_changed",
               "h3_timeline_guides_source_limit",
               "keyframe_unsupported",
               "keyframe_mode",
@@ -29363,6 +29530,10 @@
               "higgsfield_frames",
               "higgsfield_references",
               "higgsfield_prompt",
+              "sandai_model",
+              "sandai_key",
+              "sandai_mode",
+              "sandai_media",
               "opendev_magi_model",
               "opendev_magi_key",
               "opendev_magi_prompt",
@@ -29370,6 +29541,12 @@
               "opendev_magi_reference_count",
               "opendev_magi_local_reference",
               "opendev_magi_reference_model",
+              "harness_image_selection_changed",
+              "harness_settings_changed",
+              "harness_not_ready",
+              "harness_model_unavailable",
+              "harness_settings",
+              "harness_catalog_timeout",
               "capability_unavailable",
               "capability_paused",
               "capability_connection_changed",
@@ -29377,6 +29554,7 @@
               "preview_expired",
               "storage_unavailable",
               "submission_unknown",
+              "generation_submission_unknown",
               "provider_error",
               "audio_music_unsupported",
               "audio_mode_required",
@@ -31660,6 +31838,21 @@
       "GenerationSubmit": {
         "additionalProperties": false,
         "properties": {
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.",
+            "title": "Harnessmodelid"
+          },
           "specId": {
             "description": "Include its current generation_spec revision in expectedVersions.",
             "format": "uuid",
@@ -33187,9 +33380,12 @@
             "title": "Responseformat"
           },
           "outputFormat": {
-            "const": "png",
             "default": "png",
-            "description": "Generated image encoding.",
+            "description": "Requested encoding. Auto preserves the format returned by the image tool.",
+            "enum": [
+              "png",
+              "auto"
+            ],
             "title": "Outputformat",
             "type": "string"
           },
@@ -34305,6 +34501,21 @@
             "default": null,
             "description": "First observed remote success, independent of media download and adoption.",
             "title": "Runninghubsucceededat"
+          },
+          "harnessExecutionModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Model reported at Harness thread start or passed to the text CLI, when known. Excludes internal tool models.",
+            "title": "Harnessexecutionmodelid"
           },
           "providerRequestId": {
             "anyOf": [
@@ -35745,10 +35956,11 @@
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -35761,6 +35973,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -35775,7 +35988,8 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
@@ -35937,10 +36151,11 @@
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -35953,6 +36168,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -35967,7 +36183,8 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
@@ -36131,10 +36348,11 @@
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -36147,6 +36365,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -36161,7 +36380,8 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
@@ -36306,6 +36526,41 @@
             "title": "Modelid",
             "type": "string"
           },
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Explicit CLI model or Harness default observed at job acceptance, when available.",
+            "title": "Harnessmodelid"
+          },
+          "harnessModelExplicit": {
+            "default": false,
+            "description": "Keep the requested Harness model through queueing and recovery.",
+            "title": "Harnessmodelexplicit",
+            "type": "boolean"
+          },
+          "harnessVerificationFingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fingerprint of the verified Harness environment at job acceptance.",
+            "title": "Harnessverificationfingerprint"
+          },
           "url": {
             "description": "Provider API base URL.",
             "maxLength": 2048,
@@ -36321,6 +36576,7 @@
               "openrouter",
               "higgsfield_open",
               "opendev_magi",
+              "sandai_magi",
               "bigmodel_video",
               "happywan_video",
               "bailian_image",
@@ -36335,16 +36591,18 @@
               "vllm_omni_score",
               "vllm_omni_bodies",
               "vllm_omni_asr",
-              "comfyui"
+              "comfyui",
+              "harness_cli"
             ],
             "title": "Protocol",
             "type": "string"
           },
           "connectionType": {
-            "description": "Hosted or local model connection type.",
+            "description": "Hosted, local, or native Harness connection type.",
             "enum": [
               "api",
-              "self_hosted"
+              "self_hosted",
+              "harness"
             ],
             "title": "Connectiontype",
             "type": "string"
@@ -37804,6 +38062,19 @@
             ],
             "title": "Referencepolicy",
             "type": "string"
+          },
+          "restoreModel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Allow a historical version to replace the selected model. Set only when the user requests that model.",
+            "title": "Restoremodel"
           }
         },
         "required": [
@@ -38846,6 +39117,21 @@
       "PipelineRetry": {
         "additionalProperties": false,
         "properties": {
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.",
+            "title": "Harnessmodelid"
+          },
           "executionId": {
             "description": "Target settled Pipeline execution ID to retry.",
             "format": "uuid",
@@ -38939,6 +39225,21 @@
       "PipelineStart": {
         "additionalProperties": false,
         "properties": {
+          "harnessModelId": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current AI assistant model for this Harness generation attempt. Omit to follow the CLI default.",
+            "title": "Harnessmodelid"
+          },
           "scope": {
             "description": "Target canvas scope to compile and execute.",
             "discriminator": {
@@ -41490,6 +41791,19 @@
             ],
             "title": "Referencepolicy",
             "type": "string"
+          },
+          "restoreModel": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Restore the historical model. Omit when the assistant is asked to restore settings only.",
+            "title": "Restoremodel"
           }
         },
         "required": [
@@ -42594,11 +42908,25 @@
           },
           "maxTokens": {
             "default": 8192,
-            "description": "Maximum generated text tokens.",
+            "description": "Maximum generated text tokens for API models. External Harnesses use this as a prompt target and may exceed it.",
             "maximum": 32768,
             "minimum": 1,
             "title": "Maxtokens",
             "type": "integer"
+          },
+          "lengthMode": {
+            "anyOf": [
+              {
+                "const": "prompt_target",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A prompt target requests an approximate length and preserves the full response.",
+            "title": "Lengthmode"
           },
           "kind": {
             "const": "text",
@@ -42809,7 +43137,7 @@
           },
           "maxTokens": {
             "default": 8192,
-            "description": "Maximum generated text tokens.",
+            "description": "Maximum generated text tokens for API models. External Harnesses use this as a prompt target and may exceed it.",
             "maximum": 32768,
             "minimum": 1,
             "title": "Maxtokens",
@@ -45371,7 +45699,7 @@
           },
           "referenceMediaUrls": {
             "default": [],
-            "description": "OpenDev MAGI-2 remote references, in the order supplied.",
+            "description": "Sand AI and OpenDev MAGI-2 remote references, in the order supplied.",
             "items": {
               "$ref": "#/$defs/VideoReferenceUrl"
             },
