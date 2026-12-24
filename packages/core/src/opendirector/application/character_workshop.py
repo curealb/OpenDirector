@@ -796,9 +796,12 @@ class CharacterWorkshop:
         asset_id = gateway().upload_asset_id(pid, command_id)
         return asset_ref(self.assets.get(pid, asset_id))
 
-    def copy(self, pid, ref, path):
+    def copy(self, pid, ref, path, *, local=False):
         snapshot = self.projects.snapshot(pid)
-        self.assets._reference(snapshot, ref)
+        asset = self.assets._reference(snapshot, ref)
+        if local:
+            self.assets.copy_input(snapshot, asset, path)
+            return asset
         stream, asset = self.assets.open_media(pid, ref.assetId, snapshot=snapshot)
         with stream, path.open('wb') as out:
             copyfileobj(stream, out)
@@ -1292,7 +1295,7 @@ class CharacterWorkshop:
                 return (mark.decodedTime, mark.frame)
         with media.workspace() as folder:
             path, frame = folder / 'source.mp4', folder / 'anchor.png'
-            self.copy(pid, doc.data.source, path)
+            self.copy(pid, doc.data.source, path, local=True)
             info = self.source_facts(doc.data.source, path)
             decoded = media.frame(path, time, frame, start=segment.start, end=segment.end, info=info)
             if not segment.start <= decoded < segment.end:
@@ -1494,7 +1497,7 @@ class CharacterWorkshop:
             def detect():
                 with media.workspace() as folder:
                     path = folder / 'source.mp4'
-                    self.copy(pid, doc.data.source, path)
+                    self.copy(pid, doc.data.source, path, local=True)
                     maximum = None
                     if doc.data.videoModelId:
                         config = self.generation.configs.resolve(str(doc.data.videoModelId), 'video')
@@ -1514,7 +1517,7 @@ class CharacterWorkshop:
                     error('workshop_binding')
                 with media.workspace() as folder:
                     path = folder/'source.mp4'
-                    self.copy(pid, doc.data.source, path)
+                    self.copy(pid, doc.data.source, path, local=True)
                     info = self.source_facts(doc.data.source, path)
                     media.require_duration(info['duration'])
                     if any(s.end > info['duration'] + 1e-8 for s in doc.data.segments):
@@ -3247,7 +3250,7 @@ class CharacterWorkshop:
         key = uuid5(doc.id, f'workshop-source-audio:{data.source.assetId}')
         with media.workspace() as folder:
             source, output = folder / 'source.mp4', folder / 'source-audio.m4a'
-            self.copy(doc.projectId, data.source, source)
+            self.copy(doc.projectId, data.source, source, local=True)
             if not media.audio_only(source, output):
                 return None
             return self.stage(doc.projectId, doc, output, key, (data.source,), kind='audio',

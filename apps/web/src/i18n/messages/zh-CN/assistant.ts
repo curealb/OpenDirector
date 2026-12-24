@@ -428,7 +428,7 @@ export const assistant = {
   "assistant.plan.executionFailed": "有步骤执行失败，请检查并调整计划。",
   "assistant.plan.versionTitle": "计划版本 v{revision}",
   "assistant.plan.waitingConfirmation": "待确认执行",
-  "assistant.plan.inputMissing": "计划引用的素材已删除。请重新选择素材并发送新请求。",
+  "assistant.plan.inputMissing": "计划引用的素材已删除或变更。请重新选择素材并发送新请求。",
   "assistant.plan.reviewOnly": "仅供审阅",
   "assistant.plan.confirmAndExecute": "确认并执行",
   "assistant.plan.confirming": "正在执行计划…",

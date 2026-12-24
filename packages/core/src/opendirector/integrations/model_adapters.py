@@ -45,6 +45,7 @@ from opendirector.integrations.reference_inputs import data_uri, image_type, req
 from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, VolcengineGeneration, bounded, endpoint, retry_poll
 from opendirector.media import processing as media
 from opendirector.media.async_work import blocking
+from opendirector.ports.execution import report_generation_activity
 
 
 logger = logging.getLogger(__name__)
@@ -778,6 +779,7 @@ class VllmOmniVideo(ModelAdapter):
                         raise provider_failure(value, stage=stage, secrets=secrets)
                     if status not in {'queued', 'in_progress', 'running'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if status == 'queued' else 'running')
                     await asyncio.sleep(self.poll_interval)
         except httpx.TimeoutException:
             raise transport_failure(stage, timeout=True) from None

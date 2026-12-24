@@ -1267,3 +1267,37 @@ async def test_batch_video_candidates_stay_in_node_history_and_are_applicable(pr
     assert history.node_versions(pid, output_id)['versions'][0]['inputSnapshot'] is not None
     assert tuple(value for value in exported.generationSpecs if value.id != copied.id) == after.generationSpecs
     assert exported.jobs == after.jobs and exported.results == after.results
+
+
+def test_apply_original_link_after_material_change_preserves_identity(project, tmp_path):
+    from hashlib import sha256
+    from PIL import Image
+    from opendirector.application.library.creation_assets import CreationAssets
+    from opendirector.infrastructure.linked_bindings import MediaBindings
+    from test_creation_canvas_service import image_material
+
+    store, pid, session = project
+    bindings = store.media_bindings = MediaBindings(store, tmp_path / 'profile')
+    source = tmp_path / 'original.png'
+    Image.new('RGB', (32, 24), 'red').save(source)
+    kind, metadata, signature = bindings.probe(source)
+    record = bindings.verified_record(kind=kind, metadata=metadata,
+        fingerprint='sha256:' + sha256(source.read_bytes()).hexdigest())
+    cmd = parse_command(dict(type='asset.import', projectId=pid, commandId=uuid4(),
+                             payload=dict(uploadHandle=uuid4(), name=source.name, expectedKind=kind)))
+    with bindings.registration(cmd, record, source):
+        assert CreationAssets(store).register_linked(cmd, record, session=session).status == 'applied'
+        assert bindings.activate(pid, cmd.commandId, verified_signature=signature)
+    original, = store.snapshot(pid).assets
+    assert send(store, pid, 'canvas.show', session=session, item=dict(id=uuid4(), projectId=pid, kind='image',
+        binding=dict(role='material', objectRef=asset_ref(original)))).status == 'applied'
+    target, = store.snapshot(pid).canvasItems
+    _, newer = image_material(project, 'Newer')
+    assert send(store, pid, 'canvas.materialize', session=session, versions=versions(store.snapshot(pid)),
+                itemId=target.id, asset=asset_ref(newer)).status == 'applied'
+    moved = source.rename(tmp_path / 'moved.png')
+    assert apply(store, pid, session, target, original)[1].status == 'rejected'
+    assert store.snapshot(pid).canvasItems[0].binding.objectRef.assetId == newer.id
+    moved.rename(source)
+    assert apply(store, pid, session, target, original)[1].status == 'applied'
+    assert store.snapshot(pid).canvasItems[0].binding.objectRef.assetId == original.id

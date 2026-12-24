@@ -98,6 +98,7 @@ const workflows = [
   { name: "model editor hosts", script: "tests/browser/providers/model_editor_hosts.mjs" },
   { name: "motion studio", script: "tests/browser/motion/motion_studio.mjs" },
   { name: "grouped coordinate space", script: "tests/browser/canvas/canvas_group_position_space.mjs" },
+  { name: "first-run image reference", script: "tests/browser/canvas/first_run_image_reference.mjs" },
 ];
 
 const { values } = parseArgs({

@@ -22,6 +22,7 @@ from starlette.routing import Route
 import uvicorn
 
 from opendirector import local_hardware
+from opendirector.workspace_directories import ensure_private
 from opendirector.domain.providers.local_models import ERRORS, ModelRecipe, ProgressEvent, RuntimeSpec, load_catalog, local_error
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root
 from opendirector.infrastructure.download_sources import sync_runtime
@@ -41,11 +42,10 @@ class LocalGatewayServer(uvicorn.Server):
 
 
 def _private_directory(path):
-    if path.is_symlink():
-        raise local_error('local_model_state')
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.chmod(0o700)
-    return path
+    try:
+        return ensure_private(path)
+    except ValueError as error:
+        raise local_error('local_model_state') from error
 
 
 def _atomic_json(path, value):

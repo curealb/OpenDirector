@@ -100,8 +100,8 @@ memory/
 - 附件字节只存在于 `RunContext.image_attachments` 与当轮模型请求：`default` 运行时由 `ModelGateway` 将 `image_url` content part 追加到最后一条 user 消息（压缩请求不附带）；请求 trace 通过 `trace_safe_payload` 将 data URI 归约为 MIME/字节数/sha256 摘要，不落 base64。附件线上字节计入 `fit_context` reserve；超预算时按确定性顺序移除最后选中的附件并记为 `image_attachment_budget` 后重试，仍不足才按文本基线报错。默认关闭时上下文与请求与纯文本基线逐字节一致。
 - `agent-runs/timing/<turn>.json` 在 `summary`/`calls` 之外新增顶层 `memory` 与 `attachment` 审计 section：`memory` 记录模式、信封 version/bytes/sections/dropped/injected、Card 标识/状态/角色、观察 accept/reject 原因码与 AssetRef/指纹、能力/模型/运行时/configFingerprint、快照来源与 fallback、预算合计；`attachment` 记录策略开关、原因码、能力、候选/选中/省略的 assetId/指纹/MIME/尺寸/字节数、总字节、reserveBytes 与 fallbackReason。仅记录元数据，不记录用户正文、观察原文、图片字节/base64、签名 URL 或密钥；observation 审计由 `ToolGateway` 在回合内收集，接受时保留既有事件写入，拒绝时不创建 `memory/`。
 - 审计写入有界：顶层 section 序列化超过 `16 KiB` 时按列表长度裁剪并标记 `truncated`，字符串截断至 512 字符、列表至多 64 项、禁用未声明 section；`timing.read` 为纯只读（缺失/损坏返回 `None`，不创建目录、不取记忆锁）。`memory=off` 且附件策略关闭时 `build_turn_audit` 返回空，不改变既有 timing 文件形状；`#713` 原始 trace 体积治理与 `#506` 导出脱敏语义不变。
-- Trace UI 尚未展示这些新审计字段/原因码，因此没有新增 UI 文案；若后续展示，reason code 的 zh-CN/en-US 文案需通过 `node scripts/check-i18n.mjs`。
-- 测试：`tests/python/agent/test_image_attachments.py` 覆盖 3 张引用确定性选 2 张、大图降采样到 ≤512 px/≤50 KB、无效/非栅格/陈旧/缺失原因、策略关闭与能力拒绝不读字节、OpenAI 内容块与不修改原消息；`test_assistant_conversations.py` 覆盖回合级附件选择/省略、审计字段、会话/记忆/事件/timing 无 base64 泄漏、能力拒绝回退 Card/tools、策略关闭无审计且保持基线形状、预算超限确定性省略；`test_agent_timing.py` 覆盖审计 section 独立于 summary details、只读 read 与缺失/损坏处理、超大审计有界裁剪；`test_agent_artifacts.py` 覆盖 observation accept/reject 审计原因码与元数据；`tests/python/providers/test_model_gateway.py` 覆盖默认运行时请求附加图片、压缩请求不附带与 trace 不含 base64。
+- Trace UI 通过只读 `GET /api/creation/projects/{project_id}/assistant/turns/{turn_id}/audit` 读取 `timing.read_audit` 返回的 `memory`/`attachment` 有界审计 section（缺失/损坏返回 `{}`，不创建目录、不取记忆锁）；`timing.read` 仅接受规范小写 UUID 文件名并定点读取，不扫描 timing 目录。`read_audit` 将存储的 section 与候选显式投影到元数据字段白名单后再裁剪，丢弃未知字段与卡片/选中明细，不依赖前端隐藏。Trace UI 在会话轨迹每轮详情展示模式、信封 version/bytes/dropped、能力/模型/运行时协商、快照来源/降级、观察计数/原因码及附件 reason/selectedCount/totalBytes/候选原因；全部原因码提供 zh-CN/en-US 文案，按自有属性判断避免原型键命中，未知值、缺失/损坏/截断优雅降级，不展示用户正文、观察原文、base64/URL/路径或密钥；该端点按构造只返回有界元数据 section（不含用户正文、观察原文、base64 或密钥），前端再用字段白名单渲染，不新增 timing 字段或结构。
+- 测试：`tests/python/agent/test_image_attachments.py` 覆盖 3 张引用确定性选 2 张、大图降采样到 ≤512 px/≤50 KB、无效/非栅格/陈旧/缺失原因、策略关闭与能力拒绝不读字节、OpenAI 内容块与不修改原消息；`test_assistant_conversations.py` 覆盖回合级附件选择/省略、审计字段、会话/记忆/事件/timing 无 base64 泄漏、能力拒绝回退 Card/tools、策略关闭无审计且保持基线形状、预算超限确定性省略；`test_agent_timing.py` 覆盖审计 section 独立于 summary details、只读 read/read_audit 与缺失/损坏处理、非法路径拒绝、长历史不列目录的定点读取、投影白名单与超大审计有界裁剪；`test_assistant_conversation_trace.py` 覆盖审计端点仅返回白名单后的有界 memory/attachment、未知/敏感字段剔除、缺失/损坏返回空且不写 timing；`test_agent_artifacts.py` 覆盖 observation accept/reject 审计原因码与元数据；`tests/python/providers/test_model_gateway.py` 覆盖默认运行时请求附加图片、压缩请求不附带与 trace 不含 base64；`tests/web/agent/traceTurns.test.ts` 覆盖审计解析、未知/畸形/原型键字段与双语原因码；`tests/browser/agent/trace_audit.mjs` 覆盖双语审计渲染、缺失/损坏/截断降级、API 响应白名单与敏感内容不渲染；i18n 文案通过 `node scripts/check-i18n.mjs`。
 
 ## 信封渲染与注入
 
@@ -135,7 +135,7 @@ memory/
 
 ## 已知边界
 
-- 本批已实现媒体 Card、`observation.record` 原始观察写入/确定性提升、结构化图片能力协商、当前轮按需图片附件与 timing 可审计字段；Trace UI 审计展示、标定/净收益指标与文档收口仍为后续项；`#580` 存储拆分、`#581` 选择器、`#582` 压缩见对应分支。`memory/` 可整体删除，默认 `off` 即停止读写（含管理写端点与会话删除）。
+- 本批已实现媒体 Card、`observation.record` 原始观察写入/确定性提升、结构化图片能力协商、当前轮按需图片附件、timing 可审计字段与 Trace UI 只读审计展示；标定/净收益指标与文档收口仍为后续项；`#580` 存储拆分、`#581` 选择器、`#582` 压缩见对应分支。`memory/` 可整体删除，默认 `off` 即停止读写（含管理写端点与会话删除）。
 - RFC #579 S3 的“预览 → 单回合观察 + 引用 → 下一回合立即复用摘要”已实现：完整回合抽取中，观察所在回合显式引用或发布了该精确 `AssetRef`（原记录携带匹配 `fingerprint`）时单次观察即提升；其余场景仍要求同组观察出现在 ≥2 个不同回合，或该素材跨 ≥2 个不同回合被引用/发布/观察。用户确认/重复、采纳/拒绝、稳定跨镜头属性与“记住这个”等其余提升触发仍为后续项。
 - 用户级作用域、显式“记住”确认提升与记忆管理 UI 属于后续阶段；当前显式记住只进 candidate，不注入。
 - 旧工程遗留执行目录不自动删除；清理旧 `agent-runs/<turn>/work` 另行处理。

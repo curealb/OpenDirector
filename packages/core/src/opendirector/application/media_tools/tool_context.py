@@ -7,6 +7,7 @@ import io
 import math
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from PIL import Image
 
@@ -23,6 +24,7 @@ class Source:
     kind: str
     data: bytes
     name: str
+    path: Path | None = None
 
 @dataclass(frozen=True)
 class Output:
@@ -30,6 +32,7 @@ class Output:
     data: bytes
     suffix: str
     title: str
+    path: Path | None = None
 
 
 class ToolInputError(ProjectError):

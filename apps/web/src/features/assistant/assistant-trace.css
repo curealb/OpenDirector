@@ -81,6 +81,13 @@
 .cw-trace-job .cw-trace-preview { white-space: normal; overflow-wrap: anywhere; }
 .cw-trace-badge.is-job-succeeded { background: #254034; color: #91d6ab; }
 .cw-trace-badge.is-job-failed, .cw-trace-badge.is-job-interrupted { background: #4d2a2a; color: #f0a3a3; }
+.cw-trace-audit { margin-top: 16px; border-top: 1px solid #333; padding: 0 20px 12px; }
+.cw-trace-audit h2 { margin: 0; padding: 10px 0 6px; font-size: 14px; }
+.cw-trace-audit h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: #bbb; }
+.cw-trace-audit p { margin: 0 0 4px; font-size: 12px; color: #bbb; overflow-wrap: anywhere; }
+.cw-trace-audit-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; }
+.cw-trace-audit-list li { padding: 3px 0; font-size: 12px; color: #aaa; overflow-wrap: anywhere; }
+.cw-trace-audit code { color: #d6e8f7; }
 
 .cw-trace-tabs { padding: 8px 20px; }
 .cw-trace-turnnav { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 20px; border-bottom: 1px solid #3c3c3c; background: #272727; }

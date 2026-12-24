@@ -91,7 +91,7 @@ export const localModels = {
   "localModels.includeOther": "Show other platforms",
   "localModels.unavailable": "This configuration is unavailable on this host.",
   "localModels.gpuRequirement": "NVIDIA GeForce (driver ≥ {driver})",
-  "localModels.memoryRequirement": "≥ {min} GB ({recommended} GB recommended)",
+  "localModels.memoryRequirement": "≥ {min} GiB ({recommended} GiB recommended)",
   "localModels.noGpu": "No GPU detected",
   "localModels.title": "Local models",
   "localModels.disk.plan": "{volume} · Weights remaining {weights}, environment reserve {runtime}, total required {required}, available {free}.",
@@ -99,6 +99,8 @@ export const localModels = {
   "localModels.disk.checking": "Verifying cached weights and disk space…",
   "localModels.disk.failed": "Cannot check disk space. Check folder access and try again.",
   "localModels.disk.recheck": "Recheck space",
+  "localModels.space.weightTrafficHint": "Weight size is not the first-run traffic: new download counts only selected weights not already verified in cache, plus runtime archive bytes still to download. The environment reserve counts toward long-term usage and install peak, not new download.",
+  "localModels.space.runtimeArchivesCached": "Runtime archives are fully cached; no runtime download is needed (extraction still uses the environment reserve).",
   "localModels.loading": "Loading local models…",
   "localModels.unsupported": "No local configuration supports this host. API services remain available.",
   "localModels.listHint":

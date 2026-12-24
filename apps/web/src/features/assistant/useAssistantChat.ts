@@ -30,6 +30,7 @@ import {
   type InteractionMode,
   type PlanAdjustment,
   type LogicalTaskRecord,
+  type DecisionRecord,
   type DecisionAnswerSubmissionItem,
   submitDecisionAnswer,
   streamDecisionContinuation,
@@ -72,6 +73,8 @@ const revisionKey = (conversationId: string) =>
   `opendirector.chat.revision.${conversationId}`;
 const sendKey = (projectId: string, conversationId: string) =>
   `opendirector.chat.send.${projectId}.${conversationId}`;
+const continuationKey = (projectId: string, conversationId: string) =>
+  `opendirector.chat.continue.${projectId}.${conversationId}`;
 const pendingInMemory = new Map<string, string>();
 const pendingTurn = (key: string) => {
   const pending = pendingInMemory.get(key);
@@ -230,7 +233,6 @@ export function useAssistantChat(
   const submitting = useRef(false);
   const [planDrafts] = useState(createPlanDrafts);
   useEffect(() => () => planDrafts.clear(), [projectId, planDrafts]);
-  const deferredAnswer = useRef<{ stream: AbortController; turn: string; continuationId: string } | null>(null);
   const uploading = useRef(false);
   const turnId = useRef<string | null>(null);
   const resume = useRef<(turn: string) => Promise<void>>(async () => {});
@@ -394,13 +396,20 @@ export function useAssistantChat(
     () => trackInputs ? client.snapshot?.assets : undefined,
   );
   const inputAssets = useMemo(() => assets && new Map(assets.map(asset => [asset.id, asset])), [assets]);
-  const staleDecision = inputAssets && value.decisions?.find(decision =>
-    ["waiting_input", "answer_saved", "resume_failed"].includes(decision.status) &&
-    decision.relatedVersions?.some(ref => {
+  const staleInputs = (versions: DecisionRecord["relatedVersions"]) =>
+    inputAssets && versions?.some(ref => {
       if (ref.objectType !== "asset") return false;
       const asset = inputAssets.get(ref.id);
       return !asset || asset.revision !== ref.revision || (ref.fingerprint && asset.fingerprint !== ref.fingerprint);
-    }))?.requestId;
+    });
+  const staleDecision = value.decisions?.find(decision =>
+    ["waiting_input", "answer_saved", "resume_failed"].includes(decision.status) && staleInputs(decision.relatedVersions))?.requestId;
+  const stalePlan = (task: LogicalTaskRecord) => {
+    const versions = task.plan?.relatedVersions;
+    if (task.stage === "planning" && task.previousPlanInputs !== undefined)
+      return task.referencedAssetIds?.some(id => inputAssets?.has(id) === false);
+    return !!task.referencedAssetIds?.length && (!versions?.length || staleInputs(versions));
+  };
   const refreshNow = !sending && (readOnly || (!!staleDecision && !changing && !submittingDecision));
   useEffect(() => {
     if (readOnly && staleDecision) setPreviewChange(n => n + 1);
@@ -823,6 +832,18 @@ export function useAssistantChat(
       { preserveComposer: true },
     );
   };
+  useEffect(() => {
+    const cid = value.conversationId;
+    if (!cid || !loaded || readOnly || changing || reattach || sending || peerRunning || adding || submitting.current) return;
+    const key = continuationKey(projectId, cid);
+    const id = pendingTurn(key);
+    if (!id) return;
+    rememberPendingTurn(key);
+    const reply = value.messages.at(-1);
+    if (reply?.role === "assistant" && reply.status === "complete" && value.decisions?.some(d =>
+      d.turnId === reply.turnId && d.continuationId === id && d.status === "answer_saved"))
+      void continueDecision(id);
+  }, [projectId, value.conversationId, value.messages, value.decisions, loaded, readOnly, changing, reattach, sending, peerRunning, adding]);
   const refreshSegment = async (id: string | undefined, taskId?: string) => {
     if (!id || switching.current || current.current.conversationId !== id) return;
     try {
@@ -847,6 +868,7 @@ export function useAssistantChat(
     if (!canWrite.current || !loaded || switching.current || !conversationId ||
         decision?.status !== "waiting_input" || pendingAnswers.current.has(conversationId)) return false;
     const draft = readQuestionDraft(projectId, decision.taskId, requestId);
+    const answeringParent = turnId.current === decision.turnId;
     const pending = { requestId, autoContinue: !stopping };
     pendingAnswers.current.set(conversationId, pending);
     const stillViewing = () => alive.current &&
@@ -872,10 +894,8 @@ export function useAssistantChat(
         tasks: mergeRecord(previous.tasks, "taskId", receipt.task, latestPlanTask),
       }));
       if (pending.autoContinue && !switching.current && receipt.continuationId && receipt.status === "answer_saved") {
-        if (controller.current && turnId.current === receipt.decision.turnId) {
-          deferredAnswer.current = {
-            stream: controller.current, turn: receipt.decision.turnId, continuationId: receipt.continuationId,
-          };
+        if (answeringParent) {
+          rememberPendingTurn(continuationKey(projectId, conversationId), receipt.continuationId);
         } else if (!receipt.busy && !submitting.current) {
           finish();
           await continueDecision(receipt.continuationId);
@@ -973,7 +993,8 @@ export function useAssistantChat(
     options?: { preserveComposer: true; taskId?: string },
   ) => {
     let resetComposer = !options?.preserveComposer;
-    const cid = current.current.conversationId;
+    const initial = current.current;
+    const cid = initial.conversationId;
     submitting.current = true;
     setSending(true);
     setStarted(false);
@@ -985,7 +1006,6 @@ export function useAssistantChat(
     turnId.current = id;
     const assistantId = crypto.randomUUID();
     let accepted = false;
-    let finishedTurn: string | null = null;
     try {
       await run(
         id,
@@ -1068,11 +1088,14 @@ export function useAssistantChat(
             if (event.status !== "running") onEnd.current();
           } else if (event.type === "decision") {
             setThinkingNow(false);
-            syncTaskMode(event.task);
+            const answered = initial.decisions?.find(d =>
+              d.requestId === event.decision.requestId && d.status !== "waiting_input");
+            const task = answered ? initial.tasks?.find(t => t.taskId === answered.taskId) : event.task;
+            syncTaskMode(task);
             setValue((previous) => ({
               ...previous,
-              decisions: mergeRecord(previous.decisions, "requestId", event.decision),
-              tasks: event.task ? mergeRecord(previous.tasks, "taskId", event.task, latestPlanTask) : previous.tasks,
+              decisions: mergeRecord(previous.decisions, "requestId", answered ?? event.decision),
+              tasks: task ? mergeRecord(previous.tasks, "taskId", task, latestPlanTask) : previous.tasks,
               messages: previous.messages.map((message) =>
                 message.id === assistantId
                   ? {
@@ -1091,9 +1114,6 @@ export function useAssistantChat(
             }));
           } else if (event.type === "end") {
             const saved = event.conversation;
-            const reply = saved?.messages.at(-1);
-            finishedTurn = !event.nextTurnId && !event.error && reply?.role === "assistant" && reply.status === "complete"
-              ? reply.turnId ?? null : null;
             if (saved) {
               syncTurnMode(saved, turnId.current);
               setValue((previous) => mergeConversation(previous, saved));
@@ -1128,12 +1148,6 @@ export function useAssistantChat(
         onEnd.current();
         void refreshConversations();
       }
-    }
-    const deferred = deferredAnswer.current;
-    if (deferred?.stream === abort) {
-      deferredAnswer.current = null;
-      if (finishedTurn === deferred.turn && !abort.signal.aborted && current.current.conversationId === cid)
-        await continueDecision(deferred.continuationId);
     }
     return accepted;
   };
@@ -1295,7 +1309,7 @@ export function useAssistantChat(
     const { conversationId } = current.current;
     const pending = conversationId && pendingAnswers.current.get(conversationId);
     if (pending) pending.autoContinue = false;
-    deferredAnswer.current = null;
+    if (conversationId) rememberPendingTurn(continuationKey(projectId, conversationId));
     setStopping(true);
     try {
       await stopChat(projectId, turnId.current, conversationId);
@@ -1333,7 +1347,7 @@ export function useAssistantChat(
         modelSelections: { ...previous.modelSelections, [kind]: id } });
     },
     setContent,
-    inputAssets,
+    stalePlan,
     referenceAssets: [...knownAssets.current.values()],
     loaded,
     sending,

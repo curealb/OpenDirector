@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { formatMediaTime } from "./mediaPlayback";
-import { estimatedProgress } from "./generationDurations";
 import {
-  GENERATION_LABELS,
+  GENERATION_LIVENESS_KEYS,
+  generationLabelKey,
+  generationLiveness,
   type NodeGenerationActivity,
 } from "./generationActivity";
 import { useT } from "../../i18n/I18nProvider.tsx";
@@ -33,20 +34,15 @@ function outline(width: number, height: number, inset: number) {
   ].join(" ");
 }
 
-function useProgress(activity: NodeGenerationActivity) {
-  const { startedAt, expectedMs, phase } = activity;
+function useClock(activity: NodeGenerationActivity) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (startedAt === undefined) return;
+    if (activity.startedAt === undefined && activity.confirmedAt === undefined)
+      return;
     const timer = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(timer);
-  }, [startedAt]);
-  if (startedAt === undefined) return { progress: null };
-  if (expectedMs === undefined)
-    return { progress: null, elapsed: formatMediaTime((now - startedAt) / 1000) };
-  const estimate = estimatedProgress(now - startedAt, expectedMs);
-  // Reading and saving the result is the last step of the work.
-  return { progress: phase === "finishing" ? Math.max(estimate, 0.98) : estimate };
+  }, [activity.startedAt, activity.confirmedAt]);
+  return now;
 }
 
 function ProgressRing({ progress }: { progress: number }) {
@@ -98,14 +94,23 @@ export function GeneratingOverlay({
   label?: string;
 }) {
   const t = useT();
-  const { progress: estimate, elapsed } = useProgress(activity);
-  const progress = actualProgress ?? estimate;
+  const now = useClock(activity);
+  const elapsed =
+    activity.startedAt === undefined
+      ? undefined
+      : formatMediaTime(Math.max(0, now - activity.startedAt) / 1000);
+  const liveness = generationLiveness(activity, now);
   return (
     <div
       className={`cw-generating${hasAsset ? " cw-generating-with-asset" : ""}`}
       data-phase={activity.phase}
+      data-service-stage={activity.serviceStage}
       data-started-at={activity.startedAt}
       data-expected-ms={activity.expectedMs}
+      data-confirmed-at={activity.confirmedAt}
+      data-liveness={
+        liveness ? (liveness.stale ? "stale" : "confirmed") : undefined
+      }
     >
       <div className="cw-generating-field" aria-hidden="true">
         <i />
@@ -115,15 +120,41 @@ export function GeneratingOverlay({
       </div>
       <div className="cw-generating-stars" aria-hidden="true" />
       <div className="cw-generating-sheen" aria-hidden="true" />
-      {progress !== null && <ProgressRing progress={progress} />}
-      <div className="cw-generating-caption" role="status" aria-atomic="true">
-        <span className="cw-generating-indicator" aria-hidden="true" />
-        <span>{label ?? t(GENERATION_LABELS[activity.phase])}</span>
-        {elapsed && <span aria-hidden="true">{elapsed}</span>}
-        {activity.count > 1 && (
-          <span className="cw-generating-count">
-            {t("generation.overlay.tasks", { count: activity.count })}
-          </span>
+      {actualProgress !== undefined && (
+        <ProgressRing progress={actualProgress} />
+      )}
+      <div className="cw-generating-caption">
+        <div
+          className="cw-generating-status"
+          role="status"
+          aria-atomic="true"
+        >
+          <span className="cw-generating-indicator" aria-hidden="true" />
+          <span>{label ?? t(generationLabelKey(activity))}</span>
+          {activity.count > 1 && (
+            <span className="cw-generating-count">
+              {t("generation.overlay.tasks", { count: activity.count })}
+            </span>
+          )}
+        </div>
+        {(elapsed || liveness) && (
+          <div className="cw-generating-meta">
+            {elapsed && (
+              <span className="cw-generating-elapsed">{elapsed}</span>
+            )}
+            {liveness && (
+              <span
+                className={`cw-generating-liveness${liveness.stale ? " cw-generating-liveness-stale" : ""}`}
+              >
+                {t(
+                  liveness.stale
+                    ? GENERATION_LIVENESS_KEYS.stale
+                    : GENERATION_LIVENESS_KEYS.confirmed,
+                  { seconds: liveness.seconds },
+                )}
+              </span>
+            )}
+          </div>
         )}
       </div>
     </div>

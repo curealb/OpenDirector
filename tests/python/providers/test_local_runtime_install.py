@@ -20,6 +20,11 @@ from opendirector.infrastructure.cuda_inference import CATALOG, CUDA_PROJECT
 pytestmark = pytest.mark.cpu
 
 
+@pytest.fixture(autouse=True)
+def isolated_localappdata(tmp_path, monkeypatch):
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'appdata'))
+
+
 def test_runtime_lock_matches_manifest_and_pins_upstream_omni_with_matching_metal_artifacts():
     spec = load_catalog()['runtime']
     project = local_inference.RUNTIME_PROJECT

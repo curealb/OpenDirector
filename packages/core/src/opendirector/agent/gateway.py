@@ -194,6 +194,8 @@ _LEASE_MUTATION_TOOLS = frozenset({
 
 
 def _requires_edit_lease(name: str, arguments: object) -> bool:
+    if name == 'linked_media':
+        return isinstance(arguments, dict) and arguments.get('action') not in {'status', 'operation'}
     if name == 'workshop':
         return isinstance(arguments, dict) and 'request' in arguments
     if name in _LEASE_MUTATION_TOOLS:
@@ -412,6 +414,8 @@ class ToolGateway:
                     self.attempted_after_waiting.set()
                     raise ProjectError('当前任务正在等待用户回答，已停止派发后续业务操作。', 409, code='task_waiting_input')
                 task_inspection = name in TASK_TOOLS and isinstance(arguments, dict) and arguments.get('action') == 'get'
+                if name == 'linked_media' and isinstance(arguments, dict):
+                    task_inspection = arguments.get('action') in {'status', 'operation'}
                 workshop_read = name == 'workshop' and isinstance(arguments, dict) and 'request' not in arguments
                 if (stage in {'planning', 'resuming', 'waiting_confirmation'}
                         and name not in READ_AND_PLANNING_TOOLS and not task_inspection and not workshop_read):

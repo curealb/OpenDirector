@@ -19,7 +19,9 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
     root,
     selected,
     setAssistantOpen,
+    setAssistantOpenRequest,
     setAssistantSelectionRequest,
+    setComposerPromptFocusRequest,
     setMenu,
     setPanel,
     setSettingsOpen,
@@ -46,6 +48,8 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
   }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, rt.doc.nodes.length, setupChecked, setSettingsOpen, setWelcomeOpen]);
   const showAssistant = () => {
     setAssistantOpen(true);
+    setAssistantOpenRequest((value) => value + 1);
+    setComposerPromptFocusRequest(null);
     if (selected.length) setAssistantSelectionRequest((n) => n + 1);
   };
   const assistantReturnFocus = useRef<HTMLElement | null>(null);

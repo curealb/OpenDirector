@@ -84,12 +84,13 @@ def entry_model_options(entry) -> dict:
 
 
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
-               *, local_inference_backend=None, desktop_updates=None, lan_access: LanAccess | None = None) -> FastAPI:
+               *, local_inference_backend=None, desktop_updates=None, desktop_media=None, pick_media=None,
+               lan_access: LanAccess | None = None) -> FastAPI:
     from .live_folders import LiveFolders
 
     def build(initial=None, backend=None):
         return _build_app(initial, chat_provider, generation_provider, capability_probe,
-                          backend, desktop_updates, lan_access)
+                          backend, desktop_updates, desktop_media, pick_media, lan_access)
 
     app = build(store, local_inference_backend)
     if app.state.project_store is not None:
@@ -98,7 +99,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
 
 def _build_app(store, chat_provider, generation_provider, capability_probe, local_inference_backend,
-               desktop_updates, lan_access):
+               desktop_updates, desktop_media, pick_media, lan_access):
     configure_runtime()
     startup = startup_folders()
     if startup.unavailable:
@@ -112,6 +113,10 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
     harness_configuration = asyncio.Lock()
     preferences = Preferences(store.repository)
     creation_projects = CreationProjects(store)
+    if desktop_media is not None:
+        from opendirector.infrastructure.linked_bindings import MediaBindings
+        creation_projects.media_bindings = MediaBindings(creation_projects, desktop_media[0])
+    linked_imports = None
     availability = ModelAvailability(model_configs, capability_probe)
     creation_generation = CreationGeneration(creation_projects, model_configs, generation_provider, availability=availability)
     pipelines = PipelineExecutor(creation_projects, creation_generation, model_configs)
@@ -163,6 +168,8 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
 
     @asynccontextmanager
     async def lifespan(app):
+        if creation_projects.media_bindings is not None:
+            await asyncio.to_thread(creation_projects.media_bindings.recover)
         await local_models.start()
         try:
             await asyncio.to_thread(prune_all, store.root, store.state_dir / 'agent-work')
@@ -174,6 +181,8 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
             await pipelines.start()
             yield
         finally:
+            if linked_imports:
+                await asyncio.to_thread(linked_imports.close)
             agents = [entry.task for runs in list(active_agents.values()) for entry in list(runs.values()) if entry.task is not None]
             for agent in agents:
                 agent.cancel()
@@ -197,11 +206,18 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
 
     app = FastAPI(title="OpenDirector Local API", version="0.1.10", lifespan=lifespan)
     event_hub = ProjectEventHub()
+    if desktop_media is not None:
+        from opendirector.application.library.linked_imports import LinkedImports
+        from opendirector_api.linked_media import linked_routes
+        linked_imports = LinkedImports(creation_projects, event_hub.publish_commit, pick=pick_media)
+        creation_generation.linked_imports = linked_imports
+        app.include_router(linked_routes(linked_imports, desktop_media[1]))
     app.state.event_hub = event_hub
     creation_generation.publish_phase = event_hub.publish_job_phase
+    creation_generation.publish_activity = event_hub.publish_job_activity
     app.include_router(update_routes(store.state_dir, desktop_updates))
     app.include_router(creation_routes(creation_projects, creation_generation,
-        prompt_optimization, event_hub=event_hub, workshop=character_workshop))
+        prompt_optimization, event_hub=event_hub, workshop=character_workshop, linked_imports=linked_imports))
     app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
     app.include_router(memory_routes(creation_projects))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
@@ -212,7 +228,8 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
     app.include_router(example_routes)
     app.state.desktop_activity = lambda: dict(
         agents=sum(map(len, active_agents.values())), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
-        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing))
+        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing),
+        **({'imports': linked_imports.preparing_count()} if linked_imports else {}))
     app.state.local_engines = engines
     app.state.local_models = local_models
 

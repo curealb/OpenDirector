@@ -440,7 +440,7 @@ export const assistant = {
   "assistant.plan.executionFailed": "A step failed. Review and adjust the plan.",
   "assistant.plan.versionTitle": "Plan revision v{revision}",
   "assistant.plan.waitingConfirmation": "Waiting for confirmation",
-  "assistant.plan.inputMissing": "A referenced asset was deleted. Send a new request with an available reference.",
+  "assistant.plan.inputMissing": "A referenced asset was deleted or changed. Select the reference again and send a new request.",
   "assistant.plan.reviewOnly": "For review only",
   "assistant.plan.confirmAndExecute": "Confirm and execute",
   "assistant.plan.confirming": "Executing plan…",

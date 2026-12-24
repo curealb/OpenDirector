@@ -347,7 +347,56 @@ class CreationCanvas:
         return self.assets.reference_available(asset.projectId, asset.id)
 
     def execute(self, command, *, session=None, source='ui', preferred_image_model=None, assignment_models=None):
-        apply = partial(self.apply, command=command, source=source, preferred_image_model=preferred_image_model,
+        service = self
+        if self.projects.media_bindings is not None:
+            operations = command.payload.operations if command.type == 'creation.batch' else (command,)
+            ids, references, editors = set(), [], set()
+            shown_subjects = {}
+            for op in operations:
+                if op.type in {'editor.create', 'editor.save', 'timeline.create'}:
+                    document = op.payload.document
+                    if document.kind == 'timeline':
+                        from ..timeline.creation_timeline import timeline_source_refs
+                        ids.update(ref.assetId for ref in timeline_source_refs(document.data))
+                    ids.update(connection.asset.assetId for connection in document.inputConnections)
+                    if document.kind in {'layers', 'image_crop', 'subject'}:
+                        ids.update(ref.assetId for ref in asset_references(document))
+                elif op.type == 'canvas.applyEdit':
+                    ids.add(op.payload.source.assetId)
+                    editors.add(op.payload.editorId)
+                elif op.type == 'canvas.publishMedia':
+                    ids.update(ref.assetId for ref in asset_references(op.payload.document))
+                elif op.type in {'canvas.materialize', 'canvas.show'} and len(operations) > 1:
+                    ids.update(ref.assetId for ref in asset_references(op.payload))
+                    if op.type == 'canvas.show':
+                        item = op.payload.item
+                        if item.kind == 'subject' and item.binding.role == 'editor':
+                            shown_subjects[item.id] = item.binding.objectRef.id
+                elif op.type == 'canvas.createGeneration':
+                    references.extend(op.payload.ordered_references())
+                elif op.type in {'reference.add', 'reference.restore', 'reference.update'}:
+                    references.append(op.payload.reference)
+            if ids or references:
+                replay = self.projects.replay(command)
+                if replay is not None:
+                    return replay
+                if source in {'agent', 'ui'}:
+                    self.projects.verify_session(command.projectId, session)
+                snapshot = self.projects.snapshot(command.projectId)
+                for ref in references:
+                    if ref.binding == 'follow_current' and ref.source.id in shown_subjects:
+                        editors.add(shown_subjects[ref.source.id])
+                for doc in snapshot.editorDocuments:
+                    if doc.id in editors:
+                        ids.update(ref.assetId for ref in asset_references(doc))
+                for reference in references:
+                    try:
+                        ids.update(value.asset.assetId for value in resolve_reference(snapshot, reference))
+                    except ContractError:
+                        continue
+                service = CreationCanvas(self.projects)
+                service.assets.prepare_references(snapshot, ids)
+        apply = partial(service.apply, command=command, source=source, preferred_image_model=preferred_image_model,
                         assignment_models=assignment_models)
         return self.projects.commit(command, apply, session=session, source=source)
 
@@ -495,8 +544,9 @@ class CreationCanvas:
         sources = {current.id: asset_ref(current)}
         for ref in asset_references(doc):
             sources[ref.assetId] = ref
-        for ref in (*sources.values(), payload.asset):
+        for ref in sources.values():
             self._available(self.assets._reference(snapshot, ref))
+        self.assets.require_managed_output(snapshot, output)
         revision = 1 if old_doc is None else old_doc.revision + (old_doc != doc)
         asset = self._get(data, 'asset', output.id)
         asset['provenance'] = dict(source='edited', editorDocumentId=str(doc.id),
@@ -556,9 +606,12 @@ class CreationCanvas:
             if (ref and str(ref.get('id')) == str(object_id)) or attached:
                 cls._editable(data, item['id'])
 
-    def _validate_timeline(self, document, snapshot, *, staged=frozenset()):
+    def _validate_timeline(self, document, snapshot, *, staged=frozenset(), retained=frozenset(), retained_font_texts=None):
         from ..timeline.creation_timeline import validate_timeline_resources
-        validate_timeline_resources(document.data, snapshot, self.assets, staged=staged)
+        validate_timeline_resources(
+            document.data, snapshot, self.assets,
+            staged=staged, retained=retained, retained_font_texts=retained_font_texts,
+        )
 
     def publish_render(self, data, payload, *, staged=frozenset()):
         from ..timeline.creation_timeline import timeline_source_refs
@@ -587,10 +640,12 @@ class CreationCanvas:
         if (meta.width, meta.height) != (doc.data.width, doc.data.height) or meta.durationSeconds is None or abs(meta.durationSeconds - duration) > max(.15, 2 / doc.data.fps):
             raise ContractError('invalid_input', '合成视频的实际尺寸或时长与时间线不一致。', output.id)
         sources = timeline_source_refs(doc.data)
-        for ref in (*sources, payload.asset):
+        for ref in sources:
             resolved = self.assets._reference(snapshot, ref)
             if resolved.id not in staged:
                 self._available(resolved)
+        if output.id not in staged:
+            self.assets.require_managed_output(snapshot, output)
         asset = self._get(data, 'asset', output.id)
         existing = next((i for i in snapshot.canvasItems if i.id == payload.outputId), None)
         if existing is not None:
@@ -683,7 +738,24 @@ class CreationCanvas:
     def _mutate(self, data, kind, payload):
         value = payload.model_dump(mode='json', exclude_unset=True)
         if kind in {'editor.create', 'editor.save'} and payload.document.kind == 'timeline':
-            self._validate_timeline(payload.document, ProjectSnapshot.model_validate(data))
+            snapshot = ProjectSnapshot.model_validate(data)
+            retained = frozenset()
+            retained_font_texts = None
+            if kind == 'editor.save':
+                previous = next(
+                    (doc for doc in snapshot.editorDocuments if doc.id == payload.document.id and doc.kind == 'timeline'),
+                    None,
+                )
+                if previous is not None:
+                    from ..timeline.creation_timeline import timeline_source_refs
+                    retained = frozenset(timeline_source_refs(previous.data))
+                    retained_font_texts = {}
+                    for overlay in previous.data.overlays:
+                        retained_font_texts.setdefault(overlay.fontId, []).append(overlay.text)
+            self._validate_timeline(
+                payload.document, snapshot,
+                retained=retained, retained_font_texts=retained_font_texts,
+            )
         if kind == 'canvas.publishMedia':
             from .creation_media_publication import publish_media
             publish_media(self, data, payload)
@@ -1072,8 +1144,8 @@ class CreationCanvas:
             if asset.id not in availability:
                 try:
                     if read is None:
-                        read = self.assets.snapshot_media_reader(snapshot)
-                    availability[asset.id] = self.assets.check_reference_media(*read(asset.id))
+                        read = self.assets.snapshot_availability(snapshot, reference=True)
+                    availability[asset.id] = read(asset)
                 except (ContractError, ProjectError, OSError) as error:
                     availability[asset.id] = error
             value = availability[asset.id]

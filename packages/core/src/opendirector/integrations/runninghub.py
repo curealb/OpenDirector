@@ -17,6 +17,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_heade
 from opendirector.integrations.reference_inputs import data_uri, image_type, references, reference_text, request_size
 from opendirector.integrations.volcengine import VolcengineGeneration
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 FRAME_FIELDS = {'first_frame': 'firstImageUrl', 'last_frame': 'lastImageUrl'}
@@ -144,6 +145,7 @@ class RunningHubGeneration(VolcengineGeneration):
                     if result['status'] == 'SUCCESS':
                         task.setdefault('runningHubSucceededAt', datetime.now(timezone.utc).isoformat())
                         break
+                    report_generation_activity(stage='queued' if result['status'] == 'QUEUED' else 'running')
                     await asyncio.sleep(self.poll_interval)
                 url = next((item['url'] for item in result['results']
                             if item.get('outputType', '').lower() == 'mp4'), None)

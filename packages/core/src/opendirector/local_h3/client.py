@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,13 @@ from typing import Any
 import httpx
 
 from opendirector.local_h3.errors import LocalH3Error
+from opendirector.ports.execution import report_generation_activity
 
 VIDEO_SUFFIXES = ('.mp4', '.webm', '.mkv', '.mov')
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
 
 
 class ComfyUIClient:
@@ -59,16 +65,57 @@ class ComfyUIClient:
                 except (ValueError, AttributeError):
                     detail = response.text[:400]
                 raise LocalH3Error('local_h3_prompt', detail=detail)
-            prompt_id = response.json().get('prompt_id')
+            value = response.json()
+            confirmed_at = _now_ms()
+            prompt_id = value.get('prompt_id') if isinstance(value, dict) else None
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise LocalH3Error('local_h3_prompt', detail='missing prompt_id')
+            report_generation_activity(confirmed_at=confirmed_at)
             return prompt_id
 
     async def history(self, prompt_id: str) -> dict | None:
         async with self._session() as client:
             response = await client.get(f'{self.base_url}/history/{prompt_id}', headers=self._headers())
             response.raise_for_status()
-            return (response.json() or {}).get(prompt_id)
+            value = response.json()
+            confirmed_at = _now_ms()
+            if value is None:
+                value = {}
+            if not isinstance(value, dict):
+                report_generation_activity(clear_stage=True, confirmed=False)
+                raise LocalH3Error('local_h3_generation', detail='malformed history response')
+            report_generation_activity(confirmed_at=confirmed_at)
+            return value.get(prompt_id)
+
+    async def queue_stage(self, prompt_id: str) -> str | None:
+        try:
+            async with self._session() as client:
+                response = await client.get(f'{self.base_url}/queue', headers=self._headers())
+                response.raise_for_status()
+                value = response.json()
+                confirmed_at = _now_ms()
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            report_generation_activity(clear_stage=True, confirmed=False)
+            return None
+        if not isinstance(value, dict):
+            report_generation_activity(clear_stage=True, confirmed=False)
+            return None
+        for key, stage in (('queue_running', 'running'), ('queue_pending', 'queued')):
+            items = value.get(key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict):
+                    candidate = item.get('prompt_id')
+                elif isinstance(item, (list, tuple)) and len(item) > 1:
+                    candidate = item[1]
+                else:
+                    candidate = None
+                if candidate == prompt_id:
+                    report_generation_activity(stage=stage, confirmed_at=confirmed_at)
+                    return stage
+        report_generation_activity(clear_stage=True, confirmed=False)
+        return None
 
     async def wait(self, prompt_id: str, *, poll: float = 2.0, timeout: float = 3600.0) -> dict:
         loop = asyncio.get_running_loop()
@@ -80,7 +127,9 @@ class ComfyUIClient:
                 if status.get('status_str') == 'error':
                     raise LocalH3Error('local_h3_generation', detail=_error_text(status))
                 if status.get('completed'):
+                    report_generation_activity(clear_stage=True, confirmed=False)
                     return entry
+            await self.queue_stage(prompt_id)
             await asyncio.sleep(poll)
         raise LocalH3Error('local_h3_generation', detail='timeout')
 

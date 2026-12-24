@@ -1,5 +1,5 @@
 import type { CanvasNode } from "../providers/model.ts";
-import { canSourceReference } from "./connectionPolicy.ts";
+import { canSourceReference, canStartReference } from "./connectionPolicy.ts";
 import { assetDisplayName } from "../library/assetNames.ts";
 import { tNow } from "../../i18n/messages.ts";
 import type { MessageKey } from "../../i18n/types.ts";
@@ -85,7 +85,13 @@ export function nodeMentionOptions(
 ): MentionOption[] {
   return nodes.flatMap((node) => {
     const category = REFERENCE_CATEGORIES.find((item) => item.id === node.type);
-    if (!category || !canSourceReference(node)) return [];
+    if (!category) return [];
+    const available = canSourceReference(node);
+    if (
+      !available &&
+      (!canStartReference(node) || node.data.assetState === "missing")
+    )
+      return [];
     const main = node.type === "subject" ? node.data.subject?.main : undefined;
     const video =
       node.type === "video" ? node.data.src : main?.kind === "video" ? main.src : undefined;
@@ -102,7 +108,9 @@ export function nodeMentionOptions(
               ? main.src
               : undefined,
         videoPreview: parseAssetSource(video) ? video : undefined,
-        disabledReason: issue(node),
+        disabledReason: available
+          ? issue(node)
+          : tNow("errors.pendingRef.noAsset"),
       },
     ];
   });

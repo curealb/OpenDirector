@@ -6,7 +6,7 @@ Results are stored as project assets; the canvas places them as linked nodes.
 """
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 from opendirector.ports.execution import provider_slot
 import base64
 from dataclasses import replace
@@ -217,7 +217,7 @@ class ToolTasks(ToolTaskLifecycle):
             records = self.assets._records(directory, project_id)
             if source_id not in records or records[source_id]['kind'] != 'image':
                 raise ProjectError('来源图片不存在，请重新上传。', 409)
-            return media.open_image(self.assets.read_bytes(project_id, source_id))
+            return media.open_image(self.assets.read_bytes(project_id, source_id, local=False))
 
         image = await asyncio.to_thread(read)
         config, adapter = self._model('image.segment', value.get('modelConfigId'))
@@ -382,10 +382,17 @@ class ToolTasks(ToolTaskLifecycle):
         selected = {capability: config for capability, config in initial.items()
                     if tool_request(config, capability) is not None}
         prepared = dict(zip(selected, self.availability.prepare_many(selected.values()), strict=True))
+        inputs = None
+        if not initial and self.projects.media_bindings is not None:
+            from opendirector.application.library.creation_assets import CreationAssets
+            inputs = CreationAssets(self.projects)
+            ids = [*value['sourceAssetIds'], value.get('maskAssetId'), value.get('annotationAssetId')]
+            inputs.prepare_references(self.projects.snapshot(project_id), {UUID(str(item)) for item in ids if item})
+        extra = {'inputs': inputs} if inputs is not None else {}
         with self.projects._tool_lock(project_id), self.projects._publication_lock(project_id):
-            return self._prepare_locked(project_id, value, session, prepared=prepared)
+            return self._prepare_locked(project_id, value, session, prepared=prepared, **extra)
 
-    def _prepare_locked(self, project_id, value, session, *, inspect=False, prepared=None):
+    def _prepare_locked(self, project_id, value, session, *, inspect=False, prepared=None, inputs=None):
         if self.closing:
             raise ProjectError('工具服务正在关闭，请稍后查询原任务。', 503)
         self._ensure_owner()
@@ -450,8 +457,13 @@ class ToolTasks(ToolTaskLifecycle):
             models['text.chat'] = self._model('text.chat', chosen.get('text.chat'))[0]
         if inspect:
             return models
+        from opendirector.application.library.creation_assets import MAX_IN_MEMORY_INPUT_BYTES
         from .creation_tool_drafts import freeze_inputs
-        frozen = freeze_inputs(self, project_id, value)
+        frozen = freeze_inputs(
+            self, project_id, value,
+            inputs=None if models else inputs,
+            max_input_bytes=None if (models or spec.id == 'video-compress') else MAX_IN_MEMORY_INPUT_BYTES,
+        )
         image_policy, image_plan, video_plan = None, None, None
         image_capability = next((name for name in ('image.edit', 'image.cutout', 'image.generate') if name in models), None)
         if image_capability is not None:
@@ -571,129 +583,142 @@ class ToolTasks(ToolTaskLifecycle):
 
                 def read(asset_id):
                     record = records[asset_id]
-                    return Source(record['kind'], self.assets.read_bytes(task['projectId'], asset_id), record['name'])
-                sources = await blocking(lambda: [read(item) for item in task['sourceAssetIds']])
-                mask = (await blocking(read, task['maskAssetId'])).data if task['maskAssetId'] else None
-                annotation = (await blocking(read, task['annotationAssetId'])).data if task.get('annotationAssetId') else None
+                    data = self.assets.read_bytes(task['projectId'], asset_id, local=not task['modelConfigIds'])
+                    return Source(record['kind'], data, record['name'])
+                with ExitStack() as workspace_stack:
+                    if task['tool'] == 'video-compress' and not task['modelConfigIds']:
+                        work = workspace_stack.enter_context(media.Workspace())
+                        snapshot = self.projects.snapshot(task['projectId'])
 
-                async def progress(message):
-                    await self._update(directory, task, phase=message)
+                        def stage(index, asset_id):
+                            record = records[asset_id]
+                            asset = self.assets.assets._asset(snapshot, asset_id)
+                            target = work.path / f'source-{index}'
+                            self.assets.assets.copy_input(snapshot, asset, target)
+                            return Source(record['kind'], b'', record['name'], path=target)
 
-                def frozen_model(capability):
-                    if capability == 'image.edit' and task.get('backgroundCompletion') == 'transparent':
-                        # This task accepted a transparent background. A model
-                        # added later cannot turn it into a new remote request.
-                        raise ProjectError('本次拆分保留透明背景。', 409)
-                    config, adapter = self._model(capability, task['modelConfigIds'].get(capability))
-                    frozen = task.get('modelSnapshots', {}).get(capability)
-                    if frozen and any(config.get(key) != frozen.get(key) for key in ('id', 'modelId', 'url', 'protocol', 'connectionType', 'videoAdapter')):
-                        raise ProjectError('已接受工具任务的模型配置已变化，请新建尝试。', 409)
-                    # Runtime credentials remain separate; execution options
-                    # come from acceptance, not later configuration edits.
-                    config = {**frozen, 'apiKey': config.get('apiKey', '')} if frozen else config
-                    if capability in {'image.edit', 'image.generate', 'image.cutout'}:
-                        adapter = adapter_for(config, self.transport, self.poll_interval,
-                                              image_policy=task.get('imageExecutionPolicy'),
-                                              legacy_image_policy=task.get('imageExecutionPolicy') is None)
-                    return config, adapter
+                        sources = await blocking(lambda: [stage(index, item) for index, item in enumerate(task['sourceAssetIds'])])
+                    else:
+                        sources = await blocking(lambda: [read(item) for item in task['sourceAssetIds']])
+                    mask = (await blocking(read, task['maskAssetId'])).data if task['maskAssetId'] else None
+                    annotation = (await blocking(read, task['annotationAssetId'])).data if task.get('annotationAssetId') else None
 
-                async def image_model(request):
-                    config, adapter = frozen_model('image.edit' if request.image is not None else 'image.generate')
-                    return await self._model_call(task, 'image.edit' if request.image is not None else 'image.generate',
-                        lambda _: adapter.image(config, request))
+                    async def progress(message):
+                        await self._update(directory, task, phase=message)
 
-                async def video_model(request, submitted):
-                    capability = 'video.first_frame' if request.first_frame is not None else 'video.generate'
-                    config, adapter = frozen_model(capability)
+                    def frozen_model(capability):
+                        if capability == 'image.edit' and task.get('backgroundCompletion') == 'transparent':
+                            raise ProjectError('本次拆分保留透明背景。', 409)
+                        config, adapter = self._model(capability, task['modelConfigIds'].get(capability))
+                        frozen = task.get('modelSnapshots', {}).get(capability)
+                        if frozen and any(config.get(key) != frozen.get(key) for key in ('id', 'modelId', 'url', 'protocol', 'connectionType', 'videoAdapter')):
+                            raise ProjectError('已接受工具任务的模型配置已变化，请新建尝试。', 409)
+                        config = {**frozen, 'apiKey': config.get('apiKey', '')} if frozen else config
+                        if capability in {'image.edit', 'image.generate', 'image.cutout'}:
+                            adapter = adapter_for(config, self.transport, self.poll_interval,
+                                                  image_policy=task.get('imageExecutionPolicy'),
+                                                  legacy_image_policy=task.get('imageExecutionPolicy') is None)
+                        return config, adapter
 
-                    async def invoke(remember):
-                        async def accepted(external_id):
-                            await remember(external_id)
-                            if submitted:
-                                await submitted(external_id)
-                        return await adapter.video(config, request, submitted=accepted)
-                    return await self._model_call(task, capability, invoke)
+                    async def image_model(request):
+                        config, adapter = frozen_model('image.edit' if request.image is not None else 'image.generate')
+                        return await self._model_call(task, 'image.edit' if request.image is not None else 'image.generate',
+                            lambda _: adapter.image(config, request))
 
-                async def cutout_model(request):
-                    config, adapter = frozen_model('image.cutout')
-                    return await self._model_call(task, 'image.cutout', lambda _: adapter.cutout(config, request))
+                    async def video_model(request, submitted):
+                        capability = 'video.first_frame' if request.first_frame is not None else 'video.generate'
+                        config, adapter = frozen_model(capability)
 
-                async def edit_model(request, submitted):
-                    config, adapter = frozen_model('video.edit')
+                        async def invoke(remember):
+                            async def accepted(external_id):
+                                await remember(external_id)
+                                if submitted:
+                                    await submitted(external_id)
+                            return await adapter.video(config, request, submitted=accepted)
+                        return await self._model_call(task, capability, invoke)
 
-                    return await adapter.edit_video(config, request,
-                        remote_job=lambda run: self._model_call(task, 'video.edit', run))
+                    async def cutout_model(request):
+                        config, adapter = frozen_model('image.cutout')
+                        return await self._model_call(task, 'image.cutout', lambda _: adapter.cutout(config, request))
 
-                async def segment_model(request):
-                    config, adapter = frozen_model('image.segment')
-                    return await self._model_call(task, 'image.segment', lambda _: adapter.segment(config, request))
+                    async def edit_model(request, submitted):
+                        config, adapter = frozen_model('video.edit')
 
-                async def track_model(request):
-                    config, adapter = frozen_model('video.matting')
-                    return await self._model_call(task, 'video.matting', lambda _: adapter.track(config, request))
+                        return await adapter.edit_video(config, request,
+                            remote_job=lambda run: self._model_call(task, 'video.edit', run))
 
-                async def depth_model(request):
-                    config, adapter = frozen_model('video.motion_capture')
-                    return await self._model_call(task, 'video.motion_capture', lambda _: adapter.depth(config, request))
+                    async def segment_model(request):
+                        config, adapter = frozen_model('image.segment')
+                        return await self._model_call(task, 'image.segment', lambda _: adapter.segment(config, request))
 
-                async def camera_model(request):
-                    config, adapter = frozen_model('video.camera')
-                    return await self._model_call(task, 'video.camera', lambda _: adapter.camera(config, request))
+                    async def track_model(request):
+                        config, adapter = frozen_model('video.matting')
+                        return await self._model_call(task, 'video.matting', lambda _: adapter.track(config, request))
 
-                async def body_model(request):
-                    config, adapter = frozen_model('video.body_capture')
-                    return await self._model_call(task, 'video.body_capture', lambda _: adapter.bodies(config, request))
+                    async def depth_model(request):
+                        config, adapter = frozen_model('video.motion_capture')
+                        return await self._model_call(task, 'video.motion_capture', lambda _: adapter.depth(config, request))
 
-                async def transcription_model(request):
-                    config, adapter = frozen_model('audio.transcribe')
-                    return await self._model_call(task, 'audio.transcribe', lambda _: adapter.transcribe(config, request))
+                    async def camera_model(request):
+                        config, adapter = frozen_model('video.camera')
+                        return await self._model_call(task, 'video.camera', lambda _: adapter.camera(config, request))
 
-                keeps_layout, edit_max_images = True, 1
-                if 'image.edit' in task['requires']:
-                    _, painter = frozen_model('image.edit')
-                    keeps_layout = bool(getattr(painter, 'strength', False))
-                    edit_max_images = int(getattr(painter, 'max_images', 1))
-                limits = (4.0, 15.0)
-                if 'video.edit' in task['requires']:
-                    _, editor = frozen_model('video.edit')
-                    limits = (4.0, float(getattr(editor, 'MAX_SECONDS', 15)))
-                chat_model = None
-                if 'text.chat' in task['modelConfigIds']:
-                    async def chat_model(request):
-                        config, adapter = frozen_model('text.chat')
-                        return await self._model_call(task, 'text.chat', lambda _: adapter.chat(config, request))
+                    async def body_model(request):
+                        config, adapter = frozen_model('video.body_capture')
+                        return await self._model_call(task, 'video.body_capture', lambda _: adapter.bodies(config, request))
 
-                context = ToolContext(sources=sources, mask=mask, boxes=task['boxes'], parameters=task['parameters'],
-                                      image_model=image_model, video_model=video_model, progress=progress, cutout_model=cutout_model,
-                                      edit_model=edit_model, edit_seconds=limits, chat_model=chat_model,
-                                      video_execution=task.get('videoExecution'),
-                                      segment_model=segment_model, track_model=track_model, edit_keeps_layout=keeps_layout,
-                                      annotation=annotation, edit_max_images=edit_max_images,
-                                      native_mask=task.get('imageExecutionPolicy') is not None and task.get('imageExecution', {}).get('mode') == 'native_mask',
-                                      segment_available='image.segment' in task['requires'], depth_model=depth_model,
-                                      camera_model=camera_model, body_model=body_model, transcription_model=transcription_model)
-                outputs = await spec.recipe(context)
-                # Preserve already-produced bytes even if cancellation arrives
-                # during registration. Each asset is checkpointed independently.
-                async def preserve():
-                    await self._update(directory, task, phase='正在保存结果')
-                    saved = list(self.get(task['projectId'], task['id'])['outputs'])
-                    for index, output in enumerate(outputs):
-                        asset_id = str(uuid5(UUID(task['id']), f'output-{index}'))
-                        asset = await blocking(self.assets.import_output, task, asset_id,
-                                               with_extension(output.title, output.suffix), output.data)
-                        saved.append({name: asset.get(name) for name in ('id', 'kind', 'name', 'type', 'width', 'height', 'durationMs')}
-                                     | {'title': output.title, 'canvasItemId': output_item_id(task, index, output.kind)})
-                        await self._update(directory, task, outputs=list(saved))
-                saving = asyncio.create_task(preserve())
-                try:
-                    await asyncio.shield(saving)
-                except asyncio.CancelledError:
-                    await saving
-                    raise
-                await self._update(directory, task, status='succeeded', localState='stopped', phase=None, finishedAt=_now())
-                if task.get('cancelRequested'):
-                    await self._stopped(task['projectId'], task['id'])
+                    async def transcription_model(request):
+                        config, adapter = frozen_model('audio.transcribe')
+                        return await self._model_call(task, 'audio.transcribe', lambda _: adapter.transcribe(config, request))
+
+                    keeps_layout, edit_max_images = True, 1
+                    if 'image.edit' in task['requires']:
+                        _, painter = frozen_model('image.edit')
+                        keeps_layout = bool(getattr(painter, 'strength', False))
+                        edit_max_images = int(getattr(painter, 'max_images', 1))
+                    limits = (4.0, 15.0)
+                    if 'video.edit' in task['requires']:
+                        _, editor = frozen_model('video.edit')
+                        limits = (4.0, float(getattr(editor, 'MAX_SECONDS', 15)))
+                    chat_model = None
+                    if 'text.chat' in task['modelConfigIds']:
+                        async def chat_model(request):
+                            config, adapter = frozen_model('text.chat')
+                            return await self._model_call(task, 'text.chat', lambda _: adapter.chat(config, request))
+
+                    context = ToolContext(sources=sources, mask=mask, boxes=task['boxes'], parameters=task['parameters'],
+                                          image_model=image_model, video_model=video_model, progress=progress, cutout_model=cutout_model,
+                                          edit_model=edit_model, edit_seconds=limits, chat_model=chat_model,
+                                          video_execution=task.get('videoExecution'),
+                                          segment_model=segment_model, track_model=track_model, edit_keeps_layout=keeps_layout,
+                                          annotation=annotation, edit_max_images=edit_max_images,
+                                          native_mask=task.get('imageExecutionPolicy') is not None and task.get('imageExecution', {}).get('mode') == 'native_mask',
+                                          segment_available='image.segment' in task['requires'], depth_model=depth_model,
+                                          camera_model=camera_model, body_model=body_model, transcription_model=transcription_model)
+                    outputs = await spec.recipe(context)
+
+                    async def preserve():
+                        await self._update(directory, task, phase='正在保存结果')
+                        saved = list(self.get(task['projectId'], task['id'])['outputs'])
+                        for index, output in enumerate(outputs):
+                            asset_id = str(uuid5(UUID(task['id']), f'output-{index}'))
+                            extra = {'path': output.path} if output.path is not None else {}
+                            asset = await blocking(
+                                self.assets.import_output, task, asset_id,
+                                with_extension(output.title, output.suffix), output.data, **extra,
+                            )
+                            saved.append({name: asset.get(name) for name in ('id', 'kind', 'name', 'type', 'width', 'height', 'durationMs')}
+                                         | {'title': output.title, 'canvasItemId': output_item_id(task, index, output.kind)})
+                            await self._update(directory, task, outputs=list(saved))
+                    saving = asyncio.create_task(preserve())
+                    try:
+                        await asyncio.shield(saving)
+                    except asyncio.CancelledError:
+                        await saving
+                        raise
+                    await self._update(directory, task, status='succeeded', localState='stopped', phase=None, finishedAt=_now())
+                    if task.get('cancelRequested'):
+                        await self._stopped(task['projectId'], task['id'])
         except asyncio.CancelledError:
             await self._stopped(task['projectId'], task['id'])
             raise

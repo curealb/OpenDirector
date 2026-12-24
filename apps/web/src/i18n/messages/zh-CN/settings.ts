@@ -1,5 +1,7 @@
 /** Settings dialog. Model-service form copy lives in `models.ts` when migrated. */
 export const settings = {
+  "settings.configurationUnavailable": "无法访问应用配置目录",
+  "settings.configurationRecovery": "请检查磁盘连接和当前账号对下方目录的读写权限，然后重启 OpenDirector。更换工程目录不会移动配置和密钥。",
   "settings.folderUnavailable": "无法打开所选文件夹",
   "settings.folderRecovery": "请重新连接磁盘或检查权限，然后重启。也可以更换文件夹或清除选择，重启后使用环境变量或默认目录。原文件会保留。",
   "settings.folderCleared": "选择已更新，请重启。",

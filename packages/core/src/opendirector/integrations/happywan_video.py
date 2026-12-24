@@ -19,6 +19,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_heade
 from opendirector.integrations.reference_inputs import references, reference_text
 from opendirector.integrations.volcengine import _public_result_url, bounded, retry_poll
 from opendirector.media.probe import probe, require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 _LIMITS = {'image': (50, IMAGE_BYTES), 'video': (10, VIDEO_BYTES), 'audio': (10, AUDIO_BYTES)}
 _IMAGE_SUFFIXES = {'JPEG': 'jpg', 'PNG': 'png', 'BMP': 'bmp', 'WEBP': 'webp',
@@ -265,6 +266,7 @@ class HappyWanVideoGeneration:
                         return await self.resume_result(config, suffix, url)
                     if status not in {'PENDING', 'RUNNING'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if status == 'PENDING' else 'running')
                     await asyncio.sleep(self.poll_interval)
         except (ValueError, TypeError, KeyError, AttributeError):
             raise protocol_failure(stage) from None

@@ -40,6 +40,25 @@ for (const first of [true, false]) {
   assert.equal(state.connected.kind, 'desktop')
   assert.equal(state.desktopControl.external, false)
   if (first) {
+    execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+$ErrorActionPreference = 'Stop'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($dir in @($env:OD_INFERENCE, (Join-Path $env:OD_INFERENCE 'logs'))) {
+  $acl = Get-Acl -LiteralPath $dir
+  $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+  if (!$acl.AreAccessRulesProtected) { throw "Inherited ACL on $dir" }
+  $expected = @($user, 'S-1-5-18', 'S-1-5-32-544')
+  if (Compare-Object $expected @($rules | ForEach-Object { $_.IdentityReference.Value })) {
+    throw "Unexpected principals on $dir"
+  }
+  foreach ($rule in $rules) {
+    if ($rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl' -or
+        [int]$rule.InheritanceFlags -ne 3 -or [int]$rule.PropagationFlags -ne 0) {
+      throw "Incorrect private directory access on $dir"
+    }
+  }
+}
+`], { env: { ...process.env, OD_INFERENCE: join(projects, '.opendirector', 'local-inference') } })
     const response = await fetch(state.connected.url + '/api/creation/projects/' + projectId + '/commands', {
       method: 'POST',
       headers: { 'X-OpenDirector-Request': '1', 'Content-Type': 'application/json' },

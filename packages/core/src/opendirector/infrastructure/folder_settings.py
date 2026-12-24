@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import shutil
@@ -9,8 +8,9 @@ from filelock import FileLock
 
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.settings import FolderBrowse, FolderSelection
+from opendirector.workspace_directories import WorkspaceDirectories
 from opendirector.infrastructure.local_projects import write_json
-from opendirector.installation import FolderSnapshot, Location, checked_folder, preference_bytes
+from opendirector.installation import FolderSnapshot, Location, checked_folder, preference_bytes, preference_token
 
 
 def drive_roots() -> list[str]:
@@ -124,9 +124,11 @@ class FolderSettings:
                 if self.startup.unavailable:
                     raw = preference_bytes(target)
                     if (not token or self.startup.unavailable.get(selection.key) != token
-                            or raw is None or hashlib.sha256(raw).hexdigest() != token):
+                            or preference_token(raw) != token):
                         raise ProjectError('目录选择已更改，请重启后重试。', 409, code='folder_changed')
                 if root is None:
+                    if selection.key == 'OPENDIRECTOR_ROOT':
+                        WorkspaceDirectories(self.startup.defaults.workspace.path).check_inference()
                     target.unlink(missing_ok=True)
                 elif selection.key == 'OPENDIRECTOR_ROOT':
                     initialized = (root / '.opendirector/catalog.sqlite3').is_file()

@@ -28,6 +28,7 @@ def gpu(mb, uuid='GPU-A', driver='580.0'):
 @pytest.fixture(autouse=True)
 def mock_gpu(monkeypatch, tmp_path):
     monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'appdata'))
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
     (tmp_path / 'download-sources.toml').write_text('[policy]\nmode="official-only"', encoding='utf-8')
     monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
@@ -273,16 +274,96 @@ def test_moss_space_error_identifies_weight_volume_and_missing_bytes(tmp_path, m
     monkeypatch.setattr(installer, 'model_files', lambda *args: [cached, moss.VAE])
     models.mkdir(parents=True)
     (models / cached.path).write_bytes(b'data')
-    runtime, weights = installer.space_plan([cached, moss.VAE])
-    assert runtime['runtimeBytes'] == 12 << 30 and runtime['weightsBytes'] == runtime['deficitBytes'] == 0
-    assert weights['runtimeBytes'] == 0 and weights['weightsBytes'] == moss.VAE.size
-    assert weights['deficitBytes'] == moss.VAE.size - 100
+    plan = installer.space_plan([cached, moss.VAE])
+    runtime_download = sum(item.size for item in catalog.RUNTIME_ARTIFACTS)
+    assert plan['runtime']['state'] == 'missing'
+    assert plan['runtime']['remainingDownloadBytes'] == runtime_download
+    runtime_volume, weight_volume = plan['volumes']
+    assert runtime_volume['newDownloadBytes'] == runtime_download
+    assert runtime_volume['installPeakBytes'] == catalog.EXTRA_BYTES
+    assert runtime_volume['deficitBytes'] == 0
+    assert weight_volume['newDownloadBytes'] == moss.VAE.size
+    assert weight_volume['cachedBytes'] == cached.size
+    assert weight_volume['installPeakBytes'] == moss.VAE.size
+    assert weight_volume['deficitBytes'] == moss.VAE.size - 100
+    assert plan['totals']['newDownloadBytes'] == moss.VAE.size + runtime_download
+    assert plan['totals']['longTermBytes'] == cached.size + moss.VAE.size + catalog.EXTRA_BYTES
+    assert plan['ok'] is False
     with pytest.raises(LocalH3Error) as raised:
         installer.install(accept_license=True)
     assert raised.value.code == 'local_h3_space'
     assert raised.value.params['volume'] == models.resolve().anchor
     assert raised.value.params['freeBytes'] == 100
     assert raised.value.params['requiredBytes'] == moss.VAE.size
+
+
+def test_moss_space_plan_deducts_partial_runtime_cache(tmp_path, monkeypatch):
+    import json
+
+    from opendirector.local_h3 import modelscope
+
+    monkeypatch.setattr(modelscope, 'CHUNK_BYTES', 1024 * 1024)
+    installer = MossInstaller(tmp_path)
+    item = catalog.Artifact('weight', 4, hashlib.sha256(b'data').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args: [item])
+    root = installer.layout.root
+    runtime_dir = root / 'runtime'
+    portable = catalog.PORTABLE
+    part = runtime_dir / (portable.filename + '.part')
+    runtime_dir.mkdir(parents=True)
+    with part.open('wb') as handle:
+        handle.truncate(portable.size)
+    part.with_name(part.name + '.json').write_text(json.dumps({
+        'size': portable.size, 'sha256': portable.sha256,
+        'done': [[0, 0, modelscope.CHUNK_BYTES - 1]]}), encoding='utf-8')
+    free = 40 << 30
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: free)
+    expected_required = 4 + catalog.EXTRA_BYTES - modelscope.CHUNK_BYTES
+    remaining_runtime = sum(artifact.size for artifact in catalog.RUNTIME_ARTIFACTS) - modelscope.CHUNK_BYTES
+    plan = installer.space_plan([item])
+    assert plan['runtime']['state'] == 'partial'
+    assert plan['runtime']['cachedBytes'] == modelscope.CHUNK_BYTES
+    assert plan['runtime']['remainingDownloadBytes'] == remaining_runtime
+    assert plan['runtime']['reserveBytes'] == catalog.EXTRA_BYTES - modelscope.CHUNK_BYTES
+    assert plan['runtime']['longTermBytes'] == catalog.EXTRA_BYTES
+    assert plan['volumes'][0]['installPeakBytes'] == expected_required
+    assert plan['volumes'][0]['newDownloadBytes'] == 4 + remaining_runtime
+    assert plan['volumes'][0]['deficitBytes'] == 0
+    assert plan['totals']['longTermBytes'] == 4 + catalog.EXTRA_BYTES
+    assert plan['ok'] is True
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: expected_required - 1)
+    plan = installer.space_plan([item])
+    assert plan['volumes'][0]['deficitBytes'] == 1
+    assert plan['ok'] is False
+
+
+def test_moss_install_does_not_deduct_stale_runtime_tree(tmp_path, monkeypatch):
+    installer = MossInstaller(tmp_path)
+    old_tree = installer.layout.portable
+    old_tree.mkdir(parents=True)
+    with (old_tree / 'old.bin').open('wb') as handle:
+        handle.truncate(6 << 30)
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(local_hardware, 'existing_parent', lambda path: SimpleNamespace(
+        stat=lambda: SimpleNamespace(st_dev=1)))
+    free = 7 << 30
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: free)
+    item = catalog.Artifact('weight', 4, hashlib.sha256(b'data').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
+    monkeypatch.setattr(installer, 'ensure_source',
+                        lambda: (_ for _ in ()).throw(AssertionError('source should not start')))
+    plan = installer.space_plan([item])
+    assert plan['runtime']['state'] == 'missing'
+    assert plan['runtime']['cachedBytes'] == 0
+    assert plan['runtime']['reserveBytes'] == catalog.EXTRA_BYTES
+    assert plan['volumes'][0]['installPeakBytes'] == catalog.EXTRA_BYTES + item.size
+    assert plan['volumes'][0]['deficitBytes'] == catalog.EXTRA_BYTES + item.size - free
+    assert plan['totals']['newDownloadBytes'] == (
+        item.size + sum(artifact.size for artifact in catalog.RUNTIME_ARTIFACTS))
+    with pytest.raises(LocalH3Error) as error:
+        installer.install(accept_license=True)
+    assert error.value.code == 'local_h3_space'
+    assert error.value.params['requiredBytes'] == catalog.EXTRA_BYTES + item.size
 
 
 def test_moss_shared_volume_counts_corrupt_cache_before_setup(tmp_path, monkeypatch):
@@ -295,10 +376,12 @@ def test_moss_shared_volume_counts_corrupt_cache_before_setup(tmp_path, monkeypa
     monkeypatch.setattr(installer, 'model_files', lambda *args: [item])
     free = (12 << 30) + 4
     monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: free)
-    row, = installer.space_plan([item])
-    assert row['requiredBytes'] == free and row['deficitBytes'] == 0
+    plan = installer.space_plan([item])
+    assert plan['volumes'][0]['installPeakBytes'] == free
+    assert plan['volumes'][0]['deficitBytes'] == 0
+    assert plan['volumes'][0]['cachedBytes'] == 0
     free -= 1
-    assert installer.space_plan([item])[0]['deficitBytes'] == 1
+    assert installer.space_plan([item])['volumes'][0]['deficitBytes'] == 1
     with pytest.raises(LocalH3Error) as error:
         installer.install(accept_license=True)
     assert error.value.code == 'local_h3_space'
@@ -306,7 +389,10 @@ def test_moss_shared_volume_counts_corrupt_cache_before_setup(tmp_path, monkeypa
     assert (models / item.path).read_bytes() == b'xxxx'
     (models / item.path).write_bytes(b'data')
     monkeypatch.setattr(installer, 'runtime_ready', lambda: True)
-    assert installer.space_plan([item])[0]['requiredBytes'] == 0
+    ready = installer.space_plan([item])
+    assert ready['volumes'][0]['installPeakBytes'] == 0
+    assert ready['totals']['newDownloadBytes'] == 0
+    assert item.path in ready['verifiedArtifacts']
 
 
 def test_moss_install_failure_keeps_child_output(tmp_path, monkeypatch):
@@ -349,3 +435,268 @@ def test_moss_bad_hash_does_not_publish_weights(tmp_path, monkeypatch):
             installer.ensure_models(capabilities=['accelerated'])
     assert error.value.code == 'local_h3_integrity'
     assert not (installer.layout.models / bad.path).exists()
+
+
+def _small_runtime(monkeypatch, extra_bytes=8 * 1024 * 1024):
+    chunk = 1024 * 1024
+    portable_payload = b'p' * (3 * chunk)
+    portable = catalog.Artifact(catalog.PORTABLE.filename, len(portable_payload),
+                                hashlib.sha256(portable_payload).hexdigest())
+    extractor = catalog.Artifact('7zr.exe', chunk, hashlib.sha256(b'e' * chunk).hexdigest())
+    msvc = catalog.Artifact('msvc.whl', chunk, hashlib.sha256(b'm' * chunk).hexdigest())
+    monkeypatch.setattr(catalog, 'RUNTIME_ARTIFACTS', (portable, extractor, msvc))
+    monkeypatch.setattr(catalog, 'EXTRA_BYTES', extra_bytes)
+    return portable, extractor, msvc
+
+
+def test_moss_space_plan_cold_install_separates_traffic_long_term_and_peak(tmp_path, monkeypatch):
+    from opendirector.local_h3 import hardware
+    from opendirector.local_h3.hardware import installation_space
+
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    installer = MossInstaller(tmp_path)
+    weight = catalog.Artifact('weight', 100, hashlib.sha256(b'w' * 100).hexdigest())
+    monkeypatch.setattr(local_hardware, 'existing_parent', lambda path: SimpleNamespace(
+        stat=lambda: SimpleNamespace(st_dev=1)))
+    free = 100 * 1024 * 1024
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: free)
+    runtime_download = portable.size + extractor.size + msvc.size
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    assert plan['runtime'] == {
+        'ready': False, 'state': 'missing', 'cachedBytes': 0,
+        'remainingDownloadBytes': runtime_download,
+        'reserveBytes': catalog.EXTRA_BYTES,
+        'longTermBytes': catalog.EXTRA_BYTES,
+    }
+    assert plan['totals']['newDownloadBytes'] == weight.size + runtime_download
+    assert plan['totals']['newDownloadBytes'] != weight.size
+    assert plan['totals']['newDownloadBytes'] != plan['totals']['installPeakBytes']
+    assert plan['totals']['longTermBytes'] == weight.size + catalog.EXTRA_BYTES
+    assert plan['totals']['installPeakBytes'] == weight.size + catalog.EXTRA_BYTES
+    volume = plan['volumes'][0]
+    assert volume['newDownloadBytes'] == weight.size + runtime_download
+    assert volume['longTermBytes'] == weight.size + catalog.EXTRA_BYTES
+    assert volume['installPeakBytes'] == weight.size + catalog.EXTRA_BYTES
+    assert volume['freeBytes'] == free and volume['deficitBytes'] == 0
+    assert plan['capabilities'] == ['t2i'] and plan['ok'] is True
+    _path, _free, peak = installation_space(
+        installer.layout.root, installer.layout.models, [weight], False, runtime_cached=0)
+    assert peak == plan['totals']['installPeakBytes']
+
+
+def test_moss_space_plan_full_runtime_cache_deducts_archive_download(tmp_path, monkeypatch):
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    installer = MossInstaller(tmp_path)
+    runtime_dir = installer.layout.root / 'runtime'
+    runtime_dir.mkdir(parents=True)
+    for item in (portable, extractor, msvc):
+        target = runtime_dir / item.filename
+        if item is portable:
+            target.write_bytes(b'p' * portable.size)
+        elif item is extractor:
+            target.write_bytes(b'e' * extractor.size)
+        else:
+            target.write_bytes(b'm' * msvc.size)
+    weight = catalog.Artifact('weight', 100, hashlib.sha256(b'w' * 100).hexdigest())
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 * 1024)
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    cached = portable.size + extractor.size + msvc.size
+    assert plan['runtime']['state'] == 'partial'
+    assert plan['runtime']['cachedBytes'] == cached
+    assert plan['runtime']['remainingDownloadBytes'] == 0
+    assert plan['runtime']['reserveBytes'] == catalog.EXTRA_BYTES - cached
+    assert plan['runtime']['longTermBytes'] == catalog.EXTRA_BYTES
+    assert plan['totals']['newDownloadBytes'] == weight.size
+    assert plan['totals']['longTermBytes'] == weight.size + catalog.EXTRA_BYTES
+    assert plan['totals']['installPeakBytes'] == weight.size + catalog.EXTRA_BYTES - cached
+    assert plan['totals']['cachedBytes'] == cached
+
+
+def test_moss_space_plan_partial_runtime_cache_counts_remaining_archives(tmp_path, monkeypatch):
+    import json
+
+    from opendirector.local_h3 import modelscope
+
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    chunk = 1024 * 1024
+    monkeypatch.setattr(modelscope, 'CHUNK_BYTES', chunk)
+    installer = MossInstaller(tmp_path)
+    runtime_dir = installer.layout.root / 'runtime'
+    part = runtime_dir / (portable.filename + '.part')
+    runtime_dir.mkdir(parents=True)
+    with part.open('wb') as handle:
+        handle.truncate(portable.size)
+    part.with_name(part.name + '.json').write_text(json.dumps({
+        'size': portable.size, 'sha256': portable.sha256,
+        'done': [[0, 0, chunk - 1]]}), encoding='utf-8')
+    weight = catalog.Artifact('weight', 100, hashlib.sha256(b'w' * 100).hexdigest())
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 * 1024)
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    remaining_runtime = portable.size - chunk + extractor.size + msvc.size
+    assert plan['runtime']['state'] == 'partial'
+    assert plan['runtime']['cachedBytes'] == chunk
+    assert plan['runtime']['remainingDownloadBytes'] == remaining_runtime
+    assert plan['runtime']['reserveBytes'] == catalog.EXTRA_BYTES - chunk
+    assert plan['totals']['newDownloadBytes'] == weight.size + remaining_runtime
+    assert plan['totals']['installPeakBytes'] == weight.size + catalog.EXTRA_BYTES - chunk
+    assert plan['totals']['longTermBytes'] == weight.size + catalog.EXTRA_BYTES
+
+
+def test_moss_space_plan_runtime_ready_uses_actual_environment_occupancy(tmp_path, monkeypatch):
+    installer = MossInstaller(tmp_path)
+    ready_dir = installer.layout.root / 'runtime' / f'portable-{catalog.COMFYUI_VERSION}'
+    ready_dir.mkdir(parents=True)
+    (ready_dir / 'marker.bin').write_bytes(b'x' * 128)
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: True)
+    weight = catalog.Artifact('weight', 100, hashlib.sha256(b'w' * 100).hexdigest())
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 * 1024)
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    assert plan['runtime'] == {
+        'ready': True, 'state': 'ready', 'cachedBytes': 128,
+        'remainingDownloadBytes': 0, 'reserveBytes': 0, 'longTermBytes': 128,
+    }
+    assert plan['totals']['newDownloadBytes'] == weight.size
+    assert plan['totals']['installPeakBytes'] == weight.size
+    assert plan['totals']['longTermBytes'] == weight.size + 128
+
+
+def test_moss_space_plan_deducts_verified_weight_cache(tmp_path, monkeypatch):
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    installer = MossInstaller(tmp_path)
+    weight = catalog.Artifact('cached', 100, hashlib.sha256(b'w' * 100).hexdigest())
+    models = installer.layout.models
+    (models / 'cached').parent.mkdir(parents=True, exist_ok=True)
+    (models / weight.path).write_bytes(b'w' * 100)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 * 1024)
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    runtime_download = portable.size + extractor.size + msvc.size
+    assert weight.path in plan['verifiedArtifacts']
+    assert plan['totals']['cachedBytes'] == weight.size
+    assert plan['totals']['newDownloadBytes'] == runtime_download
+    assert plan['totals']['longTermBytes'] == weight.size + catalog.EXTRA_BYTES
+    assert plan['volumes'][0]['newDownloadBytes'] == runtime_download
+    assert plan['volumes'][0]['longTermBytes'] == weight.size + catalog.EXTRA_BYTES
+
+
+def test_moss_space_plan_low_space_split_volumes_reports_deficit(tmp_path, monkeypatch):
+    from opendirector.local_h3 import hardware
+
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    installer = MossInstaller(tmp_path)
+    models = installer.layout.models
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(local_hardware, 'existing_parent', lambda path: SimpleNamespace(
+        stat=lambda: SimpleNamespace(st_dev=2 if path == models else 1)))
+    free_root = 100 * 1024 * 1024
+    free_models = 50
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes',
+                        lambda path: free_models if path == models else free_root)
+    monkeypatch.setattr(hardware, 'volume_label',
+                        lambda path: 'D:' if path == models else 'C:')
+    weight = catalog.Artifact('weight', 100, hashlib.sha256(b'w' * 100).hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [weight])
+    runtime_download = portable.size + extractor.size + msvc.size
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    root_volume, models_volume = plan['volumes']
+    assert root_volume['volume'] == 'C:' and models_volume['volume'] == 'D:'
+    assert root_volume['newDownloadBytes'] == runtime_download
+    assert root_volume['installPeakBytes'] == catalog.EXTRA_BYTES
+    assert root_volume['deficitBytes'] == 0
+    assert models_volume['newDownloadBytes'] == weight.size
+    assert models_volume['installPeakBytes'] == weight.size
+    assert models_volume['deficitBytes'] == weight.size - free_models
+    assert plan['totals']['deficitBytes'] == weight.size - free_models
+    assert plan['ok'] is False
+    with pytest.raises(LocalH3Error) as raised:
+        installer.install(accept_license=True)
+    assert raised.value.code == 'local_h3_space'
+    assert raised.value.params['volume'] == 'D:'
+    assert raised.value.params['requiredBytes'] == weight.size
+    assert raised.value.params['freeBytes'] == free_models
+
+
+def test_moss_space_plan_accelerated_toggle_and_api_shape(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from opendirector_api.local_models import local_model_routes
+
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    installer = MossInstaller(tmp_path)
+    base = catalog.Artifact('base', 100, hashlib.sha256(b'b' * 100).hexdigest())
+    lora = catalog.Artifact('lora', 25, hashlib.sha256(b'l' * 25).hexdigest())
+
+    def model_files(capabilities=None, reference=False):
+        return [base, lora] if capabilities and 'accelerated' in capabilities else [base]
+
+    monkeypatch.setattr(installer, 'model_files', model_files)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 * 1024)
+    windows = SimpleNamespace(manager=SimpleNamespace(installer=installer))
+
+    class Engines:
+        @staticmethod
+        def resolve(recipe_id):
+            return windows, None
+
+    app = FastAPI()
+    app.include_router(local_model_routes(None, Engines(), windows))
+    runtime_download = portable.size + extractor.size + msvc.size
+    with TestClient(app) as client:
+        plain = client.get('/api/local-models/recipes/moss-image-sft-comfyui/space',
+                           params={'accelerated': 'false'})
+        accelerated = client.get('/api/local-models/recipes/moss-image-sft-comfyui/space',
+                                 params={'accelerated': 'true'})
+    assert plain.status_code == accelerated.status_code == 200
+    plain_plan = plain.json()
+    accelerated_plan = accelerated.json()
+    for plan in (plain_plan, accelerated_plan):
+        assert set(plan) >= {
+            'capabilities', 'installedCapabilities', 'verifiedArtifacts', 'runtime',
+            'volumes', 'totals', 'ok',
+        }
+        assert set(plan['runtime']) == {
+            'ready', 'state', 'cachedBytes', 'remainingDownloadBytes',
+            'reserveBytes', 'longTermBytes',
+        }
+        assert set(plan['volumes'][0]) == {
+            'volume', 'freeBytes', 'newDownloadBytes', 'longTermBytes',
+            'installPeakBytes', 'cachedBytes', 'deficitBytes',
+        }
+        assert set(plan['totals']) == {
+            'newDownloadBytes', 'longTermBytes', 'installPeakBytes',
+            'cachedBytes', 'deficitBytes',
+        }
+        assert plan['ok'] is True
+    assert plain_plan['capabilities'] == ['t2i']
+    assert accelerated_plan['capabilities'] == ['t2i', 'accelerated']
+    assert plain_plan['totals']['newDownloadBytes'] == base.size + runtime_download
+    assert accelerated_plan['totals']['newDownloadBytes'] == base.size + lora.size + runtime_download
+    assert accelerated_plan['totals']['longTermBytes'] == base.size + lora.size + catalog.EXTRA_BYTES
+    assert plain_plan['totals']['longTermBytes'] == base.size + catalog.EXTRA_BYTES
+
+
+def test_moss_space_plan_keeps_installed_lora_weights_in_long_term_usage(tmp_path, monkeypatch):
+    import json
+
+    portable, extractor, msvc = _small_runtime(monkeypatch)
+    installer = MossInstaller(tmp_path)
+    weight = catalog.Artifact('base', 100, hashlib.sha256(b'b' * 100).hexdigest())
+    lora = catalog.Artifact('lora', 25, hashlib.sha256(b'l' * 25).hexdigest())
+    monkeypatch.setattr(moss, 'LORA', lora)
+    monkeypatch.setattr(installer, 'model_files', lambda capabilities=None, reference=False: (
+        [weight, lora] if capabilities and 'accelerated' in capabilities else [weight]))
+    models = installer.layout.models
+    models.mkdir(parents=True)
+    (models / weight.path).write_bytes(b'b' * weight.size)
+    (models / lora.path).write_bytes(b'l' * lora.size)
+    installer.layout.state.write_text(json.dumps({
+        'enabledCapabilities': ['accelerated', 't2i'],
+        'memoryProfile': 'int8',
+    }), encoding='utf-8')
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: True)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 * 1024)
+    plan = installer.space_plan([weight], capabilities=['t2i'])
+    assert plan['installedCapabilities'] == ['t2i', 'accelerated']
+    assert plan['totals']['newDownloadBytes'] == 0
+    assert plan['totals']['longTermBytes'] == weight.size + lora.size
+    assert plan['volumes'][0]['cachedBytes'] == weight.size

@@ -155,6 +155,7 @@ class CreationGeneration(GenerationRuntime):
         super().__init__()
         self.projects, self.configs = projects, configs
         self.live_phases = projects.execution.phases
+        self.live_activity = projects.execution.activity
         self.local_engines = None
         self.assets = CreationAssets(projects)
         self.store = ProviderMedia(self)

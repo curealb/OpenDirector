@@ -27,7 +27,11 @@ import { parseDocument, serializeDocument } from "../../../apps/web/src/features
 import { absolutePosition } from "../../../apps/web/src/features/canvas/geometry.ts";
 import { createLocalStage } from "../../../apps/web/src/features/media-tools/stageDocument.ts";
 import {
+  GENERATION_LIVENESS_KEYS,
+  GENERATION_STALE_MS,
   generationActivities,
+  generationLabelKey,
+  generationLiveness,
   jobActivities,
   generationPhase,
 } from "../../../apps/web/src/features/canvas/generationActivity.ts";
@@ -1175,6 +1179,117 @@ import {
         phase: "finishing",
       });
       assert.equal(generationActivities(runs, "other").size, 0);
+    }
+    {
+      for (const kind of ["image", "video", "audio"] as const) {
+        const [run] = jobActivities(
+          [
+            {
+              id: `job-${kind}`,
+              nodeId: "node",
+              title: kind,
+              time: "",
+              status: "running",
+              taskId: `task-${kind}`,
+              createdAt: 1000,
+              outputKind: kind,
+              durationKey: `generate:${kind}:model`,
+              liveStage: "running",
+              liveConfirmedAt: 12_000,
+            },
+          ],
+          "doc",
+        );
+        assert.equal(run?.expectedMs !== undefined, true);
+        assert.equal(run?.startedAt, 1000);
+        assert.equal(run?.serviceStage, "running");
+        assert.equal(run?.confirmedAt, 12_000);
+        assert.equal(
+          generationLabelKey({
+            phase: run!.phase,
+            count: 1,
+            serviceStage: run!.serviceStage,
+          }),
+          "generation.activity.running",
+        );
+      }
+      assert.equal(
+        generationLabelKey({ phase: "queued", count: 1, serviceStage: "queued" }),
+        "generation.activity.queued",
+      );
+      assert.equal(
+        generationLabelKey({ phase: "generating", count: 1 }),
+        "generation.activity.generating",
+      );
+      assert.equal(
+        generationPhase({
+          status: "running",
+          phase: "poll",
+          liveStage: "queued",
+        }),
+        "queued",
+      );
+      assert.equal(
+        generationPhase({
+          status: "succeeded",
+          phase: "poll",
+          liveStage: "queued",
+        }),
+        null,
+      );
+      assert.equal(
+        generationPhase({
+          status: "running",
+          phase: "poll",
+          liveStage: "running",
+        }),
+        "generating",
+      );
+      assert.equal(
+        generationLiveness({ confirmedAt: undefined }, 40_000),
+        null,
+      );
+      assert.deepEqual(
+        generationLiveness({ confirmedAt: 30_000 }, 30_500),
+        { stale: false, seconds: 0 },
+      );
+      assert.deepEqual(
+        generationLiveness(
+          { confirmedAt: 1_000 },
+          1_000 + GENERATION_STALE_MS,
+        ),
+        { stale: true, seconds: 30 },
+      );
+      assert.equal(
+        GENERATION_LIVENESS_KEYS.confirmed,
+        "generation.activity.confirmed",
+      );
+      assert.equal(
+        GENERATION_LIVENESS_KEYS.stale,
+        "generation.activity.stale",
+      );
+      const merged = generationActivities(
+        [
+          {
+            documentId: "doc",
+            nodeId: "node",
+            phase: "queued",
+            serviceStage: "queued",
+            confirmedAt: 1000,
+          },
+          {
+            documentId: "doc",
+            nodeId: "node",
+            phase: "generating",
+            serviceStage: "running",
+            confirmedAt: 2000,
+          },
+        ],
+        "doc",
+      ).get("node");
+      assert.equal(merged?.phase, "generating");
+      assert.equal(merged?.serviceStage, "running");
+      assert.equal(merged?.confirmedAt, 2000);
     }
   });
 }

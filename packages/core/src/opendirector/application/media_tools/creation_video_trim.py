@@ -1,5 +1,4 @@
 """Render a planned source range and commit it through shared media publication."""
-from shutil import copyfileobj
 from uuid import uuid4, uuid5
 
 from filelock import FileLock, Timeout
@@ -58,9 +57,7 @@ class CreationVideoTrim:
         handle = uuid4()
         with Workspace() as workspace:
             raw, output = workspace.path / 'source', workspace.path / 'trim.mp4'
-            stream, _ = self.assets.open_media(project_id, actual.id, snapshot=snapshot)
-            with stream, raw.open('wb') as target:
-                copyfileobj(stream, target)
+            self.assets.copy_input(snapshot, actual, raw, for_publication=True)
             trim(raw, request.endSeconds - request.startSeconds, output, start=request.startSeconds)
             upload = self.assets.stage_output(project_id, handle, name, output, expected_kind='video')
 

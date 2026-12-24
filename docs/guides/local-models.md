@@ -32,7 +32,7 @@ On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepare
 
 **Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
 
-On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check, and accept the license before downloading. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
+On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check and per-volume space plan in GiB, and accept the license before downloading. The plan deduplicates shared weights, deducts cached files, and separates new download, long-term usage, install peak and any deficit. Install peak is the additional space still needed on the target volume without double-counting cached files, so it can be lower than long-term usage. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
 
 ## Deployment and service logs
 
@@ -389,7 +389,7 @@ they do not download models or establish GPU compatibility.
 
 ## Generate images with MOSS-Image-SFT on Windows
 
-Before downloading, the setup screen verifies cached weights and lists the additional space needed per drive. A new inference environment reserves 12 GiB. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
+Before downloading, the setup screen verifies cached weights and shows a per-volume space plan in GiB like H3: actual new download, long-term usage, install peak, available space and any deficit. Weight size is not the first-run traffic: on a cold install the new download also includes the remaining ComfyUI runtime archive bytes (about 1.92 GiB), while the 12 GiB environment reserve is not traffic and counts only toward long-term usage and install peak. Install peak counts only additional space still needed and can be lower than long-term usage when files are cached. When the runtime archives are fully or partially cached, or the environment is ready, the plan reports cached bytes, remaining runtime download and actual ready-environment occupancy separately. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
 
 On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
 OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.

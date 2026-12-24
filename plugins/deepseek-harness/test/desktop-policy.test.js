@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { createServer } from 'node:http'
+import { promisify } from 'node:util'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -21,7 +24,10 @@ test('configured proxies transport metadata and installer bytes but cannot autho
     platform,
     async (_, args) => {
       assert.equal(args.at(-1), 'https://proxy.test/ThinkFlowLab/OpenDirector/releases/latest')
-      return { stdout: 'https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v1.2.3' }
+      return {
+        stdout:
+          'HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 302\r\nlocation: https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v1.2.3\r\n\r\n',
+      }
     },
     policy,
     measure,
@@ -79,4 +85,42 @@ test('running Desktop tries alternate metadata only on outage and honors skipped
   assert.equal(runningOffer(metadata, {}, check).update, '1.0.1')
   assert.equal(runningOffer({ ...metadata, skipped: '1.0.1' }, {}, check).update, undefined)
   assert.equal(runningOffer({ ...metadata, automatic: false }, {}, () => assert.fail()).update, undefined)
+})
+
+test('system curl resolves the stable Windows installer using one HEAD response', async (t) => {
+  const methods = []
+  const server = createServer((request, response) => {
+    methods.push(request.method)
+    response.writeHead(302, { Location: 'https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v1.2.3' })
+    response.end()
+  })
+  await new Promise((ready) => server.listen(0, '127.0.0.1', ready))
+  t.after(() => server.close())
+  const version = await latestDesktopVersion('Windows x64', (curl, args, options) => {
+    const url = 'http://127.0.0.1:' + server.address().port + '/latest'
+    return promisify(execFile)(curl, [...args.slice(0, -1), url], options)
+  })
+  assert.equal(version, '1.2.3')
+  assert.deepEqual(methods, ['HEAD'])
+})
+
+test('HTML instead of a release redirect falls back without pinning the installer source', async () => {
+  const policy = { ...downloadPolicy(), selections: new Map() }
+  const hosts = []
+  const version = await latestDesktopVersion(
+    'Windows x64',
+    async (_, args) => {
+      const host = new URL(args.at(-1)).hostname
+      hosts.push(host)
+      return {
+        stdout:
+          host === 'atomgit.com' ? 'HTTP/1.1 200 OK\r\n\r\n' : 'HTTP/2 302\r\nLocation: tag/v1.2.3\r\n\r\n',
+      }
+    },
+    policy,
+    async (url) => (url.startsWith('https://atomgit.com/') ? 1 : 2),
+  )
+  assert.equal(version, '1.2.3')
+  assert.deepEqual(hosts, ['atomgit.com', 'gh-proxy.com'])
+  assert.equal(policy.selections.has('desktop'), false)
 })

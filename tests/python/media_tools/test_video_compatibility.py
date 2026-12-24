@@ -1412,7 +1412,7 @@ register_gateway(SimpleNamespace(uploads=lambda projects: None))
 service = CreationAssets(None)
 asset = SimpleNamespace(kind='image', fingerprint='standalone')
 data = Path('tests/fixtures/heif/oriented.heic').read_bytes()
-service.open_media = lambda *args: (BytesIO(data), asset)
+service.open_media = lambda *args, **kwargs: (BytesIO(data), asset)
 with Image.open(BytesIO(service.thumbnail(None, None)[0])) as image:
     assert image.size == (192, 320)
 '''], check=True)

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "OpenDirector",
-    "description": "Connect DSH to OpenDirector Desktop, a local service or a remote service via the official CLI."
+    "title": "OpenDirector plugin",
+    "description": "Connect DSH to OpenDirector Desktop, a local service or a remote service via the official CLI. Updating this DSH plugin updates only the plugin, not the Desktop app or background service."
   }
 }

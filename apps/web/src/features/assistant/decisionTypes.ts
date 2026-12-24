@@ -74,6 +74,7 @@ export interface PlanAdjustment {
 }
 
 export interface PlanRecord {
+  relatedVersions?: DecisionRecord["relatedVersions"];
   revision: number;
   summary: string;
   steps: PlanStep[];

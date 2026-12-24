@@ -1,6 +1,7 @@
 from test_assistant_conversations import make_assistant_case
 import asyncio
 from opendirector.agent import conversations as disk_store
+from opendirector.agent import timing as agent_timing
 from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
@@ -119,6 +120,81 @@ def check_trace_ignores_messages_that_never_executed_and_does_not_pair_by_positi
 
     turns = client.get(f'{path}/conversations/{conversation}/trace').json()['turns']
     assert [(turn['id'], turn['text']) for turn in turns] == [(executed, '已执行')]
+
+
+def test_turn_audit_endpoint_returns_only_audit_sections_without_writing(assistant, tmp_path):
+    client, path, _ = assistant
+    conversation = client.get(path).json()['conversationId']
+    send(client, path, conversation, '审计')
+    turn_id = client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]['id']
+    root = conversation_dir(tmp_path).parent.parent
+    written = agent_timing.write(root, turn_id, {}, 1.0, audit={
+        'memory': {
+            'mode': 'shadow',
+            'envelope': {'version': 'v2', 'bytes': 120, 'dropped': 1},
+            'cards': [{'assetId': 'asset-1', 'title': 'SENTINEL_USER_TEXT'}],
+            'observations': [{
+                'status': 'accepted',
+                'reason': 'observation_accepted',
+                'assetRef': {'assetId': 'asset-1'},
+                'text': 'SENTINEL_USER_TEXT',
+                'dataUri': 'data:image/png;base64,AAAA',
+            }],
+            'secret': 'SENTINEL_USER_TEXT',
+        },
+        'attachment': {
+            'enabled': True,
+            'reason': 'image_input_ready',
+            'selectedCount': 1,
+            'totalBytes': 1917,
+            'candidates': [{
+                'assetId': 'asset-1',
+                'status': 'selected',
+                'mimeType': 'image/png',
+                'bytes': 1917,
+                'dataUri': 'data:image/png;base64,AAAA',
+                'title': 'SENTINEL_USER_TEXT',
+            }],
+            'selected': [{'dataUri': 'data:image/png;base64,AAAA'}],
+            'capability': {'reason': 'image_input_ready', 'secret': 'SENTINEL_USER_TEXT'},
+            'extra': 'SENTINEL_USER_TEXT',
+        },
+        'ignored': {'userText': 'must not be exposed'},
+    })
+    timing_file = conversation_dir(tmp_path).parent / 'timing' / f'{turn_id}.json'
+    assert written == timing_file
+    before = (timing_file.read_bytes(), timing_file.stat().st_mtime_ns)
+    result = client.get(f'{path}/turns/{turn_id}/audit')
+    assert result.status_code == 200
+    body = result.json()
+    assert set(body) == {'memory', 'attachment'}
+    assert body['memory']['mode'] == 'shadow'
+    assert body['memory']['observations'] == [{
+        'status': 'accepted',
+        'reason': 'observation_accepted',
+        'assetRef': {'assetId': 'asset-1'},
+    }]
+    assert 'cards' not in body['memory'] and 'secret' not in body['memory']
+    assert body['attachment']['reason'] == 'image_input_ready'
+    assert body['attachment']['candidates'] == [{
+        'assetId': 'asset-1',
+        'status': 'selected',
+        'mimeType': 'image/png',
+        'bytes': 1917,
+    }]
+    assert 'selected' not in body['attachment'] and 'capability' not in body['attachment']
+    assert 'summary' not in body and 'calls' not in body and 'ignored' not in body
+    response_text = json.dumps(body, ensure_ascii=False)
+    assert 'SENTINEL_USER_TEXT' not in response_text and 'data:image' not in response_text
+    assert (timing_file.read_bytes(), timing_file.stat().st_mtime_ns) == before
+
+    missing = str(uuid4())
+    assert client.get(f'{path}/turns/{missing}/audit').json() == {}
+    assert not (conversation_dir(tmp_path).parent / 'timing' / f'{missing}.json').exists()
+    timing_file.write_text('{not json', encoding='utf-8')
+    assert client.get(f'{path}/turns/{turn_id}/audit').json() == {}
+    timing_file.write_bytes(b'\xff\xfe\x00')
+    assert client.get(f'{path}/turns/{turn_id}/audit').json() == {}
 
 
 def test_interrupted_streaming_turn_is_not_reported_as_running(assistant, tmp_path):

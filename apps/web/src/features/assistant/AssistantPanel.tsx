@@ -113,9 +113,12 @@ export function AssistantPanel({
   visibleNodes,
   selectedNodes,
   open,
+  openRequest = 0,
   collapsible = true,
   layout,
   selectionRequest,
+  selectionSuppressed = null,
+  promptFocusPending = false,
   lockedIds,
   onClose,
   onTurnEnd,
@@ -144,9 +147,15 @@ export function AssistantPanel({
   visibleNodes: CanvasNode[];
   selectedNodes: CanvasNode[];
   open: boolean;
+  openRequest?: number;
   collapsible?: boolean;
   layout: AssistantLayout;
   selectionRequest: number;
+  selectionSuppressed?: {
+    projectId: string;
+    nodeIds: readonly string[];
+  } | null;
+  promptFocusPending?: boolean;
   lockedIds: ReadonlySet<string>;
   onClose: () => void;
   onTurnEnd: () => void;
@@ -221,6 +230,7 @@ export function AssistantPanel({
     open,
     selectedNodes,
     selectionRequest,
+    selectionSuppressed,
   );
   const pending = pendingReferences.pending;
   const referencedNodeIds = referencedCanvasNodeIds(
@@ -331,10 +341,13 @@ export function AssistantPanel({
 
   const previouslyOpen = useRef(open);
   const openFocusTarget = useRef<Element | null>(null);
+  const lastOpenRequest = useRef(openRequest);
   useEffect(() => {
+    const explicitOpen = open && !previouslyOpen.current && openRequest !== lastOpenRequest.current;
+    lastOpenRequest.current = openRequest;
     if (open && !previouslyOpen.current) {
       // A mode change can reveal chat while the user is still editing elsewhere.
-      openFocusTarget.current = collapsible ? document.activeElement : null;
+      openFocusTarget.current = collapsible && explicitOpen ? document.activeElement : null;
     }
     previouslyOpen.current = open;
     if (!open) {
@@ -343,6 +356,16 @@ export function AssistantPanel({
     }
     if (!chat.loaded) return;
     const active = document.activeElement;
+    if (promptFocusPending && active?.closest(".cw-composer-dock")) {
+      openFocusTarget.current = null;
+      return;
+    }
+    if (active === document.body && promptFocusPending) {
+      const timer = window.setTimeout(() => {
+        if (document.activeElement === document.body) editor.current?.focus();
+      }, 400);
+      return () => window.clearTimeout(timer);
+    }
     // Loading a default-open chat must not dismiss a project menu or rename.
     // An explicit open retains focus intent until the user chooses another control.
     if (!active?.closest('[aria-modal="true"], .cw-assistant-resizer') &&
@@ -350,7 +373,7 @@ export function AssistantPanel({
          active === openFocusTarget.current))
       editor.current?.focus();
     openFocusTarget.current = null;
-  }, [open, chat.loaded, value.conversationId]);
+  }, [open, openRequest, chat.loaded, value.conversationId, promptFocusPending]);
   const displayedAssets = [
     ...new Map(
       [
@@ -806,8 +829,7 @@ export function AssistantPanel({
                   decision={messageDecision}
                   task={messageTask}
                   showPlanConfirmation={showPlanConfirmation}
-                  planInputMissing={showPlanConfirmation &&
-                    messageTask?.referencedAssetIds?.some(id => chat.inputAssets?.has(id) === false)}
+                  planInputMissing={showPlanConfirmation && !!messageTask && chat.stalePlan(messageTask)}
                   planDrafts={readOnly || browsing ? undefined : chat.planDrafts}
                   decisionExpanded={
                     Boolean(messageDecision) &&

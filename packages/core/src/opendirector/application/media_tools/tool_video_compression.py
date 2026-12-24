@@ -32,19 +32,26 @@ def compression_preset(parameters):
     return PRESETS[key]
 
 
+def _run_ffmpeg(original, output, preset):
+    factor = f'min(1,{preset.short_edge}/min(iw*sar,ih))' if preset.short_edge else '1'
+    size = f"scale=w='max(2,trunc(iw*sar*{factor}/2)*2)':h='max(2,trunc(ih*{factor}/2)*2)':flags=lanczos,setsar=1"
+    media._run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(original),
+                '-map', '0:V:0', '-map', '0:a:0?', '-sn', '-dn',
+                '-vf', size,
+                '-c:v', 'libx264', '-preset', 'medium', '-crf', str(preset.crf),
+                '-maxrate', f'{preset.maxrate}k', '-bufsize', f'{preset.maxrate * 2}k',
+                '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', f'{preset.audio_rate}k',
+                '-movflags', '+faststart', str(output)], timeout=3600)
+
+
 def _compress(source, preset):
+    if source.path is not None:
+        _run_ffmpeg(source.path, source.path.parent / 'compressed.mp4', preset)
+        return None
     with media.Workspace() as work:
         original = work.write('source', source.data)
-        factor = f'min(1,{preset.short_edge}/min(iw*sar,ih))' if preset.short_edge else '1'
-        size = f"scale=w='max(2,trunc(iw*sar*{factor}/2)*2)':h='max(2,trunc(ih*{factor}/2)*2)':flags=lanczos,setsar=1"
         output = work.path / 'compressed.mp4'
-        media._run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', str(original),
-                    '-map', '0:V:0', '-map', '0:a:0?', '-sn', '-dn',
-                    '-vf', size,
-                    '-c:v', 'libx264', '-preset', 'medium', '-crf', str(preset.crf),
-                    '-maxrate', f'{preset.maxrate}k', '-bufsize', f'{preset.maxrate * 2}k',
-                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', f'{preset.audio_rate}k',
-                    '-movflags', '+faststart', str(output)], timeout=3600)
+        _run_ffmpeg(original, output, preset)
         return output.read_bytes()
 
 
@@ -52,5 +59,8 @@ async def video_compress(ctx):
     preset = compression_preset(ctx.parameters)
     await ctx.progress('正在压缩视频')
     source = ctx.sources[0]
+    title = f'{PurePath(source.name).stem}-H264'
     data = await blocking(_compress, source, preset)
-    return [Output('video', data, 'mp4', f'{PurePath(source.name).stem}-H264')]
+    if source.path is not None:
+        return [Output('video', b'', 'mp4', title, path=source.path.parent / 'compressed.mp4')]
+    return [Output('video', data, 'mp4', title)]

@@ -756,6 +756,14 @@ def write_script(client, pid, root, name='script'):
     return written['changed'][0]['id']
 
 
+def rename_script(client, pid, root, asset):
+    assert client.post(root + '/commands', json={
+        'type': 'asset.updateMetadata', 'projectId': pid, 'commandId': str(uuid4()),
+        'payload': {'assetId': asset, 'name': 'renamed.md'},
+        'expectedVersions': [{'objectType': 'asset', 'id': asset, 'revision': 1}],
+    }).json()['status'] == 'applied'
+
+
 def delete_script(client, pid, root, asset_id):
     snapshot = client.get(root).json()
     asset_obj = next(a for a in snapshot['assets'] if a['id'] == asset_id)
@@ -818,6 +826,8 @@ def test_plan_actions_use_latest_selection(configured_agent, monkeypatch, action
     ('write', 'reorder', True),
     ('write', 'same', None),
     ('inspection', 'same', None),
+    ('inspection', 'rename', None),
+    ('write', 'rename-before-pause', True),
 ])
 def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kind, selection, retain):
     processed, failures = [], []
@@ -850,6 +860,8 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
                         result = await gateway.call(call, 'complete_step', {'stepId': step['id'], 'summary': name})
                     assert result.error is None, result.error
                     if len(processed) == 1:
+                        if selection == 'rename-before-pause':
+                            await asyncio.to_thread(rename_script, client, pid, root, a)
                         yield await ask_event(gateway, 'duration')
             yield {'type': 'delta', 'text': 'Check the selected files.'}
         finally:
@@ -860,7 +872,7 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
         pid, root = open_project(client, 'Receipt inputs')
         a, b = (write_script(client, pid, root, name) for name in ('a', 'b'))
         initial = [a] if selection in {'replace', 'deleted', 'expand'} else [a, b]
-        replacement = {'replace': [b], 'deleted': [b], 'reorder': [b, a], 'expand': [a, b], 'same': initial}[selection]
+        replacement = {'replace': [b], 'deleted': [b], 'reorder': [b, a], 'expand': [a, b], 'same': initial}.get(selection, [])
         task, = ask_turn(client, root, 'Process the first file', assets=initial)['tasks']
         path = root + f"/assistant/tasks/{task['taskId']}"
         confirm = path + '/confirm-plan'
@@ -868,10 +880,13 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
         paused, = first['conversation']['tasks']
         assert paused['stage'] == 'waiting_input'
         original, = paused['acceptedReceipts']
+        assert paused['plan']['steps'][0]['operationId'] == original['commandId']
         if selection == 'deleted':
             delete_script(client, pid, root, a)
             if retain:
                 assert client.get(root + '/assistant').json()['decisions'][0]['status'] == 'invalidated'
+        if selection == 'rename':
+            rename_script(client, pid, root, a)
         task, = ask_turn(client, root, 'Use this selection instead', assets=replacement)['tasks']
         if retain is not None:
             task, = ask_turn(client, root, 'Use the same steps')['tasks']
@@ -897,10 +912,10 @@ def test_plan_receipts_follow_selected_inputs(configured_agent, monkeypatch, kin
         assert saved['acceptedReceipts'][0] == original
         assert len(saved['acceptedReceipts']) == (1 if reuse else 2)
         assert saved['plan']['steps'][0]['operationId'] == saved['acceptedReceipts'][-1]['commandId']
-        assert processed == (['a.md'] if reuse else ['a.md', 'a.md' if selection == 'expand' else 'b.md'])
+        assert processed == (['a.md'] if reuse else ['a.md', 'a.md' if selection in {'expand', 'rename'} else 'b.md'])
         if kind == 'write':
             names = {asset['name'] for asset in client.get(root).json()['assets']}
-            inputs = {'b.md'} if selection == 'deleted' else {'a.md', 'b.md'}
+            inputs = {'b.md'} if selection == 'deleted' else {'renamed.md' if selection == 'rename-before-pause' else 'a.md', 'b.md'}
             assert names == inputs | {f'out-{name}' for name in processed}
 
 
@@ -1810,7 +1825,7 @@ def test_confirm_plan_rolls_back_claim_if_conversation_switched_before_launch(co
 
 
 @pytest.mark.parametrize('segment', ['continuation', 'execution'])
-@pytest.mark.parametrize('checkpoint', ['preparation', 'dispatch', 'unrelated'])
+@pytest.mark.parametrize('checkpoint', ['preparation', 'dispatch', 'renamed', 'unrelated'])
 def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, segment, checkpoint):
     dispatched = []
     continuation = segment == 'continuation'
@@ -1835,7 +1850,9 @@ def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, 
             return []
 
         async def stream(runtimes, run):
-            if checkpoint != 'preparation':
+            if checkpoint == 'renamed':
+                await asyncio.to_thread(rename_script, client, pid, root, source)
+            elif checkpoint != 'preparation':
                 await asyncio.to_thread(delete_script, client, pid, root, removed)
             await run.on_dispatched()
             dispatched.append(run.turn_id)
@@ -1858,7 +1875,7 @@ def test_segment_rechecks_inputs_before_dispatch(configured_agent, monkeypatch, 
             assert end['error'] and end['conversation']['messages'][-1]['errorCode'] == code
         assert task['stage'] == ('interrupted' if continuation else 'waiting_confirmation')
         assert task['confirmedPlanRevision'] is None and not task['acceptedReceipts']
-        assert not client.get(root).json()['assets']
+        assert [a['id'] for a in client.get(root).json()['assets']] == ([source] if checkpoint == 'renamed' else [])
         retry = client.post(path, json=body)
         assert retry.status_code == 409 and retry.json()['code'] == code
         assert not dispatched
@@ -2710,19 +2727,51 @@ async def note_stream(runtimes, run, *, partial=False):
 
 
 @pytest.mark.parametrize('action', ['confirm-plan', 'adjust-plan'])
-@pytest.mark.parametrize('reason', ['deleted', 'messages', 'turns'])
+@pytest.mark.parametrize('reason', ['deleted', 'renamed', 'auto-renamed', 'messages', 'turns'])
 def test_stale_plan_rejects_mutations(configured_agent, monkeypatch, reason, action):
     def timeout(*args, **kwargs):
         raise Timeout('publication.lock')
+
+    async def auto_followup(runtimes, run):
+        gateway = ToolGateway(runtimes.business, run)
+        plan = {'summary': 'Storyboard', 'steps': ['Write notes', 'Review']}
+        try:
+            saved = await gateway.call('plan', 'update_plan', plan)
+            assert saved.error is None, saved.error
+            task = saved.value['task']
+            if run.task_stage == 'running':
+                operation = task['plan']['steps'][0]['operationId']
+                written = await gateway.call(f'cli:{operation}', 'execute_command', {
+                    'type': 'asset.writeText', 'payload': {'name': 'notes.md', 'text': 'Storyboard'},
+                })
+                assert written.error is None
+                yield await ask_event(gateway, 'ask', plan=plan)
+            else:
+                yield {'type': 'task', 'task': task}
+        finally:
+            await gateway.close()
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
     with TestClient(create_app(configured_agent), headers=session_headers()) as client:
         pid, root = open_project(client, 'Stale plan')
         api = root + '/assistant'
-        if reason == 'deleted':
+        if reason in {'deleted', 'renamed', 'auto-renamed'}:
             asset = write_script(client, pid, root)
-            task, = ask_turn(client, root, 'Plan', assets=[asset])['tasks']
-            delete_script(client, pid, root, asset)
+            if reason == 'auto-renamed':
+                monkeypatch.setattr(agent.AgentRuntimes, 'stream', auto_followup)
+                asked = ask_turn(client, root, 'Plan', mode='auto', assets=[asset])
+                saved = submit_answer(client, root, asked['decisions'][0], 'duration', 'custom', customText='12s')
+                result = client.post(api + f"/continuations/{saved['continuationId']}")
+                task, = frames(result)[-1]['conversation']['tasks']
+                assert task['stage'] == 'waiting_confirmation'
+                assert task['acceptedReceipts'] == asked['tasks'][0]['acceptedReceipts']
+                assert task['plan']['steps'][0]['status'] == 'completed'
+            else:
+                task, = ask_turn(client, root, 'Plan', assets=[asset])['tasks']
+            if reason == 'deleted':
+                delete_script(client, pid, root, asset)
+            else:
+                rename_script(client, pid, root, asset)
         else:
             with monkeypatch.context() as patch:
                 patch.setattr(DecisionStore, 'finalize_segment', timeout)
@@ -2735,9 +2784,10 @@ def test_stale_plan_rejects_mutations(configured_agent, monkeypatch, reason, act
                 'expectedRevision': current['revision'],
             })
             assert frames(revised)[-1]['error'] is None
-        result = client.post(api + f"/tasks/{task['taskId']}/{action}", json={'planRevision': 1})
+        before = client.get(root).json()['assets']
+        result = client.post(api + f"/tasks/{task['taskId']}/{action}", json={'planRevision': task['planRevision']})
         assert result.status_code == 409 and result.json()['code'] == 'plan_revision_stale'
-        assert not client.get(root).json()['assets']
+        assert client.get(root).json()['assets'] == before
 
 
 def test_completed_plan_replays_after_reference_deletion(configured_agent, monkeypatch):

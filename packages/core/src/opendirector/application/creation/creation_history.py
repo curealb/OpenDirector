@@ -135,15 +135,14 @@ class CreationHistory:
                         owners.setdefault(ref.assetId, []).append(dict(nodeId=str(item.id), nodeTitle=item.title, sourceRole=role))
         from opendirector.application.library.creation_assets import CreationAssets
         service = self.assets or CreationAssets(self.projects)
-        reader = service.snapshot_media_reader(snapshot, resolved_path=path)
+        check = service.snapshot_availability(snapshot, resolved_path=path, reference=True)
         result = []
         for asset in snapshot.assets:
             if node_ids is not None and asset.id not in owners:
                 continue
             file_available = True
             try:
-                stream, checked = reader(asset.id)
-                service.check_reference_media(stream, checked)
+                check(asset)
             except (ContractError, ProjectError, OSError, ValueError):
                 file_available = False
             available = file_available and (asset.id in listed or asset.id in owners)
@@ -190,10 +189,35 @@ class CreationHistory:
         restore_model = command.payload.restoreModel if restores_settings else None
         preserve_model = restores_settings and (restore_model is False or (source == 'agent' and restore_model is None))
         agent_replay = source == 'agent' and command.type in {'history.undo', 'history.redo'}
+        history_service = self
+        if self.projects.media_bindings and command.type == 'canvas.applyVersion':
+            replay = self.projects.replay(command)
+            if replay is not None:
+                return replay
+            if source in {'agent', 'ui'}:
+                self.projects.verify_session(command.projectId, session)
+            snapshot = self.projects.snapshot(command.projectId)
+            history_service = CreationHistory(self.projects)
+            payload = command.payload
+            ids = {payload.asset.assetId}
+            jobs = {r.jobId for r in snapshot.results if r.asset.assetId == payload.asset.assetId}
+            for job in snapshot.jobs:
+                if job.id not in jobs:
+                    continue
+                for ref in job.inputSnapshot.references:
+                    ids.add(ref.asset.assetId)
+                    if payload.referencePolicy == 'follow_current' and ref.sourceVersion:
+                        owner = next((i for i in snapshot.canvasItems if i.id == ref.sourceVersion.id), None)
+                        if owner and (current := current_asset(snapshot, owner)):
+                            ids.add(current.id)
+                        elif owner and owner.kind == 'subject':
+                            doc = next(d for d in snapshot.editorDocuments if d.id == owner.binding.objectRef.id)
+                            ids.update(v.assetId for v in asset_references(doc))
+            history_service.assets.prepare_references(snapshot, ids)
         def apply(before, records):
             if command.type == 'canvas.applyVersion':
                 from opendirector.application.creation.creation_node_versions import apply_node_version
-                return apply_node_version(self, before, command, records)
+                return apply_node_version(history_service, before, command, records)
             if command.type == 'canvas.exportVersion':
                 from opendirector.application.creation.creation_node_versions import export_node_version
                 return export_node_version(self, before, command, records)

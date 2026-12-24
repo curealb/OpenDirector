@@ -17,6 +17,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_uploads import CreationUploads, UploadRecord, inspect_file, upload_asset_id
 from opendirector.infrastructure.execution_files import _posix_file
 from opendirector.infrastructure.linked_assets import LinkedAssets
+from opendirector.infrastructure.linked_operations import LinkedOperations
 from opendirector.infrastructure.local_projects import child
 from opendirector.ports.files import file_signature, stream_identity
 
@@ -119,6 +120,7 @@ class MediaBindings:
 
     def __init__(self, projects, profile):
         self.projects = projects
+        self.operations = LinkedOperations(self)
         self.verifiers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='media-verify')
         self._verification_lock = RLock()
         self._inflight = {}
@@ -144,6 +146,10 @@ class MediaBindings:
                 kind TEXT NOT NULL, path TEXT NOT NULL, grant_ref TEXT,
                 PRIMARY KEY(repository_key, project_id, command_id),
                 UNIQUE(repository_key, project_id, handle))''')
+            db.execute('''CREATE TABLE IF NOT EXISTS linked_media_operations (
+                repository_key TEXT NOT NULL, project_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+                input_hash TEXT NOT NULL, receipt TEXT,
+                PRIMARY KEY(repository_key, project_id, operation_id))''')
 
     @contextmanager
     def _db(self, *, write=False, streaming=False):
@@ -176,7 +182,7 @@ class MediaBindings:
 
     def forget_project(self, project_id):
         with self._db(write=True) as db:
-            for table in ('linked_media_bindings', 'pending_registrations'):
+            for table in ('linked_media_bindings', 'pending_registrations', 'linked_media_operations'):
                 db.execute(f'DELETE FROM {table} WHERE repository_key=? AND project_id=?',
                            (self.repository, str(project_id)))
 

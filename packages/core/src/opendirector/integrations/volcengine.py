@@ -30,6 +30,7 @@ from opendirector.integrations.seed_audio import (audio_artifacts as seed_audio_
 from opendirector.integrations import tos_transfer, video_ingest
 from opendirector.media import processing as media
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 def endpoint(base, suffix):
@@ -323,6 +324,7 @@ class VolcengineGeneration:
                                 http_status=response_status, secrets=secrets)
                         if value.get("status") not in {"queued", "running", "submitted"}:
                             raise protocol_failure(stage)
+                        report_generation_activity(stage='queued' if value['status'] in {'queued', 'submitted'} else 'running')
                         await asyncio.sleep(self.poll_interval)
                 if kind == "audio" and is_seed_audio(config["modelId"]) and task["parameters"].get("taskType") == "dubbing":
                     video_urls = prepared.get("videoUrls") or []

@@ -80,7 +80,7 @@ def publish_media(service, data, payload, *, staged=frozenset()):
         if asset.kind not in allowed or asset.provenance.source != 'upload' or asset.id in used:
             raise ContractError('role_restricted', '输出必须是尚未发布且类型匹配的真实素材。', asset.id)
         if asset.id not in staged:
-            service._available(asset)
+            service.assets.require_managed_output(snapshot, asset)
         if doc.kind == 'director' and (asset.metadata.durationSeconds is None or abs(asset.metadata.durationSeconds - doc.data.duration) > .15):
             raise ContractError('invalid_input', '预演视频实际时长与执行快照不一致。', asset.id)
         if doc.kind == 'motion' and (asset.metadata.durationSeconds is None or abs(asset.metadata.durationSeconds - doc.data.duration) > max(.25, 2 / doc.data.fps)):

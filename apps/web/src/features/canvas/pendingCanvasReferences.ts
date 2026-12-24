@@ -63,6 +63,17 @@ export function pendingCanvasReferences(
   );
 }
 
+
+export function suppressProgrammaticPendingReferences(
+  items: readonly PendingCanvasReference[],
+  projectId: string,
+  suppression: { projectId: string; nodeIds: readonly string[] } | null,
+) : PendingCanvasReference[] {
+  if (!suppression || suppression.projectId !== projectId) return [...items];
+  const suppressed = new Set(suppression.nodeIds);
+  return items.filter((item) => !suppressed.has(item.nodeId));
+}
+
 /** Compare the immutable source strings directly; serializing a media data URL
  * on each selection/draft render would copy potentially large video bytes. */
 export function samePendingReferences(

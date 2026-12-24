@@ -241,8 +241,12 @@ class UploadWriter:
         self.digest.update(chunk)
         self.stream.write(chunk)
 
-    def finish(self, *, chat_document=False):
+    def finish(self, *, chat_document=False, expected_asset=None):
         try:
+            fingerprint = 'sha256:' + self.digest.hexdigest()
+            if expected_asset is not None and (self.size, fingerprint) != (
+                    expected_asset.metadata.size, expected_asset.fingerprint):
+                raise ProjectError('来源素材已变化。', 409, code='content_changed')
             self.stream.flush()
             os.fsync(self.stream.fileno())
             self.stream.close()
@@ -250,7 +254,7 @@ class UploadWriter:
                                           chat_document=chat_document)
             if self.owner.expectedKind is not None and kind != self.owner.expectedKind:
                 raise ProjectError('文件实际类型与声明类型不一致。')
-            record = UploadRecord(kind=kind, metadata=metadata, fingerprint='sha256:' + self.digest.hexdigest())
+            record = UploadRecord(kind=kind, metadata=metadata, fingerprint=fingerprint)
             snapshot = self.uploads._scope(self.owner.projectId, str(self.owner.sessionId) if self.owner.sessionId else None, self.trusted)
             ready = child(self.folder, 'ready.json')
             if ready.exists():

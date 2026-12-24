@@ -895,6 +895,10 @@ class Conversations:
             reply = _live_reply(self.projects, project_id, index.get(cid), None)
             return reply == str(uuid5(turn_id, 'assistant'))
 
+    def trace_audit(self, project_id: UUID, turn_id: UUID) -> dict:
+        with self._conv_scope(project_id) as (directory, _):
+            return agent_timing.read_audit(directory, str(turn_id))
+
     def conversation_of(self, project_id: UUID, turn_id: UUID) -> str:
         """Id of the conversation that persisted this executed turn, current or archived."""
         with self._conv_scope(project_id) as (directory, _):
@@ -1336,6 +1340,10 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         headers['X-Trace-Cursor'] = f'{identity}:{next_offset}'
         headers['X-Trace-More'] = '1' if next_offset < stat.st_size else '0'
         return Response(content=data, media_type='text/plain', headers=headers)
+
+    @router.get('/turns/{turn_id}/audit')
+    def turn_audit(project_id: UUID, turn_id: UUID):
+        return conversations.trace_audit(project_id, turn_id)
 
     @router.get('/turns/{turn_id}/jobs')
     def turn_jobs(project_id: UUID, turn_id: UUID):

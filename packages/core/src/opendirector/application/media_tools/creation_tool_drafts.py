@@ -32,7 +32,8 @@ def target_intent(snapshot, item):
                 editors=[doc.model_dump(mode='json') for doc in snapshot.editorDocuments if doc.id in editor_ids])
 
 
-def freeze_inputs(service, project_id, value):
+def freeze_inputs(service, project_id, value, *, inputs=None, max_input_bytes=None):
+    inputs = inputs or service.assets.assets
     snapshot = service.projects.snapshot(project_id)
     canvas = value.get('canvas')
     document = None
@@ -56,7 +57,9 @@ def freeze_inputs(service, project_id, value):
     sources = []
     for index, asset_id in enumerate(value['sourceAssetIds']):
         asset = service.assets.assets.get(project_id, asset_id)
-        service.assets.assets.reference_available(project_id, asset_id)
+        if max_input_bytes is not None and asset.metadata.size > max_input_bytes:
+            raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+        inputs.reference_available(project_id, asset.id, snapshot=snapshot)
         if document and asset_ref(asset) != document.data.sources[index]:
             raise ProjectError('工具素材版本已变化，请重新读取后提交。', 409)
         if canvas:
@@ -69,7 +72,9 @@ def freeze_inputs(service, project_id, value):
     for key in ('maskAssetId', 'annotationAssetId'):
         if value.get(key):
             auxiliary = service.assets.assets.get(project_id, value[key])
-            service.assets.assets.reference_available(project_id, value[key])
+            if max_input_bytes is not None and auxiliary.metadata.size > max_input_bytes:
+                raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+            inputs.reference_available(project_id, auxiliary.id, snapshot=snapshot)
             if (auxiliary.kind != 'image' or first.kind != 'image'
                     or (auxiliary.metadata.width, auxiliary.metadata.height) != (first.metadata.width, first.metadata.height)):
                 raise ProjectError('选区或标注尺寸与实际来源图片不一致。', 422)

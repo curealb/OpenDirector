@@ -43,8 +43,11 @@ class LocalH3Manager:
         return catalog.catalog()
 
     def hardware(self, capabilities: list[str] | tuple[str, ...] | None = None) -> dict[str, object]:
+        installed = [capability for capability, ready
+                     in self.installer.status().capabilities.items() if ready]
         return hardware.checks(capabilities, self.layout.root, self.layout.models,
-                               runtime_ready=self.installer.runtime_ready())
+                               runtime_ready=self.installer.runtime_ready(), installed=installed,
+                               verify=self.installer.verify_space_cache)
 
     @property
     def layout(self):

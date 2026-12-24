@@ -33,6 +33,8 @@ export interface BackendTask {
     | "cancelled"
     | "interrupted";
   phase?: string | null;
+  liveStage?: "queued" | "running" | null;
+  liveConfirmedAt?: number | null;
   protocol?: string | null;
   externalTaskId?: string | null;
   recovery?: string | null;

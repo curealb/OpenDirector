@@ -94,6 +94,7 @@ const welcomeExempt = new Set([
   "bilingual_defaults.mjs",
   "canvas_clipboard_order.mjs",
   "first_run.mjs",
+  "first_run_image_reference.mjs",
   "first_run_harness_without_model.mjs",
   "first_run_added_models.mjs",
   "model_editor_hosts.mjs",

@@ -1,4 +1,6 @@
 export const settings = {
+  "settings.configurationUnavailable": "Cannot access the app configuration folder",
+  "settings.configurationRecovery": "Check the drive connection and your account’s read and write permissions for this folder, then restart OpenDirector. Changing the project folder leaves settings and keys in place.",
   "settings.folderUnavailable": "Selected folder unavailable",
   "settings.folderRecovery": "Reconnect the drive or check permissions, then restart. You can also choose another folder or clear the selection and restart to use the environment or default folder. Existing files stay in place.",
   "settings.folderCleared": "Selection updated. Restart to continue.",

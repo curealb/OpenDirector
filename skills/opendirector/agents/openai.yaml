@@ -1,3 +1,3 @@
 interface:
   display_name: "OpenDirector"
-  short_description: "安装、连接与创作 / Install, connect and create with OpenDirector"
+  short_description: "安装、配置 MCP 与创作 / Install OpenDirector, configure MCP and create"

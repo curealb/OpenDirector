@@ -3,11 +3,26 @@ import type { Asset, ProjectSnapshot } from "../contracts/generated.ts";
 import type { GenerationJob } from "../features/canvas/generationHistory.ts";
 import { modelLabel } from "./rules.ts";
 import {
-  GENERATION_LABELS,
+  generationLabelKey,
   generationPhase,
 } from "../features/canvas/generationActivity.ts";
 import { generatedVideoLimitFailure, generationFailureMessage } from "../features/canvas/generationFailureText.ts";
 import { getActiveLocale, tNow } from "../i18n/messages.ts";
+
+export function generationProjectionNeedsRefresh(
+  snapshotCursor: number,
+  cachedCursor: number | undefined,
+  locale: string,
+  cachedLocale: string | undefined,
+  liveRevision: number,
+  cachedLiveRevision: number | undefined,
+): boolean {
+  return (
+    snapshotCursor > (cachedCursor ?? -1) ||
+    cachedLocale !== locale ||
+    cachedLiveRevision !== liveRevision
+  );
+}
 
 /** Activity is snapshot metadata: it must never wait for historical media. */
 export function creationJobs(
@@ -67,6 +82,10 @@ export function creationJobs(
         ? asset.id
         : undefined;
     const phase = generationPhase(job);
+    const liveStage =
+      job.liveStage === "queued" || job.liveStage === "running"
+        ? job.liveStage
+        : undefined;
     const videoLimitExceeded = generatedVideoLimitFailure(job.errorDetails) !== null;
     const harnessAdvice = model.protocol === "harness_cli" &&
       (job.errorDetails?.category === "submission_unknown" || job.errorDetails?.providerCode === "harness_text_invalid");
@@ -101,6 +120,10 @@ export function creationJobs(
           }
         : undefined,
       activityPhase: phase ?? undefined,
+      ...(liveStage ? { liveStage } : {}),
+      ...(typeof job.liveConfirmedAt === "number"
+        ? { liveConfirmedAt: job.liveConfirmedAt }
+        : {}),
       ...(delivered ? { deliveredAssetId: delivered } : {}),
       preview:
         preview ??
@@ -123,7 +146,13 @@ export function creationJobs(
                   ? tNow("errors.backend.resultHistory")
                   : tNow("errors.backend.resultCandidate")
             : phase
-              ? tNow(GENERATION_LABELS[phase])
+              ? tNow(
+                  generationLabelKey({
+                    phase,
+                    count: 1,
+                    serviceStage: liveStage,
+                  }),
+                )
               : job.phase),
       serviceTask: {
         protocol: job.inputSnapshot.model.protocol,

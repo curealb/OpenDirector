@@ -64,6 +64,7 @@ class ExecutionScheduler:
         self.ceiling = max(2, min(4, cloud))
         self.buckets = {}
         self.phases = {}
+        self.activity = {}
         self.local = {}
         self.downloads = asyncio.Semaphore(max(1, downloads))
         self.registrations = WeakValueDictionary()

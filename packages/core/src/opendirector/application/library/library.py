@@ -93,10 +93,14 @@ class Library:
         project = identifier(str(project_id))
         asset = identifier(str(asset_id))
         try:
-            stream, facts = CreationAssets(self.projects).open_media(project, asset)
-            with stream:
-                data = stream.read()
-        except ProjectError:
+            service = CreationAssets(self.projects)
+            facts = service.get(project, asset)
+            if facts.metadata.size > MAX_LIBRARY_BYTES:
+                raise ProjectError('素材超过 500 MiB 上限。', 413)
+            data = service.read_input(project, asset)
+        except ProjectError as error:
+            if error.status != 404:
+                raise
             raise ProjectError('画布素材不存在，无法加入资产。', 404) from None
         if not data:
             raise ProjectError('画布素材内容为空，无法加入资产。', 422)

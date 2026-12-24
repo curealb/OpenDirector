@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from opendirector.installation import folders
+from opendirector.workspace_directories import WorkspaceDirectories
 
 
 DEFAULTS = Path(__file__).parent / 'domain' / 'download-sources.toml'
@@ -30,7 +31,7 @@ def config_root(workspace=None):
         if 'OPENDIRECTOR_ROOT' in startup.unavailable:
             raise NotADirectoryError(startup.file('OPENDIRECTOR_ROOT'))
         workspace = startup.active.workspace.path
-    return Path(workspace) / '.opendirector' / 'local-inference'
+    return WorkspaceDirectories(Path(workspace)).inference
 
 
 @dataclass(frozen=True)

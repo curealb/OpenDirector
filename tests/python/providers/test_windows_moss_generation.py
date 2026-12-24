@@ -65,6 +65,8 @@ def check_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelera
     assert config['inputRules']['allowedKinds'] == ['text']
     assert config['inputRules']['maxImages'] == 0
     manager = CreationGeneration(store, configs)
+    published = []
+    manager.publish_activity = lambda pid, jid, activity: published.append(activity)
     host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'}, configs=configs, busy=lambda _: False)
     manager.local_engines = LocalEngines(MossEngine(manager.provider.comfy_moss.manager, host))
     requests = []
@@ -75,6 +77,10 @@ def check_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelera
         if request.url.path == '/prompt':
             graphs.append(json.loads(request.content)['prompt'])
             return httpx.Response(200, json={'prompt_id': 'job-1'})
+        if request.url.path == '/queue':
+            assert request.method == 'GET'
+            return httpx.Response(200, json={'queue_running': [],
+                                             'queue_pending': [[1, 'job-1', {}, {}, []]]})
         if request.url.path == '/history/job-1':
             assert store.snapshot(pid).jobs[-1].externalTaskId == 'job-1'
             if requests.count('/history/job-1') == 1:
@@ -118,10 +124,13 @@ def check_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelera
     assert job.adopted and job.asset.assetId == snapshot.assets[-1].id
     assert job.execution.numInferenceSteps == (4 if accelerated else 50)
     assert job.execution.guidanceScale == (1.0 if accelerated else 3.0)
-    expected = ['/prompt', '/history/job-1', '/history/job-1', '/view']
+    expected = ['/prompt', '/history/job-1', '/queue', '/history/job-1', '/view']
     if resume:
         expected.extend(['/history/job-1', '/view'])
     assert requests == expected
+    assert any(activity and activity.get('stage') == 'queued' for activity in published)
+    assert all(isinstance(activity['confirmedAt'], int) for activity in published if activity)
+    assert published[-1] is None
     graph, = graphs
     assert job.adapterParameters['memoryProfile'] == profile
     assert ('bf16' if profile == 'bf16' else 'int8') in graph['20']['inputs']['unet_name']
@@ -130,6 +139,215 @@ def check_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelera
     assert graph['30']['inputs']['text'] == 'night sky'
     assert ('imageAdapterId' in job.adapterParameters) == accelerated
     assert graph['34']['class_type'] == ('ManualSigmas' if accelerated else 'BasicScheduler')
+
+
+@pytest.mark.cpu
+def test_comfy_moss_reports_explicit_stages_and_ignores_unproven_probes(tmp_path_factory):
+    for queue_mode in ['stages', 'failed', 'malformed', 'error']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = new_project(tmp_path)
+        store, pid, session = project
+        configs = ModelConfigs(store.local.repository)
+        config = save(configs, True)
+        manager = CreationGeneration(store, configs)
+        published = []
+        manager.publish_activity = lambda pid, jid, activity: published.append(activity)
+        requests, probes = [], 0
+
+        def handle(request):
+            nonlocal probes
+            requests.append(request.url.path)
+            if request.url.path == '/prompt':
+                return httpx.Response(200, json={'prompt_id': 'job-stages'})
+            if request.url.path == '/queue':
+                probes += 1
+                if queue_mode == 'failed':
+                    return httpx.Response(503, json={'error': 'unavailable'})
+                if queue_mode == 'malformed':
+                    return httpx.Response(200, json={'queue_running': 'unknown', 'queue_pending': []})
+                return httpx.Response(200, json={
+                    'queue_running': [[1, 'job-stages', {}, {}, []]] if probes == 2 else [],
+                    'queue_pending': [[1, 'job-stages', {}, {}, []]] if probes == 1 else [],
+                })
+            if request.url.path == '/history/job-stages':
+                if queue_mode == 'error' and requests.count('/history/job-stages') == 1:
+                    return httpx.Response(200, json={'job-stages': {'status': {'status_str': 'error',
+                        'messages': [['execution_error', {'exception_message': 'fixture failure'}]]}}})
+                if requests.count('/history/job-stages') < 3:
+                    return httpx.Response(200, json={})
+                return httpx.Response(200, json={'job-stages': {'status': {'completed': True},
+                    'outputs': {'40': {'images': [{'type': 'output', 'subfolder': '', 'filename': 'result.png'}]}}}})
+            assert request.url.path == '/view'
+            return httpx.Response(200, content=png())
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+                adapter = manager.provider.comfy_moss
+                adapter.manager = SimpleNamespace(accelerated=True, memory_profile='bf16',
+                                                  client=lambda: ComfyUIClient(URL, client=http))
+                adapter.poll_interval = 0
+                request = command(project, config, prompt='night sky')
+                assert (await manager.execute(request, session=session)).status == 'accepted'
+                await settled(manager)
+                await manager.close()
+
+        asyncio.run(run())
+        snapshot = store.snapshot(pid)
+        job = snapshot.jobs[-1]
+        stages = []
+        for activity in published:
+            stage = activity.get('stage') if activity else None
+            if stage and (not stages or stages[-1] != stage):
+                stages.append(stage)
+        assert requests.count('/prompt') == 1
+        if queue_mode == 'stages':
+            assert job.status == 'succeeded'
+            assert stages == ['queued', 'running']
+            assert requests.count('/queue') == 2
+            assert any(activity and isinstance(activity.get('confirmedAt'), int) for activity in published)
+            assert published[-1] is None
+            assert job.liveStage is None and job.liveConfirmedAt is None
+        elif queue_mode in {'failed', 'malformed'}:
+            assert job.status == 'succeeded'
+            assert stages == []
+            assert requests.count('/queue') == 2
+            assert any(activity and isinstance(activity.get('confirmedAt'), int) for activity in published)
+            assert published[-1] is None
+        else:
+            assert job.status == 'failed'
+            assert stages == []
+            assert requests.count('/queue') == 0
+            assert job.errorDetails is not None
+            assert published[-1] is None
+
+
+@pytest.mark.cpu
+def test_comfy_moss_clears_stage_when_probe_loses_evidence(tmp_path):
+    project = new_project(tmp_path)
+    store, pid, session = project
+    configs = ModelConfigs(store.local.repository)
+    config = save(configs, True)
+    manager = CreationGeneration(store, configs)
+    published = []
+    manager.publish_activity = lambda pid, jid, activity: published.append(activity)
+    queue_calls = history_calls = 0
+    checked_cleared = []
+
+    def handle(request):
+        nonlocal queue_calls, history_calls
+        if request.url.path == '/prompt':
+            return httpx.Response(200, json={'prompt_id': 'job-probe'})
+        if request.url.path == '/queue':
+            queue_calls += 1
+            if queue_calls == 1:
+                return httpx.Response(200, json={'queue_running': [[1, 'job-probe', {}, {}, []]],
+                                                 'queue_pending': []})
+            if queue_calls == 2:
+                return httpx.Response(200, json={'queue_running': [], 'queue_pending': []})
+            if queue_calls == 3:
+                return httpx.Response(200, json={'queue_running': 'malformed', 'queue_pending': []})
+            return httpx.Response(200, json={'queue_running': [],
+                                             'queue_pending': [[1, 'job-probe', {}, {}, []]]})
+        if request.url.path == '/history/job-probe':
+            history_calls += 1
+            if history_calls in {3, 4}:
+                activity = next(iter(store.execution.activity.values()), {})
+                checked_cleared.append(('stage' in activity, type(activity.get('confirmedAt'))))
+            if history_calls < 5:
+                return httpx.Response(200, json={})
+            return httpx.Response(200, json={'job-probe': {'status': {'completed': True},
+                'outputs': {'40': {'images': [{'type': 'output', 'subfolder': '', 'filename': 'result.png'}]}}}})
+        assert request.url.path == '/view'
+        return httpx.Response(200, content=png())
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            adapter = manager.provider.comfy_moss
+            adapter.manager = SimpleNamespace(accelerated=True, memory_profile='bf16',
+                                              client=lambda: ComfyUIClient(URL, client=http))
+            adapter.poll_interval = 0
+            request = command(project, config, prompt='night sky')
+            assert (await manager.execute(request, session=session)).status == 'accepted'
+            await settled(manager)
+            await manager.close()
+
+    asyncio.run(run())
+    job = store.snapshot(pid).jobs[-1]
+    assert job.status == 'succeeded'
+    assert checked_cleared == [(False, int), (False, int)]
+    activities = [activity for activity in published if activity]
+    stages = [activity.get('stage') for activity in activities]
+    running_index = stages.index('running')
+    cleared_index = next(i for i in range(running_index + 1, len(stages)) if stages[i] is None)
+    assert any(stage is not None for stage in stages[cleared_index + 1:])
+    assert job.liveStage is None and job.liveConfirmedAt is None
+    assert published[-1] is None
+
+
+@pytest.mark.cpu
+def test_comfy_moss_queue_timeout_preserves_history_confirmation(tmp_path, monkeypatch):
+    project = new_project(tmp_path)
+    store, pid, session = project
+    configs = ModelConfigs(store.local.repository)
+    config = save(configs, True)
+    manager = CreationGeneration(store, configs)
+    published = []
+    manager.publish_activity = lambda pid, jid, activity: published.append(activity)
+    import opendirector.local_h3.client as client_module
+    clock = [0]
+    monkeypatch.setattr(client_module, '_now_ms', lambda: clock[0])
+    history_calls = queue_calls = 0
+
+    def handle(request):
+        nonlocal history_calls, queue_calls
+        if request.url.path == '/prompt':
+            clock[0] = 1000
+            return httpx.Response(200, json={'prompt_id': 'job-clock'})
+        if request.url.path == '/history/job-clock':
+            history_calls += 1
+            if history_calls == 1:
+                clock[0] = 2000
+                return httpx.Response(200, json={})
+            if history_calls == 2:
+                clock[0] = 63000
+                return httpx.Response(200, json={})
+            clock[0] = 65000
+            return httpx.Response(200, json={'job-clock': {'status': {'completed': True},
+                'outputs': {'40': {'images': [{'type': 'output', 'subfolder': '', 'filename': 'result.png'}]}}}})
+        if request.url.path == '/queue':
+            queue_calls += 1
+            if queue_calls == 1:
+                clock[0] = 62000
+                raise httpx.ReadTimeout('slow queue probe')
+            clock[0] = 64000
+            return httpx.Response(200, json={'queue_running': [],
+                                             'queue_pending': [[1, 'job-clock', {}, {}, []]]})
+        assert request.url.path == '/view'
+        return httpx.Response(200, content=png())
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            adapter = manager.provider.comfy_moss
+            adapter.manager = SimpleNamespace(accelerated=True, memory_profile='bf16',
+                                              client=lambda: ComfyUIClient(URL, client=http))
+            adapter.poll_interval = 0
+            request = command(project, config, prompt='night sky')
+            assert (await manager.execute(request, session=session)).status == 'accepted'
+            await settled(manager)
+            await manager.close()
+
+    asyncio.run(run())
+    job = store.snapshot(pid).jobs[-1]
+    assert job.status == 'succeeded'
+    activities = [activity for activity in published if activity]
+    assert {'confirmedAt': 2000} in activities
+    assert all(activity['confirmedAt'] in {1000, 2000, 63000, 64000, 65000}
+               for activity in activities)
+    assert sum(activity == {'confirmedAt': 2000} for activity in activities) >= 2
+    recovery = [activity for activity in activities if activity.get('stage') == 'queued']
+    assert recovery[0] == {'stage': 'queued', 'confirmedAt': 64000}
+    assert published[-1] is None
+    assert job.liveStage is None and job.liveConfirmedAt is None
 
 
 @pytest.mark.cpu

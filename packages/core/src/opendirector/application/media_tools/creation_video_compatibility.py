@@ -209,13 +209,13 @@ class CreationVideoCompatibility:
             owner.release()
 
     def _convert_and_adopt(self, task_id: UUID, project_id: UUID, item_id: UUID, source_asset_id: UUID) -> tuple[UUID, bool]:
-        stream, source_asset = self.assets.open_media(project_id, source_asset_id)
+        snapshot = self.projects.snapshot(project_id)
+        source_asset = self.assets._display_asset(snapshot, source_asset_id)
         work_root = self._task_dir(project_id)
         with TemporaryDirectory(prefix='convert-', dir=work_root) as temporary:
             temp_dir = Path(temporary)
             source_file = temp_dir / ('source' + (Path(source_asset.name).suffix or '.mkv'))
-            with stream, source_file.open('wb') as destination:
-                shutil.copyfileobj(stream, destination, length=1024 * 1024)
+            self.assets.copy_input(snapshot, source_asset, source_file)
 
             video_codec, audio_codecs = self._probe_streams(source_file)
             if video_codec not in MP4_COPY_VIDEO_CODECS:

@@ -903,3 +903,56 @@ with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client
         restored = service.record(identifier)
         assert restored['installed'] and restored['revision'] == recipe['revision']
         assert restored['snapshot'] == str(service.backend.snapshot_directory(recipe))
+
+
+def test_unusable_default_inference_logs_allow_explicit_recovery(tmp_path, monkeypatch):
+    from opendirector.installation import startup_choice
+
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    for key in ('OPENDIRECTOR_ROOT', 'OPENDIRECTOR_PROJECT_HOME', 'OPENDIRECTOR_LOCAL_MODELS_ROOT'):
+        monkeypatch.delenv(key, raising=False)
+    root = tmp_path / 'workspace'
+    logs = root / '.opendirector/local-inference/logs'
+    logs.parent.mkdir(parents=True)
+    logs.write_text('preserve')
+    other = tmp_path / 'other'
+    other.mkdir()
+    url = '/api/settings/folders'
+    key = 'OPENDIRECTOR_ROOT'
+    headers = {'X-OpenDirector-Request': '1'}
+    with TestClient(create_app(), headers=headers) as client:
+        token = client.get(url + '/unavailable').json()[key]
+        match = {'If-Match': token}
+        for path in (None, str(root)):
+            assert client.put(url, json={'key': key, 'path': path}, headers=match).status_code == 422
+        choice = {'key': key, 'path': str(other)}
+        assert client.put(url, json=choice, headers=match).is_success
+        assert client.put(url, json=choice, headers=match).status_code == 409
+    startup_choice.cache_clear()
+    with TestClient(create_app(), headers=headers) as client:
+        assert client.app.state.project_store.root == other.resolve() / 'projects'
+    assert logs.read_text() == 'preserve'
+
+
+@pytest.mark.parametrize('launcher', [False, True], ids=['desktop', 'launcher'])
+def test_inaccessible_configuration_cannot_be_fixed_by_switching_projects(tmp_path, monkeypatch, launcher):
+    from opendirector import installation
+
+    monkeypatch.setattr(installation, '_host_folders', None)
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'fixed'))
+    state = tmp_path / 'fixed' / '.opendirector'
+    state.parent.mkdir()
+    state.write_text('preserve')
+    project = tmp_path / 'project'
+    project.mkdir()
+    choice = tmp_path / 'project-location.json'
+    saved = json.dumps({'initialize': str(project)})
+    choice.write_text(saved)
+    installation.initialize_folders(installation.folders().serialize() if launcher else None)
+    with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
+        issues = client.get('/api/settings/folders/unavailable').json()
+        assert issues == {'APP_CONFIG': str(state.resolve())}
+        assert not (project / '.opendirector').exists()
+    assert choice.read_text() == saved
+    assert state.read_text() == 'preserve'

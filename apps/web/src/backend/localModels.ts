@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, json, request } from "./api.ts";
+import type { LocalH3SpacePlan } from "./localH3.ts";
 
 export type LocalAction = "deploy" | "start" | "stop" | "restart" | "remove";
 export type DeploymentState =
@@ -253,18 +254,9 @@ export function deleteWeights({ modelId, revision }: CachedWeight) {
   );
 }
 
-interface SpaceVolume {
-  volume: string;
-  runtimeBytes: number;
-  weightsBytes: number;
-  freeBytes: number;
-  requiredBytes: number;
-  deficitBytes: number;
-}
-
 export function useInstallationSpace(id: string | undefined, accelerated: boolean) {
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{ key: string; rows: SpaceVolume[] | null }>();
+  const [result, setResult] = useState<{ key: string; plan: LocalH3SpacePlan | null }>();
   const key = id ? [id, accelerated, revision].join(":") : "";
   useEffect(() => {
     if (!id) {
@@ -273,17 +265,17 @@ export function useInstallationSpace(id: string | undefined, accelerated: boolea
     }
     const controller = new AbortController();
     const { signal } = controller;
-    void request<SpaceVolume[]>(`/local-models/recipes/${encodeURIComponent(id)}/space?accelerated=${accelerated}`, {
+    void request<LocalH3SpacePlan>(`/local-models/recipes/${encodeURIComponent(id)}/space?accelerated=${accelerated}`, {
       signal, cache: "no-store",
-    }).catch(() => null).then(rows => {
-      if (!signal.aborted) setResult({ key, rows });
+    }).catch(() => null).then(plan => {
+      if (!signal.aborted) setResult({ key, plan });
     });
     return () => controller.abort();
   }, [key, id, accelerated]);
-  const rows = result?.key === key ? result.rows : undefined;
+  const plan = result?.key === key ? result.plan : undefined;
   return {
-    rows,
-    blocked: Boolean(id && (!rows || rows.some(row => row.deficitBytes > 0))),
+    plan,
+    blocked: Boolean(id && (!plan || !plan.ok)),
     recheck: () => setRevision(value => value + 1),
   };
 }

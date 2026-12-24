@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 import time
 from uuid import UUID, uuid4
@@ -252,10 +253,116 @@ def test_audit_only_write_and_read_do_not_create_or_modify_files(tmp_path):
     broken = tmp_path / 'agent-runs' / 'timing' / f'{uuid4()}.json'
     broken.write_text('{not json', encoding='utf-8')
     assert timing.read(tmp_path, UUID(broken.stem)) is None
+    unreadable = tmp_path / 'agent-runs' / 'timing' / f'{uuid4()}.json'
+    unreadable.write_bytes(b'\xff\xfe\x00')
+    assert timing.read(tmp_path, UUID(unreadable.stem)) is None
     empty = tmp_path / 'empty-project'
     empty.mkdir()
     assert timing.read(empty, uuid4()) is None
     assert not (empty / 'agent-runs').exists()
+
+
+def test_read_audit_returns_only_bounded_audit_sections(tmp_path):
+    turn = uuid4()
+    timing.write(
+        tmp_path, turn, {}, 1.0,
+        details={'contextBudget': {'bytes': 1}},
+        audit={
+            'memory': {
+                'mode': 'shadow',
+                'observations': [{
+                    'status': 'accepted',
+                    'reason': 'observation_accepted',
+                    'text': 'SENTINEL_USER_TEXT',
+                    'dataUri': 'data:image/png;base64,AAAA',
+                }],
+                'cards': [{'assetId': 'a', 'title': 'SENTINEL_USER_TEXT'}],
+                'extra': {'dataUri': 'data:image/png;base64,AAAA'},
+            },
+            'attachment': {
+                'enabled': True,
+                'reason': 'image_input_ready',
+                'candidates': [{
+                    'assetId': 'a',
+                    'status': 'selected',
+                    'reason': None,
+                    'mimeType': 'image/png',
+                    'bytes': 1,
+                    'dataUri': 'data:image/png;base64,AAAA',
+                    'title': 'SENTINEL_USER_TEXT',
+                }],
+                'selected': [{'assetId': 'a', 'dataUri': 'data:image/png;base64,AAAA'}],
+                'extra': 'SENTINEL_USER_TEXT',
+            },
+            'ignored': {'userText': 'must not be exposed'},
+        },
+    )
+    audit = timing.read_audit(tmp_path, turn)
+    assert set(audit) == {'memory', 'attachment'}
+    assert audit['memory'] == {
+        'mode': 'shadow',
+        'cardCount': 1,
+        'observations': [{'status': 'accepted', 'reason': 'observation_accepted'}],
+    }
+    assert audit['attachment'] == {
+        'enabled': True,
+        'reason': 'image_input_ready',
+        'candidates': [{'assetId': 'a', 'status': 'selected', 'mimeType': 'image/png', 'bytes': 1}],
+        'candidateCount': 1,
+    }
+    serialized = json.dumps(audit, ensure_ascii=False)
+    assert 'SENTINEL_USER_TEXT' not in serialized and 'data:image' not in serialized
+    assert 'cards' not in audit['memory'] and 'selected' not in audit['attachment']
+    assert timing.read_audit(tmp_path, uuid4()) == {}
+    empty = tmp_path / 'empty-project'
+    empty.mkdir()
+    assert timing.read_audit(empty, uuid4()) == {}
+    assert not (empty / 'agent-runs').exists()
+    broken = tmp_path / 'agent-runs' / 'timing' / f'{uuid4()}.json'
+    broken.write_text('{not json', encoding='utf-8')
+    assert timing.read_audit(tmp_path, UUID(broken.stem)) == {}
+    unreadable = tmp_path / 'agent-runs' / 'timing' / f'{uuid4()}.json'
+    unreadable.write_bytes(b'\xff\xfe\x00')
+    assert timing.read_audit(tmp_path, UUID(unreadable.stem)) == {}
+    outside = tmp_path / 'agent-runs' / 'outside.json'
+    outside.write_text(json.dumps({'memory': {'mode': 'shadow'}}), encoding='utf-8')
+    assert timing.read_audit(tmp_path, '../outside') == {}
+
+    big = tmp_path / 'big'
+    big.mkdir()
+    big_turn = uuid4()
+    path = timing.write(big, big_turn, {}, 1.0, audit={'memory': {'mode': 'shadow'}})
+    raw = json.loads(path.read_text(encoding='utf-8'))
+    raw['memory']['cards'] = [{'assetId': f'a{index}', 'title': 'SENTINEL_USER_TEXT'} for index in range(1000)]
+    raw['memory']['observations'] = [{
+        'status': 'accepted',
+        'reason': 'observation_accepted',
+        'assetRef': {'assetId': f'a{index}'},
+        'text': 'SENTINEL_USER_TEXT',
+    } for index in range(1000)]
+    raw['memory']['raw'] = 'y' * 100000
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    bounded = timing.read_audit(big, big_turn)
+    assert 'cards' not in bounded['memory'] and 'raw' not in bounded['memory']
+    assert len(bounded['memory']['observations']) <= timing._MAX_AUDIT_ITEMS
+    assert bounded['memory']['truncated'] is True
+    assert len(json.dumps({'memory': bounded.get('memory')}, ensure_ascii=False,
+                          separators=(',', ':')).encode('utf-8')) <= timing.AUDIT_MAX_BYTES
+    assert 'SENTINEL_USER_TEXT' not in json.dumps(bounded)
+
+
+def test_read_audit_reads_the_canonical_uuid_file_without_listing_history(tmp_path, monkeypatch):
+    turn = uuid4()
+    timing.write(tmp_path, turn, {}, 1.0, audit={'memory': {'mode': 'shadow'}})
+    for _ in range(32):
+        timing.write(tmp_path, uuid4(), {}, 1.0, audit={'memory': {'mode': 'shadow'}})
+
+    def fail(self):
+        raise AssertionError('timing directory was listed')
+
+    monkeypatch.setattr(Path, 'iterdir', fail)
+    assert timing.read_audit(tmp_path, turn) == {'memory': {'mode': 'shadow'}}
+    assert timing.read_audit(tmp_path, str(turn).upper()) == {}
 
 
 def test_oversized_audit_is_bounded_and_never_keeps_raw_bytes(tmp_path):

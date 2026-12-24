@@ -266,6 +266,8 @@ For a local edit, open **Project assets** in the toolbar below the chat input. S
 
 For assistants that support **Ask**, select it in the composer. Open a question to choose an option or type your own answer. After deferring a question, you can keep drafting a message and reopen any question that is still pending. Sending a new message in **Ask** mode invalidates the previous question for the current task.
 
+If you reload the same tab after your answer is saved while the reply is still streaming, the assistant continues once when the reply finishes. **Stop** keeps your answer for manual continuation. A plan awaiting confirmation uses the asset versions you reviewed. If a reference changes or is deleted, select the inputs again and send a new request.
+
 In **Auto**, ordinary progress plans run under the existing permissions without a confirmation card. To review a plan after answering a question, switch to **Ask** and send your revision request. Check the current version and its steps, then choose **Confirm and execute**. Review-only plans and preview windows have no execution controls. After an interruption, check the saved results before retrying.
 
 If a step fails, choose **Adjust plan**. For previous writes, choose **Keep result** for an unchanged step or **Run again** to repeat it. Repeating a step can duplicate changes or incur charges. Saving a revised plan requires a new confirmation before execution.

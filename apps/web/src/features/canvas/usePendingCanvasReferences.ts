@@ -3,6 +3,7 @@ import type { CanvasNode } from "../providers/model.ts";
 import {
   pendingCanvasReferences,
   samePendingReferences,
+  suppressProgrammaticPendingReferences,
   type PendingCanvasReference,
 } from "./pendingCanvasReferences.ts";
 
@@ -17,6 +18,10 @@ export function usePendingCanvasReferences(
   open: boolean,
   selectedNodes: readonly CanvasNode[],
   selectionRequest: number,
+  selectionSuppressed: {
+    projectId: string;
+    nodeIds: readonly string[];
+  } | null = null,
 ) {
   const [pending, setPending] = useState<PendingSelection | null>(null);
   const latest = useRef(pending);
@@ -25,6 +30,7 @@ export function usePendingCanvasReferences(
     open: false,
     selection: "",
     request: 0,
+    suppression: "",
   });
   const suppressed = useRef(false);
   const cancel = useCallback(() => {
@@ -39,6 +45,9 @@ export function usePendingCanvasReferences(
     [cancel],
   );
   const selection = JSON.stringify(selectedNodes.map((node) => node.id).sort());
+  const suppressionKey = selectionSuppressed
+    ? `${selectionSuppressed.projectId}:${selectionSuppressed.nodeIds.join(",")}`
+    : "";
   useEffect(() => {
     const before = previous.current;
     previous.current = {
@@ -46,6 +55,7 @@ export function usePendingCanvasReferences(
       open,
       selection,
       request: selectionRequest,
+      suppression: suppressionKey,
     };
     if (before.projectId !== projectId || !open || !before.open || before.request !== selectionRequest)
       suppressed.current = false;
@@ -53,12 +63,21 @@ export function usePendingCanvasReferences(
       cancel();
       return;
     }
-    const items = pendingCanvasReferences(selectedNodes);
+    const items = suppressProgrammaticPendingReferences(
+      pendingCanvasReferences(selectedNodes),
+      projectId,
+      selectionSuppressed,
+    );
+    if (!items.length) {
+      cancel();
+      return;
+    }
     const changed =
       before.projectId !== projectId ||
       !before.open ||
       before.selection !== selection ||
-      before.request !== selectionRequest;
+      before.request !== selectionRequest ||
+      before.suppression !== suppressionKey;
     const refreshed =
       latest.current && !samePendingReferences(latest.current.items, items);
     if (!suppressed.current && (changed || refreshed)) {
@@ -66,7 +85,7 @@ export function usePendingCanvasReferences(
       latest.current = value;
       setPending(value);
     }
-  }, [projectId, open, selection, selectionRequest, selectedNodes, cancel]);
+  }, [projectId, open, selection, selectionRequest, suppressionKey, selectedNodes, selectionSuppressed, cancel]);
   useEffect(() => {
     function outside(event: PointerEvent) {
       if (!(event.target instanceof Element)) return;

@@ -85,19 +85,39 @@
 }
 .cw-generating-caption {
   position: absolute;
-  bottom: 16px;
+  bottom: 12px;
   left: 12px;
   right: 12px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   color: #f0f0f6;
   font-family: inherit;
   font-size: 11px;
   line-height: 1.5;
   text-shadow: 0 1px 6px #000b;
+}
+.cw-generating-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+.cw-generating-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: 0.86;
+}
+.cw-generating-liveness-stale {
+  color: #ffd9a8;
 }
 .cw-generating-indicator {
   width: 5px;

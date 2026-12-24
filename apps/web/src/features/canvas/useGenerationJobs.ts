@@ -10,6 +10,7 @@ import {
   applyCreationPreview,
   creationJobPreview,
   creationJobs,
+  generationProjectionNeedsRefresh,
 } from "../../backend/creationJobs.ts";
 import { abortable } from "../../backend/resilientRead.ts";
 import { toolHistoryJobs } from "../../backend/tools.ts";
@@ -27,6 +28,7 @@ export function useGenerationJobs(
   const [revision, setRevision] = useState(0);
   const cacheCursors = useRef(new Map<string, number>());
   const cacheLocales = useRef(new Map<string, string>());
+  const cacheLiveRevisions = useRef(new Map<string, number>());
   const reads = useRef(new Map<string, number>());
   const previews = useRef(new Map<string, Promise<void>>());
   const error = useRef(onError);
@@ -37,15 +39,23 @@ export function useGenerationJobs(
       if (!connected) return cache.current.get(documentId) ?? [];
       const token = (reads.current.get(documentId) ?? 0) + 1;
       reads.current.set(documentId, token);
-      const snapshot = creationClient(documentId).generationSnapshot();
+      const client = creationClient(documentId);
+      const snapshot = client.generationSnapshot();
+      const liveRevision = client.generationRevision();
       const publish = (next: GenerationJob[]) => {
         cache.current.set(documentId, next);
         setRevision((n) => n + 1);
       };
       if (
         snapshot &&
-        (snapshot.eventCursor > (cacheCursors.current.get(documentId) ?? -1) ||
-          cacheLocales.current.get(documentId) !== locale)
+        generationProjectionNeedsRefresh(
+          snapshot.eventCursor,
+          cacheCursors.current.get(documentId),
+          locale,
+          cacheLocales.current.get(documentId),
+          liveRevision,
+          cacheLiveRevisions.current.get(documentId),
+        )
       ) {
         const current = cache.current.get(documentId) ?? [];
         publish([
@@ -56,6 +66,7 @@ export function useGenerationJobs(
         // Messages are a local projection. A language change must refresh them
         // even when the persisted project has no new execution events.
         cacheLocales.current.set(documentId, locale);
+        cacheLiveRevisions.current.set(documentId, liveRevision);
       }
       // Each preview hydrates independently. Late files only patch matching
       // preview identities, never status, phase, adoption or cancellation.
@@ -113,21 +124,25 @@ export function useGenerationJobs(
     let active = true;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = creationClient(documentId).listen(() => {
+    const client = creationClient(documentId);
+    const unsubscribe = client.listen(() => {
       void readJobs(controller.signal).catch(
         (reason) => active && error.current(String(reason)),
       );
     });
-    const stopPhases = creationClient(documentId).listenJobPhase(() => {
-      const snapshot = creationClient(documentId).generationSnapshot();
+    const publishLive = () => {
+      const snapshot = client.generationSnapshot();
       if (!active || !connected || !snapshot) return;
       const current = cache.current.get(documentId) ?? [];
       cache.current.set(documentId, [
         ...creationJobs(snapshot, current),
         ...current.filter((job) => job.tool),
       ]);
+      cacheLiveRevisions.current.set(documentId, client.generationRevision());
       setRevision((n) => n + 1);
-    });
+    };
+    const stopPhases = client.listenJobPhase(publishLive);
+    const stopActivities = client.listenJobActivity(publishLive);
     const poll = async () => {
       try {
         await readJobs(controller.signal);
@@ -143,6 +158,7 @@ export function useGenerationJobs(
       clearTimeout(timer);
       unsubscribe?.();
       stopPhases();
+      stopActivities();
     };
   }, [readJobs, connected]);
   const setJobs = useCallback(

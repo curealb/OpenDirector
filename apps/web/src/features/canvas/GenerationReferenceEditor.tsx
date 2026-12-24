@@ -54,7 +54,7 @@ export interface GenerationReferenceControls {
 export interface GenerationReferenceHandle {
   promptContent: () => ReferenceContent | null;
   replacePrompt: (content: ReferenceContent) => boolean;
-  focusPrompt: () => void;
+  focusPrompt: () => boolean;
   addFrame: (option: MentionOption, field: FrameField) => void;
   openPicker: () => void;
   openUpload: () => void;
@@ -388,7 +388,7 @@ export function GenerationReferenceEditor({
   useImperativeHandle(pickerRef, () => ({
     promptContent: () => uploading ? null : latestContent.current,
     replacePrompt: (content) => editor.current?.replace(content) ?? false,
-    focusPrompt: () => editor.current?.focus(),
+    focusPrompt: () => editor.current?.focus() ?? false,
     addFrame: (option, field) => {
       if (runningRef.current || uploadingRef.current) return;
       framePick.current[field]?.abort();

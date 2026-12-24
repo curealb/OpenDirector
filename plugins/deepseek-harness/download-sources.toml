@@ -2,7 +2,7 @@ version = 1
 
 [policy]
 mode = "auto"
-probe_timeout_ms = 3000
+probe_timeout_ms = 6000
 cooldown_seconds = 600
 
 [sources.pypi]

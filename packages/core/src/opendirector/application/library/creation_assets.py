@@ -23,13 +23,14 @@ from opendirector.domain.library.url_import import url_import_error
 from opendirector.media.downloads import download_video, validate_url, video_filename
 from opendirector.media.processing import open_image, png
 from opendirector.ports.files import (
-    AssetFileWrite, CHUNK_BYTES, MAX_CREATION_TEXT_BYTES, copy_verified_asset, stream_identity,
+    AssetFileWrite, CHUNK_BYTES, MAX_CREATION_TEXT_BYTES, copy_verified_asset, file_signature, stream_identity,
 )
 from opendirector.ports.gateway import gateway
 
 
 VIDEO_THUMBNAIL_TIMEOUT = 30
 VIDEO_THUMBNAIL_COPY_LIMIT = 16 * 1024 * 1024
+MAX_IN_MEMORY_INPUT_BYTES = 512 * 1024 * 1024
 VIDEO_THUMBNAIL_RUNTIME_ERROR = (
     '当前运行环境缺少生成视频缩略图所需的 FFmpeg 或图像编码能力，请安装完整版 FFmpeg 后重试。'
 )
@@ -52,6 +53,10 @@ def _is_missing_ffmpeg_encoder(stderr: bytes | str | None, encoder: str) -> bool
     )
 
 
+class _MissingMedia(ProjectError):
+    """Only absence, never a failed integrity check, permits original resolution."""
+
+
 class CreationAssets:
     def __init__(self, projects):
         self.projects = projects
@@ -59,6 +64,7 @@ class CreationAssets:
         self._verified = OrderedDict()
         self._verification_lock = Lock()
         self._thumbnails = OrderedDict()
+        self._prepared = {}
 
     def stage_copy(self, project_id, handle, session, source_project_id, source_asset_id, fingerprint=None):
         """Stage another project's verified asset as an upload; its bytes never leave the server.
@@ -68,15 +74,15 @@ class CreationAssets:
         A caller that already holds the bytes passes their fingerprint, so a
         changed source is refused instead of copied.
         """
-        stream, asset = self.open_media(source_project_id, source_asset_id)
+        stream, asset = self.open_media(source_project_id, source_asset_id, purpose='copy')
         with stream:
             if fingerprint is not None and fingerprint != asset.fingerprint:
                 raise ProjectError('来源素材已变化。', 409)
             writer = self.uploads.begin(project_id, handle, session, asset.name, expected_kind=asset.kind)
             try:
-                while chunk := stream.read(1024 * 1024):
+                while chunk := stream.read(CHUNK_BYTES):
                     writer.write(chunk)
-                return writer.finish()
+                return writer.finish(expected_asset=asset)
             finally:
                 writer.abort()
 
@@ -108,7 +114,83 @@ class CreationAssets:
             raise url_import_error('url_import_cancelled')
         return staged
 
+    def prepare_references(self, snapshot, asset_ids):
+        """Only used on a command-local service, before acquiring the publication lock."""
+        bindings = self.projects.media_bindings
+        path, _ = self.projects._published_manifest(snapshot.project.id)
+        for asset in snapshot.assets:
+            if asset.id not in asset_ids or os.path.lexists(path / asset.path):
+                continue
+            try:
+                command_id = self.projects.linked_command_id(asset)
+                if not command_id:
+                    continue
+                if not bindings:
+                    raise ProjectError('请在本机重新关联原件。', 409, code='source_unbound')
+                with bindings.open_media(asset, command_id, purpose='display') as stream:
+                    self._prepared[asset.id] = (asset, command_id, stream.binding_version)
+            except ProjectError as error:
+                self._prepared[asset.id] = error
+            except OSError:
+                self._prepared[asset.id] = ProjectError('无法读取原件，请检查存储设备或重试。', 409, code='storage_unavailable')
+
+    def read_input(self, project_id, asset_id, *, snapshot=None, max_bytes=MAX_IN_MEMORY_INPUT_BYTES):
+        """For local consumers whose existing interface requires bytes."""
+        current = self._asset(snapshot, asset_id) if snapshot is not None else self.get(project_id, asset_id)
+        if max_bytes is not None and current.metadata.size > max_bytes:
+            raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+        stream, asset = self.open_media(project_id, asset_id, snapshot=snapshot, purpose='copy')
+        with stream:
+            if not hasattr(stream, 'binding_version'):
+                if max_bytes is not None:
+                    data = stream.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+                    return data
+                return stream.read()
+            if max_bytes is not None and asset.metadata.size > max_bytes:
+                raise ProjectError('原件体积超过当前操作内存上限，请先裁切或使用流式工具。', 413, code='media_too_large')
+            output = BytesIO()
+            self.copy_stream(stream, asset, output)
+            return output.getvalue()
+
+    @staticmethod
+    def copy_stream(stream, asset, destination):
+        if not hasattr(stream, 'binding_version'):
+            shutil.copyfileobj(stream, destination, length=CHUNK_BYTES)
+            return
+        copy_verified_asset(iter(lambda: stream.read(CHUNK_BYTES), b''), destination,
+                            size=asset.metadata.size, fingerprint=asset.fingerprint)
+
+    def copy_input(self, snapshot, asset, path, *, for_publication=False):
+        """Freeze an input into an existing tool workspace, checking the exact bytes used."""
+        stream, _ = self.open_media(asset.projectId, asset.id, snapshot=snapshot, purpose='copy')
+        with stream, path.open('wb') as destination:
+            self.copy_stream(stream, asset, destination)
+            if for_publication and hasattr(stream, 'binding_version'):
+                destination.flush()
+                os.fsync(destination.fileno())
+                self._prepared[asset.id] = (asset, stream.command_id, stream.binding_version)
+
+    def check_prepared(self, snapshot):
+        for asset_id in self._prepared:
+            self.reference_available(snapshot.project.id, asset_id, snapshot=snapshot)
+
+    def require_managed_output(self, snapshot, asset):
+        stream, _ = self.open_media(asset.projectId, asset.id, snapshot=snapshot)
+        stream.close()
+
     def reference_available(self, project_id, asset_id, *, snapshot=None):
+        prepared = self._prepared.get(asset_id)
+        if prepared is not None:
+            if isinstance(prepared, Exception):
+                raise prepared
+            verified, command_id, version = prepared
+            current = self._asset(snapshot, asset_id) if snapshot is not None else self.get(project_id, asset_id)
+            if (verified != current or self.projects.linked_command_id(current) != command_id
+                    or not self.projects.media_bindings.matches(current, command_id, version)):
+                raise ProjectError('素材绑定已变化，请重新读取。', 409, code='source_unbound')
+            return current
         stream, asset = self.open_media(project_id, asset_id, snapshot=snapshot)
         return self.check_reference_media(stream, asset)
 
@@ -312,7 +394,7 @@ class CreationAssets:
                 raise ProjectError(contract_text('asset_not_readable'), code='asset_not_readable')
             return stream.read().decode('utf-8-sig')
 
-    def open_media(self, project_id, asset_id, *, snapshot=None, revision=None):
+    def open_media(self, project_id, asset_id, *, snapshot=None, revision=None, purpose='managed'):
         """Pin and verify bytes against a checked, immutable snapshot.
 
         Trusted queries may reuse a snapshot verified earlier in the same read.
@@ -322,7 +404,7 @@ class CreationAssets:
         if snapshot is not None:
             if snapshot.project.id != UUID(str(project_id)):
                 raise ProjectError('素材读取快照不属于当前工程。', 409)
-            return self.snapshot_media_reader(snapshot)(asset_id)
+            return self.snapshot_media_reader(snapshot, purpose=purpose)(asset_id)
         path, manifest = self.projects._published_manifest(project_id)
         record, validated = self.projects._current_record(None, project_id, path, manifest)
         if not validated:
@@ -335,7 +417,7 @@ class CreationAssets:
                 raise ProjectError(f'找不到素材 {asset.id} 的版本 {revision}。', 404,
                                    code='asset_revision_unavailable')
             asset = historic
-        return self._open_verified(project_id, path, asset)
+        return self._open_verified(project_id, path, asset, purpose=purpose)
 
     @classmethod
     def _display_asset(cls, snapshot, asset_id):
@@ -344,19 +426,35 @@ class CreationAssets:
         except ContractError:
             raise ProjectError('素材不在当前工程中。', 404) from None
 
-    def _open_verified(self, project_id, path, asset):
+    def _original(self, asset, missing, purpose):
+        if purpose == 'managed':
+            raise missing
+        command_id = self.projects.linked_command_id(asset)
+        if not command_id:
+            raise missing
+        bindings = self.projects.media_bindings
+        if not bindings:
+            raise ProjectError('请在本机重新关联原件。', 409, code='source_unbound')
+        return bindings.open_media(asset, command_id, purpose=purpose), asset
+
+    def _open_verified(self, project_id, path, asset, *, purpose='display'):
         # A rename can move the project while its immutable history is read.
         # Retry path resolution only if the file has actually moved.
         try:
             stream = self._pin_asset_file(path, asset)
-        except (OSError, ProjectError):
+        except (OSError, ProjectError) as error:
             current_path, _ = self.projects._published_manifest(project_id)
             if current_path == path:
+                if isinstance(error, _MissingMedia):
+                    return self._original(asset, error, purpose)
                 raise
-            stream = self._pin_asset_file(current_path, asset)
+            try:
+                stream = self._pin_asset_file(current_path, asset)
+            except _MissingMedia as missing:
+                return self._original(asset, missing, purpose)
         return self._verify_media(stream, asset)
 
-    def snapshot_media_reader(self, snapshot, *, resolved_path=None):
+    def snapshot_media_reader(self, snapshot, *, resolved_path=None, purpose='managed'):
         """Resolve the project directory once for a batch of display reads."""
         path = resolved_path
         if path is None:
@@ -368,26 +466,51 @@ class CreationAssets:
             asset = assets.get(UUID(str(asset_id)))
             if asset is None:
                 raise ProjectError('素材不在当前工程中。', 404)
-            stream = self._open_asset_file(folder, asset)
+            try:
+                stream = self._open_asset_file(folder, asset)
+            except _MissingMedia as missing:
+                return self._original(asset, missing, purpose)
             return self._verify_media(stream, asset)
 
         return read
 
+    def snapshot_availability(self, snapshot, *, resolved_path=None, reference=False):
+        """Keep managed verification, but never start an external hash from a listing."""
+        read = self.snapshot_media_reader(snapshot, resolved_path=resolved_path)
+
+        def check(asset):
+            try:
+                stream, checked = read(asset.id)
+            except _MissingMedia:
+                bindings = self.projects.media_bindings
+                command_id = self.projects.linked_command_id(asset)
+                if bindings and command_id and bindings.present(asset, command_id):
+                    return asset
+                raise
+            if reference:
+                return self.check_reference_media(stream, checked)
+            stream.close()
+            return checked
+
+        return check
+
     def media_file_present(self, path, asset):
         """Cheap advisory availability for the video comparison listing."""
-        with self._pin_asset_file(path, asset) as stream:
-            return os.fstat(stream.fileno()).st_size == asset.metadata.size
+        try:
+            with self._pin_asset_file(path, asset) as stream:
+                return os.fstat(stream.fileno()).st_size == asset.metadata.size
+        except _MissingMedia:
+            bindings = self.projects.media_bindings
+            command_id = self.projects.linked_command_id(asset)
+            return bool(bindings and command_id and bindings.present(asset, command_id))
 
     def _verify_media(self, stream, asset):
         try:
-            def signature():
-                stat = os.fstat(stream.fileno())
-                return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-            before = signature()
+            before = file_signature(stream)
             key = (asset.projectId, asset.id, asset.fingerprint, before)
             with self._verification_lock:
                 verified = key in self._verified
-            if not verified and (stream_identity(stream) != (asset.fingerprint, asset.metadata.size) or signature() != before):
+            if not verified and (stream_identity(stream) != (asset.fingerprint, asset.metadata.size) or file_signature(stream) != before):
                 raise ProjectError('素材文件内容已变化，已阻止返回错误媒体。', 409, code='storage_unavailable')
             with self._verification_lock:
                 self._verified[key] = True
@@ -411,9 +534,10 @@ class CreationAssets:
         try:
             return os.fdopen(os.open(file, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)), 'rb')
         except FileNotFoundError:
-            raise ProjectError('素材文件缺失，元信息与历史已保留，请恢复文件。', 409, code='storage_unavailable') from None
+            raise _MissingMedia('素材文件缺失，元信息与历史已保留，请恢复文件。', 409, code='storage_unavailable') from None
+
     def download_execution_file(self, project_id, request: AssetDownloadFile, *, execution_directory):
-        stream, asset = self.open_media(project_id, request.assetId, revision=request.revision)
+        stream, asset = self.open_media(project_id, request.assetId, revision=request.revision, purpose='copy')
         message = f'输出文件已存在，请选择新路径：{request.path}'
         try:
             with stream, contextlib.ExitStack() as destination:
@@ -430,7 +554,7 @@ class CreationAssets:
                                     path=request.path).model_dump(mode='json')
 
     def preview(self, project_id: UUID, asset_id: UUID, target: Path) -> dict:
-        stream, asset = self.open_media(project_id, asset_id)
+        stream, asset = self.open_media(project_id, asset_id, purpose='display')
         with stream:
             target = gateway().directory(target)
             target.mkdir(parents=True, exist_ok=True)
@@ -453,11 +577,21 @@ class CreationAssets:
                     mime = 'audio/wav'
                 try:
                     with TemporaryDirectory(prefix='source-', dir=target) as temporary:
-                        source = Path(temporary) / 'media'
-                        with source.open('wb') as destination:
-                            shutil.copyfileobj(stream, destination, length=1024 * 1024)
-                        subprocess.run([*command[:5], '-i', str(source), *command[5:], str(output)],
-                            capture_output=True, check=True, timeout=30)
+                        if hasattr(stream, 'binding_version'):
+                            rendered = Path(temporary) / output.name
+                            protocol, source = self._ffmpeg_input()
+                            stream.check()
+                            subprocess.run([*command[:5], '-protocol_whitelist', protocol, '-i', source,
+                                            *command[5:], str(rendered)], stdin=stream,
+                                           capture_output=True, check=True, timeout=30)
+                            stream.check()
+                            rendered.replace(output)
+                        else:
+                            source = Path(temporary) / 'media'
+                            with source.open('wb') as destination:
+                                shutil.copyfileobj(stream, destination, length=CHUNK_BYTES)
+                            subprocess.run([*command[:5], '-i', str(source), *command[5:], str(output)],
+                                capture_output=True, check=True, timeout=30)
                 except (OSError, subprocess.SubprocessError) as error:
                     raise ProjectError('无法生成素材预览。', 422) from error
             elif asset.kind == 'text':
@@ -471,7 +605,7 @@ class CreationAssets:
 
     def browser_image(self, project_id, asset_id, *, known_fingerprint=None):
         """Original-sized display bytes, or None when the verified source is unchanged."""
-        stream, asset = self.open_media(project_id, asset_id)
+        stream, asset = self.open_media(project_id, asset_id, purpose='display')
         with stream:
             if asset.metadata.mimeType not in {'image/heic', 'image/heif'}:
                 raise ProjectError('该素材类型不支持预览。', 422, code='asset_preview_unsupported')
@@ -481,7 +615,7 @@ class CreationAssets:
 
     def thumbnail(self, project_id, asset_id):
         """A bounded, disposable image or video preview of verified bytes."""
-        return self._thumbnail(*self.open_media(project_id, asset_id))
+        return self._thumbnail(*self.open_media(project_id, asset_id, purpose='display'))
 
     def canvas_thumbnail(self, project_id, asset_id):
         """Display the verified current poster without waiting for ancestor replay."""
@@ -518,6 +652,10 @@ class CreationAssets:
                 while len(self._thumbnails) > 64:
                     self._thumbnails.popitem(last=False)
             return value, asset
+
+    @staticmethod
+    def _ffmpeg_input():
+        return ('fd', 'fd:') if os.name == 'nt' else ('file', '/dev/fd/0')
 
     @staticmethod
     def _encode_thumbnail_webp(frame: bytes) -> bytes:
@@ -557,6 +695,11 @@ class CreationAssets:
 
         def extract(encoder_name, encoder_options):
             stream.seek(0)
+            if hasattr(stream, 'binding_version'):
+                stream.check()
+                content = render(*cls._ffmpeg_input(), encoder_options, stream)
+                stream.check()
+                return content
             if os.name != 'nt':
                 return render('file', '/dev/fd/0', encoder_options, stream)
             try:

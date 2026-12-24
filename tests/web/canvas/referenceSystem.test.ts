@@ -41,6 +41,7 @@ import {
   pendingReferenceInsertion,
   samePendingReferences,
   sameStagedPendingReferences,
+  suppressProgrammaticPendingReferences,
   unreferencedPendingItems,
 } from "../../../apps/web/src/features/canvas/pendingCanvasReferences.ts";
 import {
@@ -817,7 +818,6 @@ test("Reference Mentions — asset labels collapse repeated media extensions but
       "@视频 ",
     );
   }
-  // upstream references exclude blank/missing/timeline nodes and include subjects
   {
     const image = createNode("image", undefined, {
       title: "图片一",
@@ -837,22 +837,32 @@ test("Reference Mentions — asset labels collapse repeated media extensions but
       src: "missing",
       assetState: "missing",
     });
+    const blank = createNode("video", undefined, { title: "空白视频" });
     const options = nodeMentionOptions(
       [
         image,
         subject,
         text,
         missing,
-        createNode("video"),
+        blank,
         createNode("timeline"),
       ],
       (node) => (node.type === "text" ? "模型不支持" : null),
     );
     assert.deepEqual(
       options.map((option) => option.kind),
-      ["image", "subject", "text"],
+      ["image", "subject", "text", "video"],
     );
     assert.equal(options[1]!.thumbnail, image.data.src);
+    assert.equal(options[2]!.disabledReason, "模型不支持");
+    assert.match(options[3]!.disabledReason!, /尚无已保存/);
+    const imageBlank = createNode("image", undefined, { title: "空白图片" });
+    assert.match(
+      nodeMentionOptions([imageBlank])[0]!.disabledReason!,
+      /尚无已保存/,
+    );
+    imageBlank.data.src = "data:image/png;base64,AA==";
+    assert.equal(nodeMentionOptions([imageBlank])[0]!.disabledReason, null);
     assert.deepEqual(mentionCategories(options), ["all", "image", "subject"]);
     assert.deepEqual(mentionCategories([]), ["all"]);
   }
@@ -1027,12 +1037,14 @@ test("Reference Mentions — connected picker priority follows live generation i
     );
     assert.deepEqual(
       choices.map((choice) => choice.id),
-      [`node:${live.id}`, `node:${pinned.id}`, `node:${history.id}`],
+      [`node:${live.id}`, `node:${pinned.id}`, `node:${history.id}`, `node:${target.id}`],
     );
-    assert.equal(new Set(choices.map((choice) => choice.id)).size, 3);
+    assert.equal(new Set(choices.map((choice) => choice.id)).size, 4);
     assert.equal(choices[0]!.connected, true);
     assert.equal(choices[1]!.connected, undefined);
     assert.equal(choices[2]!.connected, undefined);
+    assert.equal(choices[3]!.connected, undefined);
+    assert.match(choices[3]!.disabledReason!, /尚无已保存/);
     assert.equal(choices[0]!.detail, "图片 · 画布素材");
     assert.equal(choices[1]!.detail, "图片 · 画布素材");
     assert.equal(choices[2]!.detail, "图片 · 画布素材");
@@ -1366,6 +1378,50 @@ test("Pending Canvas References — createNode / pendingCanvasReferences", () =>
     );
     assert.equal(staged.length, 2);
   }
+});
+
+test("programmatic first-run selection stays suppressed across publication and chat opening until explicitly selected", () => {
+  const node = createNode("image", undefined, { title: "空白图片" });
+  const suppression = { projectId: "project-1", nodeIds: [node.id] };
+  assert.deepEqual(
+    suppressProgrammaticPendingReferences(
+      pendingCanvasReferences([]),
+      "project-1",
+      suppression,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    suppressProgrammaticPendingReferences(
+      pendingCanvasReferences([node]),
+      "project-1",
+      suppression,
+    ),
+    [],
+  );
+  assert.match(
+    suppressProgrammaticPendingReferences(
+      pendingCanvasReferences([node]),
+      "project-2",
+      suppression,
+    )[0]!.error!,
+    /尚无已保存/,
+  );
+  const released = suppressProgrammaticPendingReferences(
+    pendingCanvasReferences([node]),
+    "project-1",
+    null,
+  );
+  assert.match(released[0]!.error!, /尚无已保存/);
+  const mixed = createNode("image", undefined, { title: "已有素材", src: "fixture" });
+  assert.deepEqual(
+    suppressProgrammaticPendingReferences(
+      pendingCanvasReferences([node, mixed]),
+      "project-1",
+      suppression,
+    ).map((item) => item.nodeId),
+    [mixed.id],
+  );
 });
 
 test("a mixed selection stays fresh while its referenced item is already in the draft", () => {

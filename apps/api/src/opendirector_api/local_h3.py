@@ -42,7 +42,9 @@ def _translate(error: Exception) -> ProjectError:
 
 
 def _selected(value: str | None) -> list[str] | None:
-    return [item for item in value.split(',') if item] if value else None
+    if value is None:
+        return None
+    return [item for item in value.split(',') if item]
 
 
 def _record_failure(manager, error: Exception) -> None:

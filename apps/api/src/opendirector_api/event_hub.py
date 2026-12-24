@@ -24,6 +24,7 @@ class ProjectSubscription:
     assistant_runs: Any = _UNSET
     changed_conversations: set[str] = field(default_factory=set)
     job_phases: dict[str, str | None] = field(default_factory=dict)
+    job_activity: dict[str, dict | None] = field(default_factory=dict)
     project_deleted: bool = False
 
     def notify(self) -> None:
@@ -42,6 +43,7 @@ class ProjectEventHub:
         self._lock = threading.Lock()
         self._subscribers: dict[str, set[ProjectSubscription]] = {}
         self._job_phases: dict[str, dict[str, str | None]] = {}
+        self._job_activity: dict[str, dict[str, dict]] = {}
         self._assistant_runs: dict[str, dict[str, Any]] = {}
 
     @staticmethod
@@ -66,6 +68,10 @@ class ProjectEventHub:
     def snapshot_job_phases(self, project_id: UUID | str) -> dict[str, str | None]:
         with self._lock:
             return dict(self._job_phases.get(self._key(project_id), {}))
+
+    def snapshot_job_activity(self, project_id: UUID | str) -> dict[str, dict]:
+        with self._lock:
+            return {jid: dict(value) for jid, value in self._job_activity.get(self._key(project_id), {}).items()}
 
     def snapshot_assistant_runs(self, project_id: UUID | str) -> dict[str, Any]:
         with self._lock:
@@ -110,16 +116,30 @@ class ProjectEventHub:
                 sub.job_phases[jid] = phase
                 sub.notify()
 
+    def publish_job_activity(self, project_id: UUID | str, job_id: UUID | str, activity: dict | None) -> None:
+        key = self._key(project_id)
+        jid = str(job_id)
+        with self._lock:
+            activities = self._job_activity.setdefault(key, {})
+            if activity is None:
+                activities.pop(jid, None)
+            else:
+                activities[jid] = dict(activity)
+            for sub in self._subscribers.get(key, ()):
+                sub.job_activity[jid] = dict(activity) if activity is not None else None
+                sub.notify()
+
     def publish_project_deleted(self, project_id: UUID | str) -> None:
         key = self._key(project_id)
         with self._lock:
             self._job_phases.pop(key, None)
+            self._job_activity.pop(key, None)
             self._assistant_runs.pop(key, None)
             for sub in self._subscribers.get(key, ()):
                 sub.project_deleted = True
                 sub.notify()
 
-    def drain(self, sub: ProjectSubscription) -> tuple[bool, bool, Any, dict[str, str | None], bool]:
+    def drain(self, sub: ProjectSubscription) -> tuple[bool, bool, Any, dict[str, str | None], dict[str, dict | None], bool]:
         with self._lock:
             commit_dirty = sub.commit_dirty
             edit_session_dirty = sub.edit_session_dirty
@@ -128,15 +148,17 @@ class ProjectEventHub:
                 assistant_runs['changedConversationIds'] = sorted(sub.changed_conversations)
                 sub.changed_conversations.clear()
             job_phases = dict(sub.job_phases)
+            job_activity = {jid: dict(value) if value is not None else None for jid, value in sub.job_activity.items()}
             project_deleted = sub.project_deleted
             sub.commit_dirty = False
             sub.edit_session_dirty = False
             sub.assistant_runs = _UNSET
             sub.job_phases.clear()
+            sub.job_activity.clear()
             sub.project_deleted = False
             sub.wake_pending = False
             sub.wake.clear()
-        return commit_dirty, edit_session_dirty, assistant_runs, job_phases, project_deleted
+        return commit_dirty, edit_session_dirty, assistant_runs, job_phases, job_activity, project_deleted
 
 
 def probe_manifest_stat(manifest_path: Path) -> tuple[int, int, int] | None:

@@ -9,6 +9,8 @@ import { initialTurn, runtimeName, traceRuntime, traceSources, type Conversation
 
 import { createTraceCursor, type TraceSnapshot } from "./traceCursor.ts";
 import { readTurnJobs, turnJobView, type TurnJob } from "./traceJobs.ts";
+import { EMPTY_TURN_AUDIT, hasTurnAudit, readTurnAudit, type TurnAudit } from "./traceAudit.ts";
+import TraceAudit from "./TraceAudit.tsx";
 import TraceTimingOverview from "./TraceTimingOverview.tsx";
 import { downloadFile } from "../library/assets.ts";
 import {
@@ -237,6 +239,7 @@ function TurnTrace({ project, turn, runtime, traceEngine, live }: {
   const [status, setStatus] = useState<number | null>(null);
   const [waiting, setWaiting] = useState(live);
   const [jobs, setJobs] = useState<TurnJob[]>([]);
+  const [audit, setAudit] = useState<TurnAudit>(EMPTY_TURN_AUDIT);
   const t = useT();
 
   useEffect(() => {
@@ -254,6 +257,7 @@ function TurnTrace({ project, turn, runtime, traceEngine, live }: {
     setStatus(null);
     setTraces([]);
     setJobs([]);
+    setAudit(EMPTY_TURN_AUDIT);
     let timer: number | undefined;
     let polling = live;
     async function refresh() {
@@ -278,10 +282,17 @@ function TurnTrace({ project, turn, runtime, traceEngine, live }: {
           delay = 0;
           return;
         }
-        const nextJobs = await fetch(`/api/creation/projects/${projectPath}/assistant/turns/${turnPath}/jobs`, options)
-          .then(readTurnJobs, () => null);
+        const [nextJobs, nextAudit] = await Promise.all([
+          fetch(`/api/creation/projects/${projectPath}/assistant/turns/${turnPath}/jobs`, options)
+            .then(readTurnJobs, () => null),
+          fetch(`/api/creation/projects/${projectPath}/assistant/turns/${turnPath}/audit`, options)
+            .then(readTurnAudit, () => null),
+        ]);
         if (!controller.signal.aborted && nextJobs) {
           setJobs((previous) => JSON.stringify(previous) === JSON.stringify(nextJobs) ? previous : nextJobs);
+        }
+        if (!controller.signal.aborted && nextAudit) {
+          setAudit((previous) => JSON.stringify(previous) === JSON.stringify(nextAudit) ? previous : nextAudit);
         }
       } finally {
         if (polling && !controller.signal.aborted) timer = window.setTimeout(refresh, delay);
@@ -319,6 +330,7 @@ function TurnTrace({ project, turn, runtime, traceEngine, live }: {
           status === 404 ? t("trace.notFound") :
           t("trace.loadFailed")}</p>
       )}
+      {hasTurnAudit(audit) && <TraceAudit audit={audit} />}
       {jobs.length > 0 && <TraceJobs jobs={jobs} />}
     </>
   );

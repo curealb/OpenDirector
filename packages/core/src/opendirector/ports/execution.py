@@ -1,5 +1,15 @@
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
+from contextvars import ContextVar
 from typing import Protocol
+
+GENERATION_ACTIVITY: ContextVar = ContextVar('generation_activity', default=None)
+
+
+def report_generation_activity(*, stage: str | None = None, confirmed: bool = True, clear_stage: bool = False,
+                               confirmed_at: int | None = None) -> None:
+    reporter = GENERATION_ACTIVITY.get()
+    if reporter is not None:
+        reporter(stage=stage, confirmed=confirmed, clear_stage=clear_stage, confirmed_at=confirmed_at)
 
 
 class Execution(Protocol):
@@ -23,13 +33,23 @@ def provider_slot(scheduler: Execution, config: dict):
 
 def live_snapshot(projects, snapshot):
     scheduler = getattr(projects, 'execution', None)
-    if not scheduler or not scheduler.phases:
+    phases = getattr(scheduler, 'phases', None) or {}
+    activity = getattr(scheduler, 'activity', None) or {}
+    if not phases and not activity:
         return snapshot
 
     def overlay(job):
-        phase = scheduler.phases.get((str(job.projectId), str(job.id)))
+        key = (str(job.projectId), str(job.id))
+        changes = {}
+        phase = phases.get(key)
         if phase and job.status == 'running':
-            return job.model_copy(update={'phase': phase})
-        return job
+            changes['phase'] = phase
+        info = activity.get(key)
+        if info and job.status == 'running':
+            if info.get('stage') in {'queued', 'running'}:
+                changes['liveStage'] = info['stage']
+            if isinstance(info.get('confirmedAt'), int) and info['confirmedAt'] >= 0:
+                changes['liveConfirmedAt'] = info['confirmedAt']
+        return job.model_copy(update=changes) if changes else job
 
     return snapshot.model_copy(update={'jobs': tuple(map(overlay, snapshot.jobs))})

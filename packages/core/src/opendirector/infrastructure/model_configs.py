@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from filelock import FileLock
 
+from opendirector.workspace_directories import WorkspaceDirectories, ensure_private
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.domain.providers import bailian
 from opendirector.domain.providers.happywan import validate_connection as validate_happywan_connection
@@ -83,12 +84,10 @@ def _deployment_capabilities(previous, updated, capabilities):
 class ModelConfigs:
     def __init__(self, repository: Path):
         self.repository = repository.resolve()
-        self.directory = self.repository / ".opendirector"
+        self.directory = WorkspaceDirectories(self.repository).state
         if self.directory.is_symlink():
             raise ProjectError("模型配置目录不能是符号链接。", 409)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if os.name == "posix":
-            self.directory.chmod(0o700)
+        ensure_private(self.directory)
         self.path = child(self.directory, "models.json")
         self.harness_path = self.directory / 'harness-generation.json'
         self.lock = FileLock(self.directory / "models.lock", timeout=15)

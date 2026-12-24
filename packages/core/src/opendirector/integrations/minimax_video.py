@@ -15,6 +15,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_heade
 from opendirector.integrations.reference_inputs import data_uri, image_type, references, request_size, reference_text
 from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, bounded, retry_poll
 from opendirector.media.probe import probe, require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 class MinimaxVideoGeneration:
     def __init__(self, store, transport=None, poll_interval=3, retry_delays=DEFAULT_POLL_RETRY_DELAYS):
@@ -153,6 +154,7 @@ class MinimaxVideoGeneration:
                         raise provider_failure(remote, stage=stage, secrets=secrets, expected_task_id=external_id, http_status=200)
                     if remote['status'] not in {'queued', 'running'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage=remote['status'])
                     await asyncio.sleep(self.poll_interval)
         except httpx.TimeoutException:
             raise transport_failure(stage, timeout=True) from None

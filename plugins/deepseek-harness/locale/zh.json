@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "OpenDirector",
-    "description": "连接 OpenDirector 桌面版、本地服务或远程服务，在当前会话中使用官方 CLI。"
+    "title": "OpenDirector 插件",
+    "description": "连接 OpenDirector 桌面版、本地服务或远程服务，在当前会话中使用官方 CLI。此 DSH 插件更新只更新插件本身，不会更新桌面应用或后台服务。"
   }
 }

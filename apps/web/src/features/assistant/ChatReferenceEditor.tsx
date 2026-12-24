@@ -92,7 +92,7 @@ interface DraftInstruction {
 }
 
 export interface ChatReferenceEditorHandle {
-  focus: () => void;
+  focus: () => boolean;
   replaceText: (text: string) => void;
   /** One undoable replacement, also used while the editor is read-only. */
   replace: (content: ReferenceContent) => boolean;
@@ -421,9 +421,13 @@ export function ChatReferenceEditor({
     }
   }
   function focus(at = saved.current) {
-    if (!root.current) return;
-    root.current.focus({ preventScroll: true });
-    select(root.current, at);
+    const element = root.current;
+    if (!element || element.closest("[inert]") || !element.isContentEditable)
+      return false;
+    element.focus({ preventScroll: true });
+    if (document.activeElement !== element) return false;
+    select(element, at);
+    return true;
   }
   function placeCaretAfterPreset() {
     if (disabled || busy || composing.current || !root.current ||

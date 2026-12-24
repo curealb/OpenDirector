@@ -18,6 +18,7 @@ from filelock import FileLock
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.process import pid_alive
 from opendirector.installation import folders
+from opendirector.workspace_directories import WorkspaceDirectories, ensure_private
 
 class _DatabaseCoordinator:
     def __init__(self):
@@ -216,8 +217,7 @@ class LocalProjects:
         startup = folders()
         home = startup.active.workspace.path if self.repository == startup.repository else self.repository
         self.root = home / "projects"
-        self.state_dir = home / ".opendirector"
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir = ensure_private(WorkspaceDirectories(home).state, preserve_posix_mode=True)
         self.lock = FileLock(self.state_dir / "catalog.lock", timeout=15)
         self._project_locks: dict[str, FileLock] = {}
         self._project_locks_guard = threading.Lock()

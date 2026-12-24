@@ -94,7 +94,7 @@ def group(name: str) -> typer.Typer:
 
 # Discovery must not fall behind the parser: commands that are not built from a
 # command model are described from the registered click command itself.
-HIDDEN_COMMANDS = frozenset({"capabilities", "serve", "dev", "desktop", "migration", "update", "version"})
+HIDDEN_COMMANDS = frozenset({"mcp", "capabilities", "serve", "dev", "desktop", "migration", "update", "version"})
 
 
 def registered_commands():
@@ -1391,7 +1391,8 @@ def options(ctx: typer.Context,
             return
         client = Client(None, url, None, None)
     else:
-        client = Client(project, url or workspace_server_url(), session, operation_id, take_over)
+        client = Client(project, url if ctx.invoked_subcommand == "mcp" else url or workspace_server_url(),
+                        session, operation_id, take_over)
     ctx.obj = client
 
     def close():
@@ -1727,6 +1728,51 @@ def model_show(ctx: typer.Context,
     if client.live and getattr(client, 'operation_id', None) is not None:
         client.models(identity=client.operation_id)
     emit(selected)
+
+
+@group("asset").command("linked", help="Manage linked originals on the Desktop Host. Selection opens the desktop file picker.")
+def linked_media(ctx: typer.Context,
+                 action: Annotated[str, typer.Argument(help="status, select, cancel, retry, relink, folder, consolidate or operation")],
+                 targets: Annotated[str, typer.Option(help="JSON array of assetId, commandId, bindingVersion and operationId.")] = "[]",
+                 import_id: Annotated[UUID | None, typer.Option()] = None,
+                 operation_id: Annotated[UUID | None, typer.Option()] = None):
+    from opendirector.application.library.linked_changes import LinkedRequest
+    client = ctx.obj
+    try:
+        value = LinkedRequest(action=action, targets=json.loads(targets), importId=import_id, operationId=operation_id)
+    except ValueError as error:
+        raise ProjectError("Invalid linked media request.", 422, code="invalid_input") from error
+    body = value.model_dump(mode="json")
+    if client.live:
+        emit(_call_with_identity(client.call, "linked_media", body, identity=client.operation_id))
+        return
+    if action not in {"status", "operation"}:
+        client.open()
+    def request(payload):
+        return client.request("POST", client.path("/linked-media/actions"), json=payload)
+    result = request(body)
+    if client.opened and client.owns_session:
+        renew_at = time.monotonic()
+        def wait(receipt):
+            nonlocal renew_at
+            while receipt.get("status") in {"queued", "running", "preparing", "ready", "registering", "registered"} and not receipt.get("errorCode"):
+                if time.monotonic() >= renew_at:
+                    if client.take_over:
+                        client.request("PUT", f"/api/creation/sessions/{client.session}", json={"projectId": str(client.project)})
+                    else:
+                        client.request("POST", client.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
+                    renew_at = time.monotonic() + 20
+                time.sleep(1)
+                if receipt.get("importId"):
+                    receipt = client.request("GET", client.path("/linked-imports/" + receipt["importId"]))
+                else:
+                    receipt = request(dict(action="operation", operationId=receipt["operationId"]))
+            return receipt
+        for key in ("tasks", "operations"):
+            if key in result:
+                result[key] = [wait(entry) for entry in result[key]]
+        result = wait(result)
+    emit(result)
 
 
 @group("asset").command("import", help="Register a local file as a project asset.")
@@ -2316,14 +2362,17 @@ def video_create(ctx: typer.Context,
     changed = {item["objectType"]: item for item in receipt["changed"]}
     spec_revision = changed["generation_spec"]["revision"]
     item_revision = changed["canvas_item"]["revision"]
-    submit = ["opendirector", "--project", project_id, "--operation-id", str(uuid5(operation, "submit")), "generation", "submit",
+    submit_id = str(uuid5(operation, "submit"))
+    submit = ["opendirector", "--project", project_id, "--operation-id", submit_id, "generation", "submit",
               "--spec-id", spec_id, "--expected-spec-revision", str(spec_revision),
               "--origin-item-id", item_id,
               "--expected-version", f"generation_spec:{spec_id}:{spec_revision}",
               "--expected-version", f"canvas_item:{item_id}:{item_revision}"]
     emit({**receipt, "specId": spec_id, "itemId": item_id,
           "next": {"description": "Submit this configured video generation.",
-                   "command": shlex.join(submit)}})
+                   "command": shlex.join(submit),
+                   "arguments": {"operationId": submit_id, "specId": spec_id, "expectedSpecRevision": spec_revision,
+                                 "originItemId": item_id, "expectedVersions": [changed["generation_spec"], changed["canvas_item"]]}}})
 
 
 @group("job").command("show", help="Read job status once. Use job wait to wait for completion.")
@@ -2698,6 +2747,22 @@ def workshop_run(ctx: typer.Context, editor_id: UUID, file: Annotated[Path | Non
         if value is not None:
             client.open()
         emit(client.request('POST' if value is not None else 'GET', client.path(f'/workshops/{editor_id}'), **({'json':value} if value is not None else {})))
+
+
+@app.command("mcp", help="Serve MCP over stdio or print client config. / 启动 MCP 标准输入输出服务或打印客户端配置。")
+def mcp_entry(ctx: typer.Context,
+              action: Annotated[Literal["config"] | None, typer.Argument()] = None,
+              toolset: Annotated[list[str] | None, typer.Option("--toolset", help="Repeat to combine groups. / 可重复指定工具组。")] = None,
+              files_root: Annotated[Path | None, typer.Option(exists=True, file_okay=False, resolve_path=True,
+                  help="Allow local import/export under this directory. / 允许在此目录内导入导出。")] = None,
+              read_only: Annotated[bool, typer.Option("--read-only", help="Queries only. / 只读。")] = False):
+    from opendirector.mcp_server import Settings, serve_stdio
+    settings = Settings(ctx.obj.project, ctx.obj._url, tuple(toolset or ()), files_root, read_only)
+    if action == "config":
+        emit(settings.config())
+        return
+    import anyio
+    anyio.run(serve_stdio, settings)
 
 
 def main():

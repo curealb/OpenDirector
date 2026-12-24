@@ -110,6 +110,8 @@ export function useWorkspaceInteraction(
     selectedRef,
     selectionAtPointerDown,
     setAssistantSelectionRequest,
+    setAssistantSelectionSuppressed,
+    setComposerPromptFocusRequest,
     setDismissedComposer,
     setEditing,
     setHand,
@@ -450,8 +452,11 @@ export function useWorkspaceInteraction(
           ? [{ id: change.id, selected: change.selected }]
           : [],
       );
-      if (selections.length)
+      if (selections.length) {
+        setAssistantSelectionSuppressed(null);
+        setComposerPromptFocusRequest(null);
         setSelected((ids) => mergeFlowSelection(ids, selections));
+      }
       // XYFlow may still deliver a final move/resize after cancellation.
       // Capture the grab offset immediately, but do not author a move inside
       // click tolerance (or let that jitter snap a node to a nearby guide).
@@ -542,14 +547,14 @@ export function useWorkspaceInteraction(
       });
     },
   });
-  const clearToolInteraction = useCallback(() => {
+  const clearToolInteraction = useCallback((remount = true) => {
     cancelDrag();
     references.cancel();
     setMenu(null);
     setZoomMenu(false);
     end();
     setTextEditingId(null);
-    setToolRevision((value) => value + 1);
+    if (remount) setToolRevision((value) => value + 1);
   }, [cancelDrag, references.cancel, end]);
   const previousTool = useRef({ hand, spacePressed });
   const changeTool = (nextHand: boolean) => {
@@ -559,13 +564,11 @@ export function useWorkspaceInteraction(
     root.current?.focus({ preventScroll: true });
   };
   useEffect(() => {
-    if (
-      previousTool.current.hand === hand &&
-      previousTool.current.spacePressed === spacePressed
-    )
+    const previous = previousTool.current;
+    if (previous.hand === hand && previous.spacePressed === spacePressed)
       return;
     previousTool.current = { hand, spacePressed };
-    clearToolInteraction();
+    clearToolInteraction(previous.hand !== hand);
   }, [hand, spacePressed, clearToolInteraction]);
   const selectionControls = Boolean(single && !editing && !preview);
   const hasComposer = Boolean(
@@ -1131,6 +1134,8 @@ export function useWorkspaceInteraction(
     },
     select: (id: string, event: React.MouseEvent) => {
       if (pointerGesture.current.blocksClick(event.detail)) return;
+      setAssistantSelectionSuppressed(null);
+      setComposerPromptFocusRequest(null);
       if (assistantOpen) setAssistantSelectionRequest((n) => n + 1);
       setMenu(null);
       setDismissedComposer(null);

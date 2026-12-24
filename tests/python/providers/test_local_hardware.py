@@ -22,6 +22,12 @@ from opendirector.local_h3.manager import LocalH3Manager
 pytestmark = pytest.mark.cpu
 
 
+@pytest.fixture(autouse=True)
+def isolated_localappdata(tmp_path, monkeypatch):
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'appdata'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+
+
 # Local hardware
 
 def test_discrete_gpus_keep_their_own_identity_and_memory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

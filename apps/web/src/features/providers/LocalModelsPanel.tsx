@@ -1,6 +1,7 @@
 import { finishReturn, returnToSetup } from "../canvas/folderSwitch";
 import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
+import { DeploymentSpacePlan } from "./DeploymentSpacePlan";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
 import {
@@ -28,10 +29,6 @@ import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { HuggingFaceLink, huggingFaceOwner, modelRepository } from "./HuggingFaceLink";
 import { publisherLogo } from "./ModelLogo";
 import "./local-models.css";
-
-function diskSize(bytes: number) {
-  return bytes > 0 && bytes < 0.01 * 1024 ** 3 ? formatTransferBytes(bytes) : (bytes / 1024 ** 3).toFixed(2) + " GiB";
-}
 
 function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId" | "kind"> & { size?: number }) {
   const owner = huggingFaceOwner(modelRepository(modelId));
@@ -906,25 +903,14 @@ export function LocalModelsPanel({
             </div>
           </dl>
           {checkSpace && (
-            <div className="cw-local-space" aria-live="polite">
-              {space.rows?.map((row, index) => (
-                <p key={index} role={row.deficitBytes ? "alert" : "status"}>
-                  {t("localModels.disk.plan", {
-                    volume: row.volume,
-                    weights: diskSize(row.weightsBytes),
-                    runtime: diskSize(row.runtimeBytes),
-                    required: diskSize(row.requiredBytes),
-                    free: diskSize(row.freeBytes),
-                  })}{" "}
-                  {row.deficitBytes > 0 && t("localModels.disk.short", { amount: diskSize(row.deficitBytes) })}
-                </p>
-              )) ?? t(space.rows === null ? "localModels.disk.failed" : "localModels.disk.checking")}
-              {space.rows !== undefined && (
-                <button className="cw-settings-button" onClick={space.recheck}>
-                  {t("localModels.disk.recheck")}
-                </button>
-              )}
-            </div>
+            <DeploymentSpacePlan
+              plan={space.plan ?? undefined}
+              pending={space.plan === undefined}
+              error={space.plan === null}
+              onRecheck={space.recheck}
+              disabled={pending !== null}
+              showRecheck={space.plan !== undefined}
+            />
           )}
           {checkSpace && (
             <section className="cw-model-storage">

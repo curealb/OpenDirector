@@ -15,6 +15,16 @@ import {
 } from "../../../apps/web/src/features/assistant/traceTimingOverview.ts";
 import { createTraceCursor } from "../../../apps/web/src/features/assistant/traceCursor.ts";
 import { readTurnJobs, turnJobView, type TurnJob } from "../../../apps/web/src/features/assistant/traceJobs.ts";
+import {
+  auditFlagText,
+  auditModeText,
+  auditReasonText,
+  auditSnapshotText,
+  auditStatusText,
+  hasTurnAudit,
+  parseTurnAudit,
+  readTurnAudit,
+} from "../../../apps/web/src/features/assistant/traceAudit.ts";
 import { setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
 import { defaultTranslate, translateNow } from "../../../apps/web/src/features/assistant/assistantTranslate.ts";
 import {
@@ -303,6 +313,132 @@ import { parseZip } from "./traceZip.ts";
     } finally {
       setActiveLocale("en-US");
     }
+  });
+}
+
+{
+  const t = defaultTranslate;
+  setActiveLocale("en-US");
+  const ok = (body: unknown) => ({ ok: true, json: async () => body });
+
+  test("Trace Audit — parses metadata and keeps unknown or malformed fields safe", async () => {
+    {
+      const audit = parseTurnAudit({
+        memory: {
+          mode: "shadow",
+          envelope: { version: "v2", bytes: 120, dropped: 1, sections: ["rules"] },
+          capability: {
+            reason: "image_input_ready",
+            modelSupportsImage: true,
+            runtimeSupportsImage: true,
+            policyEnabled: false,
+          },
+          model: "vision-agent",
+          runtime: "default",
+          snapshotSource: "full-render",
+          fallback: { memory: "snapshot_fallback" },
+          cardCount: 2,
+          activeObservations: 3,
+          observationCounts: { accepted: 2, rejected: 1 },
+          observations: [
+            { status: "accepted", reason: "observation_accepted", assetRef: { assetId: "a1" } },
+            { status: "rejected", reason: "observation_asset_mismatch", assetId: "a2" },
+            null,
+            { secret: "drop" },
+          ],
+        },
+        attachment: {
+          enabled: true,
+          reason: "image_input_model_unsupported",
+          selectedCount: 0,
+          totalBytes: 0,
+          candidateCount: 1,
+          candidates: [
+            { assetId: "a1", status: "omitted", reason: "image_input_model_unsupported", mimeType: "image/png", bytes: 1600 },
+            { status: "omitted" },
+          ],
+          omitted: [],
+        },
+        ignored: { userText: "not rendered" },
+      });
+      assert.equal(hasTurnAudit(audit), true);
+      assert.equal(audit.memory?.mode, "shadow");
+      assert.equal(audit.memory?.envelopeVersion, "v2");
+      assert.equal(audit.memory?.envelopeBytes, 120);
+      assert.equal(audit.memory?.envelopeDropped, 1);
+      assert.equal(audit.memory?.snapshotFallback, "snapshot_fallback");
+      assert.equal(audit.memory?.accepted, 2);
+      assert.equal(audit.memory?.rejected, 1);
+      assert.deepEqual(audit.memory?.observations.map((entry) => entry.assetId), ["a1", "a2"]);
+      assert.equal(audit.attachment?.reason, "image_input_model_unsupported");
+      assert.deepEqual(audit.attachment?.candidates.map((entry) => entry.assetId), ["a1", null]);
+    }
+    {
+      const empty = parseTurnAudit(null);
+      assert.equal(hasTurnAudit(empty), false);
+      assert.equal(empty.memory, null);
+      assert.equal(empty.attachment, null);
+      assert.deepEqual(await readTurnAudit(ok({})), empty);
+      assert.deepEqual(await readTurnAudit({ ok: false, json: async () => ({ memory: { mode: "shadow" } }) }), empty);
+      assert.deepEqual(await readTurnAudit(ok([])), empty);
+      assert.deepEqual(await readTurnAudit({ ok: true, json: async () => { throw new Error("bad"); } }), empty);
+      const corrupt = parseTurnAudit({
+        memory: { mode: 7, envelope: "bad", observations: "bad", observationCounts: { accepted: "2" } },
+        attachment: { reason: 7, candidates: [null, 1], selectedCount: -4 },
+      });
+      assert.equal(corrupt.memory?.mode, "unknown");
+      assert.equal(corrupt.memory?.envelopeVersion, null);
+      assert.deepEqual(corrupt.memory?.observations, []);
+      assert.equal(corrupt.memory?.accepted, 0);
+      assert.equal(corrupt.attachment?.reason, null);
+      assert.deepEqual(corrupt.attachment?.candidates, []);
+      assert.equal(corrupt.attachment?.selectedCount, 0);
+    }
+  });
+
+  test("Trace Audit — every reason code and label follows the active locale", async () => {
+    const audit = await readTurnAudit(ok({
+      memory: { mode: "auto", observations: [{ status: "accepted", reason: "observation_accepted" }] },
+      attachment: { enabled: true, reason: "image_input_ready", selectedCount: 1, totalBytes: 1917 },
+    }));
+    assert.equal(audit.memory?.mode, "auto");
+    assert.equal(audit.attachment?.totalBytes, 1917);
+    setActiveLocale("zh-CN");
+    try {
+      assert.equal(auditReasonText("image_input_ready", t), "图片输入已就绪");
+      assert.equal(auditReasonText("image_attachment_budget", t), "图片附件超出本轮预算");
+      assert.equal(auditReasonText("observation_asset_mismatch", t), "观察素材引用不匹配");
+      assert.equal(auditReasonText("storage_busy", t), "存储正忙");
+      assert.equal(auditReasonText("unknown_future_code", t), "未知原因");
+      assert.equal(auditModeText("shadow", t), "影子");
+      assert.equal(auditModeText("future", t), "未知");
+      assert.equal(auditStatusText("omitted", t), "已省略");
+      assert.equal(auditStatusText("future", t), "未知");
+      assert.equal(auditSnapshotText("full-render", t), "完整渲染");
+      assert.equal(auditSnapshotText("future", t), "未知");
+      for (const key of ["__proto__", "constructor", "toString"]) {
+        assert.equal(auditReasonText(key, t), "未知原因");
+        assert.equal(auditModeText(key, t), "未知");
+        assert.equal(auditStatusText(key, t), "未知");
+        assert.equal(auditSnapshotText(key, t), "未知");
+      }
+      assert.equal(auditFlagText(true, t), "是");
+      assert.equal(auditFlagText(false, t), "否");
+      assert.equal(auditFlagText(null, t), "未知");
+    } finally {
+      setActiveLocale("en-US");
+    }
+    assert.equal(auditReasonText("image_input_ready", t), "Image input ready");
+    assert.equal(auditReasonText("unknown_future_code", t), "Unknown reason");
+    assert.equal(auditModeText("shadow", t), "Shadow");
+    assert.equal(auditStatusText("omitted", t), "Omitted");
+    for (const key of ["__proto__", "constructor", "toString"]) {
+      assert.equal(auditReasonText(key, t), "Unknown reason");
+      assert.equal(auditModeText(key, t), "Unknown");
+      assert.equal(auditStatusText(key, t), "Unknown");
+      assert.equal(auditSnapshotText(key, t), "unknown");
+    }
+    assert.equal(auditFlagText(false, t), "no");
   });
 }
 

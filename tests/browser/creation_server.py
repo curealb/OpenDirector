@@ -21,7 +21,9 @@ import uvicorn
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.ports.execution import report_generation_activity
 from opendirector_api.main import create_app
 from opendirector.application.media_tools.tool_operations import TOOLS, Output
 from opendirector.domain.providers.capabilities import Segment, MediaResult
@@ -193,6 +195,8 @@ class FixtureProvider:
         self.gate.set()
         self.gate_video_only = False
         self.fail_next_video_submit = None
+        self.fail_next_image = False
+        self.next_image_color = None
         self.calls = []
 
     def validate(self, kind, config):
@@ -211,9 +215,16 @@ class FixtureProvider:
             raise transport_failure('submit', timeout=True)
         if args.workshop_fixture:
             await submitted('workshop-fixture-'+task['id'])
+            report_generation_activity()
+        elif config.get('protocol') not in {'happywan_video', 'runninghub'}:
+            await submitted('fixture-'+task['id'])
+            report_generation_activity()
         if not self.gate_video_only or task['kind'] == 'video':
             await self.gate.wait()
         await asyncio.sleep(.2)
+        if task['kind'] == 'image' and self.fail_next_image:
+            self.fail_next_image = False
+            raise ProjectError('Fixture image failure')
         if config.get('protocol') == 'happywan_video':
             return await happywan_video(config, task, submitted)
         if config.get('protocol') == 'runninghub':
@@ -233,7 +244,9 @@ class FixtureProvider:
             return 'wav', data
         image = BytesIO()
         size = tuple(map(int, task['parameters']['size'].split('x'))) if config['modelId'] == 'parameters-image' or args.workshop_fixture else (320, 240)
-        Image.new('RGB', size, 'purple').save(image, 'PNG')
+        color = self.next_image_color or 'purple'
+        self.next_image_color = None
+        Image.new('RGB', size, color).save(image, 'PNG')
         return 'png', image.getvalue()
 
     async def cancel(self, config, external_task_id):
@@ -486,6 +499,14 @@ async def recover_with_dispatch_gate(self, project_id, job_id, *args, **kwargs):
 
 
 CreationGeneration.recover = recover_with_dispatch_gate
+creation_projects_instances = []
+creation_projects_init = CreationProjects.__init__
+
+def capture_creation_projects(self, *args, **kwargs):
+    creation_projects_init(self, *args, **kwargs)
+    creation_projects_instances.append(self)
+
+CreationProjects.__init__ = capture_creation_projects
 app = create_app(store, generation_provider=None if args.http_generation_fixture else provider)
 
 
@@ -532,6 +553,10 @@ async def legacy_fixture(request: Request):
 async def gate(request: Request):
     value = await request.json()
     provider.gate_video_only = value.get('videoOnly') is True
+    if value.get('failNextImage') is True:
+        provider.fail_next_image = True
+    if value.get('imageColor') in {'purple', 'orange', 'blue', 'green'}:
+        provider.next_image_color = value['imageColor']
     if args.workshop_fixture and value.get('failVideoSubmit'):
         provider.fail_next_video_submit = value['failVideoSubmit']
     if value.get('open') is True:
@@ -539,6 +564,24 @@ async def gate(request: Request):
     else:
         provider.gate.clear()
     return dict(open=provider.gate.is_set())
+
+
+@app.post('/api/creation-test-activity')
+async def test_activity(request: Request):
+    value = await request.json()
+    project_id, job_id = str(value['projectId']), str(value['jobId'])
+    activity = {}
+    if value.get('stage') in {'queued', 'running'}:
+        activity['stage'] = value['stage']
+    if isinstance(value.get('confirmedAt'), int):
+        activity['confirmedAt'] = value['confirmedAt']
+    activity_store = creation_projects_instances[-1].execution.activity
+    if activity:
+        activity_store[(project_id, job_id)] = activity
+    else:
+        activity_store.pop((project_id, job_id), None)
+    app.state.event_hub.publish_job_activity(project_id, job_id, activity or None)
+    return {'ok': True}
 
 
 @app.post('/api/creation-test-dispatch-gate')

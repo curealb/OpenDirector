@@ -20,6 +20,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_heade
 from opendirector.integrations.reference_inputs import image_type, references, reference_text, request_size
 from opendirector.integrations.volcengine import _public_result_url, bounded
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 class KlingVideoGeneration:
@@ -214,6 +215,7 @@ class KlingVideoGeneration:
                         return await self.resume_result(config, 'mp4', url)
                     if remote['status'] not in {'submitted', 'processing'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if remote['status'] == 'submitted' else 'running')
                     await asyncio.sleep(self.poll_interval)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             raise protocol_failure(stage) from None

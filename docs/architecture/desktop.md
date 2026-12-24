@@ -31,6 +31,14 @@ The Host uses the same project storage, command validation, and edit-session rul
 
 The installed application supplies the Web UI, Python runtime, and bundled tools as application resources. The Host and the terminal command use the Python data-root resolver, which defaults to `~/.opendirector/` and honors `OPENDIRECTOR_ROOT`. An isolated desktop test uses `OPENDIRECTOR_DESKTOP_DATA/workspace` when there is no explicit root. Electron keeps its logs and language preference in its own user data directory. The shared migration service inventories the old Desktop workspace read-only and copies projects only after confirmation. See the [installation and upgrade guide](../guides/installation.md#upgrade-from-an-earlier-desktop-release).
 
+## Private directories and startup recovery
+
+The Host resolves the fixed configuration root separately from the selected project workspace. [WorkspaceDirectories](../../packages/core/src/opendirector/workspace_directories.py) maps each root to its own `.opendirector` state directory. The project state contains `local-inference` and its logs. Switching projects leaves credentials under the configuration root. The model cache and a separately configured inference root have independent lifecycles.
+
+Project storage, model settings and local inference use `ensure_private` for application-owned state. On Windows the [directory adapter](../../packages/core/src/opendirector/windows_directories.py) supplies a protected DACL when creating a directory. It grants inheritable access to the effective user's SID, SYSTEM and Administrators. An elevated process can assign ownership to Administrators, so relying on OWNER RIGHTS alone can lock out the same account after elevation ends. Existing Windows ACLs are preserved. The policy never recursively changes a selected workspace or shared model cache.
+
+Startup checks listing and file creation in existing state directories. The exclusive temporary probe is deleted on close. Missing state can be initialized. An inaccessible workspace or inference log directory opens folder recovery. Saving a replacement compares the previous selection, including an absent preference, under the settings lock. An inaccessible fixed configuration directory takes precedence and displays the affected path. Restore access before restarting. Selecting another project cannot relocate keys. Preflight cannot guarantee future writes, so filesystem errors at use time remain authoritative.
+
 ## Closing a window keeps the Host running
 
 Closing the main window hides it so work in progress can continue. Quitting the application checks local Agent runs, generation jobs, tool tasks, and renderer export activity before it stops the Host. The main process asks the user before interrupting active work. The Host releases edit sessions registered by this desktop instance during shutdown. Loss of the parent control pipe also starts Host cleanup.

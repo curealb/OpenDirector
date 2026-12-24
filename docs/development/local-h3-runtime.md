@@ -25,8 +25,9 @@ pinned SHA-256 before a file is promoted out of its `.part` name.
 
 - Windows x64 with an NVIDIA GPU. 8 GB of VRAM runs the lite tier through
   ComfyUI dynamic loading; 16 GB or more is comfortable.
-- About 50 GB of free disk space (37 GB of weights plus the environment and
-  outputs).
+- About 46.5 GiB of free disk space for t2v/i2v/flf2v (34.5 GiB of
+  deduplicated weights plus a 12 GiB environment reserve); all four
+  capabilities need about 63.2 GiB (51.2 GiB of deduplicated weights).
 - An NVIDIA driver recent enough for CUDA 13 (the runtime bundles the CUDA
   libraries through PyTorch; the CUDA toolkit is not required).
 - Network access to ModelScope, PyPI and GitHub Releases or its proxy for the first
@@ -51,6 +52,14 @@ python -m opendirector.local_h3.cli generate --prompt "a fox in snow" --seconds 
 HTTP endpoints used by the UI:
 
 - `GET /api/local-h3/status`
+- `GET /api/local-h3/hardware?capabilities=t2v,r2v` returns the hardware checks
+  and `space` plan in bytes; an empty `capabilities=` reports a zero plan, while
+  omitting the parameter keeps the default frame capabilities
+- `GET /api/local-models/recipes/moss-image-sft-comfyui/space?accelerated=true`
+  returns the same structured space plan for MOSS (runtime `ready`/`partial`/`missing`,
+  per-volume new download, long-term usage, install peak, cached bytes and deficit,
+  totals, `ok` and verified artifacts), derived from the same weight, runtime cache
+  and volume checks used by installation admission
 - `POST /api/local-h3/install` `{acceptLicense, reference}`
 - `POST /api/local-h3/start`, `POST /api/local-h3/stop`
 - `POST /api/local-h3/connection`
@@ -76,7 +85,37 @@ deploy, stop, details and remove. Deploying opens a capability dialog:
 
 The dialog shows a recommended-configuration table (OS, GPU, VRAM, RAM, disk,
 driver), checked against the detected machine with ✓/✕, and per-capability
-progress bars driven by `/api/local-h3/status`. The dialog only installs
+progress bars driven by `/api/local-h3/status`. Shared common weights are listed
+once and each capability shows only the additional weight it contributes. The
+space plan reports the selected capabilities' new download, long-term retained
+size, install peak, cached bytes and per-volume deficit in GiB. It distinguishes
+weight size from first-run traffic: new download counts only selected weights that
+are not already verified in cache plus remaining runtime archive bytes, while the
+environment reserve counts toward long-term usage and install peak rather than
+traffic. The same plan shape and wording are used by Windows MOSS setup, including
+cold install, fully or partially cached runtime archives, ready environment
+occupancy, cached weights and per-volume deficits. It deduplicates
+shared weights, subtracts verified complete cached weights and completed `.part`
+chunks, reports whether the runtime package is ready, partially cached, or missing, and
+splits peaks and deficits when the install root and weight cache are on
+different volumes. Only complete current pinned runtime packages that pass SHA-256
+verification and completed `.part` chunks reduce the runtime reserve; an old or incomplete extracted
+runtime tree is not reusable cache, so repair/reinstall admission still reserves
+space for a fresh extraction while the old tree remains on disk. Cached weight
+files are SHA-256 verified before their size is deducted; positive and negative
+verification results are stored in the application data directory
+(`%LOCALAPPDATA%/OpenDirector/verified-weights.json` or
+`~/.local/share/OpenDirector/verified-weights.json`) keyed by resolved path,
+size, modification time, and expected hash, and are invalidated when the file
+changes. UI hardware probes reuse valid credentials, while starting an
+installation re-verifies every selected cached weight with SHA-256 before
+computing the install peak and refreshes the stored result. Long-term usage
+shows the replaced runtime estimate, or the actual ready environment occupancy
+once ready. Install peak counts only the additional space still needed and does
+not double-count cached files, so it can be lower than long-term usage. The
+dialog explains the inference-environment reserve included in long-term usage
+and install peak, disables download while a deficit remains, and
+offers **Recheck space** after freeing disk space. The dialog only installs
 capabilities; starting and stopping the service happens on the model card
 (**Start environment** / **Stop model**). The connection is created
 automatically once a capability set is installed, even while the service is

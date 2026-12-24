@@ -162,9 +162,11 @@ class SubjectLibrary:
         subject = doc.data.model_dump(mode='json')
         title = node.title
         def read(resource):
-            stream, _ = CreationAssets(self.projects).open_media(project_id, resource['assetId'])
-            with stream:
-                return stream.read()
+            service = CreationAssets(self.projects)
+            asset = service._asset(snapshot, resource['assetId'])
+            if asset.metadata.size > (32 if asset.kind == 'image' else 50) * 1024 * 1024:
+                raise ProjectError('主体素材超过大小限制。', 413)
+            return service.read_input(project_id, asset.id, snapshot=snapshot)
         if not subject.get('main'):
             raise ProjectError('空白主体不能加入主体库。', 422)
         slots = [('main', subject['main']), *[(f'auxiliary:{i}', value) for i, value in enumerate(subject.get('auxiliaries', []))]]

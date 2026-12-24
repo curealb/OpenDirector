@@ -1,14 +1,15 @@
 """Installation resources are read-only; workspace data is stored separately."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
-import tempfile
+
+from opendirector.workspace_directories import WorkspaceDirectories, check_writable
 
 PACKAGE = Path(__file__).resolve().parent
 BUNDLED = PACKAGE / '_bundled'
@@ -80,9 +81,9 @@ def checked_folder(key: str, value: str) -> Path:
             continue
         if key == 'OPENDIRECTOR_ROOT' and directory.is_symlink():
             raise ValueError(directory)
-        with tempfile.TemporaryFile(dir=directory):
-            pass
+        check_writable(directory)
     if key == 'OPENDIRECTOR_ROOT':
+        WorkspaceDirectories(root).check_inference()
         catalog = root / '.opendirector/catalog.sqlite3'
         if os.path.lexists(catalog) and (catalog.is_symlink() or not catalog.is_file()):
             raise ValueError(catalog)
@@ -114,12 +115,18 @@ def read_folder_choice(file: Path) -> Path | None:
     return decode_choice(preference_bytes(file), project=file.name == FOLDER_FILES['OPENDIRECTOR_ROOT'])
 
 
+def preference_token(raw: bytes | None) -> str:
+    return 'missing' if raw is None else hashlib.sha256(raw).hexdigest()
+
+
 @cache
-def startup_choice(key: str, file: Path) -> tuple[Path | None, str | None]:
+def startup_choice(key: str, file: Path, default_workspace: Path | None = None) -> tuple[Path | None, str | None]:
     raw = preference_bytes(file)
     try:
         root = decode_choice(raw, project=key == 'OPENDIRECTOR_ROOT')
         if root is None:
+            if default_workspace is not None:
+                WorkspaceDirectories(default_workspace).check_inference()
             return None, None
         root = checked_folder(key, str(root))
         if key == 'OPENDIRECTOR_ROOT' and isinstance(json.loads(raw), str):
@@ -128,7 +135,7 @@ def startup_choice(key: str, file: Path) -> tuple[Path | None, str | None]:
         return root, None
     except (KeyError, ValueError, TypeError, RuntimeError, OSError):
         pass
-    return None, hashlib.sha256(raw).hexdigest()
+    return None, preference_token(raw)
 
 
 def automatic_paths() -> tuple[Path, Paths]:
@@ -191,7 +198,8 @@ def folders() -> FolderSnapshot:
         return _host_folders
     base = preference_directory()
     repository, defaults = automatic_paths()
-    choices = {key: startup_choice(key, base / name) for key, name in FOLDER_FILES.items()}
+    choices = {key: startup_choice(key, base / name, defaults.workspace.path if key == 'OPENDIRECTOR_ROOT' else None)
+               for key, name in FOLDER_FILES.items()}
     active = defaults.resolve(choices['OPENDIRECTOR_ROOT'][0], choices['HF_HOME'][0])
     return FolderSnapshot(base, repository, defaults, active, {key: token for key, (_, token) in choices.items() if token})
 
@@ -199,6 +207,11 @@ def folders() -> FolderSnapshot:
 def initialize_folders(payload: str | None = None) -> FolderSnapshot:
     global _host_folders
     _host_folders = FolderSnapshot.parse(payload) if payload else folders()
+    configuration = WorkspaceDirectories(_host_folders.repository)
+    try:
+        configuration.check_configuration()
+    except (OSError, ValueError):
+        _host_folders = replace(_host_folders, unavailable={'APP_CONFIG': str(configuration.state)})
     return _host_folders
 
 

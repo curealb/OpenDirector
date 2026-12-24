@@ -26,6 +26,7 @@ from opendirector.integrations.volcengine import DEFAULT_POLL_RETRY_DELAYS, boun
 from opendirector.media.async_work import blocking
 from opendirector.media.processing import extract_video_frames
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 FPS = 24
 RATIOS = {'21:9', '16:9', '9:16', '1:1', '4:3', '3:4'}
@@ -225,6 +226,7 @@ class VllmOmniGeneration:
                         raise provider_failure(value, stage=stage, http_status=status_code, secrets=secrets)
                     if status not in {'queued', 'in_progress'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if status == 'queued' else 'running')
                     await asyncio.sleep(self.poll_interval)
         except httpx.TimeoutException:
             raise transport_failure(stage, timeout=True) from None

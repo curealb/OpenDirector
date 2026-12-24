@@ -43,7 +43,7 @@ try {
         window.language = language
         window.fetch = async (_, options) => {
           if (options?.method === 'POST') window.sent = JSON.parse(options.body)
-          return Response.json({ nonce: 'test', revision: 7, ...state })
+          return Response.json({ nonce: 'test', revision: 7, pluginVersion: '0.2.5', ...state })
         }
       },
       { language, state },
@@ -66,6 +66,9 @@ try {
       desktopState: 'desktopStopped',
       desktopControl: { ...desktop, state: 'stopped' },
     })
+    const plugin = page.locator('.odc header .odc-plugin')
+    await plugin.waitFor()
+    assert.equal(await plugin.innerText(), 'dsh-opendirector v0.2.5')
     await page.locator('.odc-trigger').click()
     const labels = zh ? ['桌面应用', '后台服务', '远程服务'] : ['Desktop app', 'Background service', 'Remote service']
     const items = page.getByRole('menuitemradio')
@@ -76,7 +79,11 @@ try {
     await page.getByText(zh ? '卸载桌面应用' : 'Uninstall desktop app', { exact: true }).waitFor()
     await click(zh ? '连接后台服务' : 'Connect to background service')
     assert.deepEqual(await sent(), { action: 'connectLocal', input: running.url, revision: 7 })
-    await mount(lang, { installed: true, running })
+    await page.setViewportSize({ width: 420, height: 540 })
+    await mount(lang, { installed: true, running, pluginVersion: '0.3.1' })
+    assert.equal(await plugin.innerText(), 'dsh-opendirector v0.3.1')
+    assert(await page.locator('.odc header').evaluate((header) => header.scrollWidth <= header.clientWidth))
+    await page.setViewportSize({ width: 800, height: 540 })
     await power.click()
     await click(restart)
     assert.deepEqual(await sent(), { action: 'restart', input: running, revision: 7 })

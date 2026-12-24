@@ -233,6 +233,19 @@
 .cw-local-space [role="alert"] {
   color: var(--settings-warning);
 }
+.cw-local-space-plan {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cw-local-space-plan .cw-local-hint {
+  margin: 0;
+}
+.cw-local-space-plan .cw-local-space-deficit {
+  color: var(--settings-warning);
+}
 .cw-omni-steps {
   display: flex;
   gap: 22px;

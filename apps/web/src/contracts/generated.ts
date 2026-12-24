@@ -1022,6 +1022,8 @@ export interface JobInput extends ProjectEntityInput {
   readonly execution: TextExecutionInput | ImageExecutionInput | VideoExecutionInput | AudioExecutionInput;
   readonly status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
   readonly phase?: "queued" | "prepare" | "submit" | "poll" | "download" | "check" | "save" | "adopt" | "complete";
+  readonly liveStage?: "queued" | "running" | null;
+  readonly liveConfirmedAt?: number | null;
   readonly externalTaskId?: string | null;
   readonly klingDraftOutput?: KlingDraftOutputInput | null;
   readonly runningHubSucceededAt?: string | null;
@@ -3494,6 +3496,8 @@ export interface Job extends ProjectEntity {
   readonly execution: TextExecution | ImageExecution | VideoExecution | AudioExecution;
   readonly status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
   readonly phase: "queued" | "prepare" | "submit" | "poll" | "download" | "check" | "save" | "adopt" | "complete";
+  readonly liveStage?: "queued" | "running" | null;
+  readonly liveConfirmedAt?: number | null;
   readonly externalTaskId: string | null;
   readonly klingDraftOutput?: KlingDraftOutput | null;
   readonly runningHubSucceededAt?: string | null;

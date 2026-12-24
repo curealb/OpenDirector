@@ -303,7 +303,9 @@ window.__ModuleLoader__.load({
       .odc header{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;font-size:20px;font-weight:550}
       .odc-brand,.odc-links{display:flex;align-items:center;gap:9px}
       .odc-links{flex-wrap:wrap;gap:4px 16px}
-      .odc header button{margin-left:auto;white-space:nowrap}
+      .odc-header-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 10px;margin-left:auto}
+      .odc-header-actions button{white-space:nowrap}
+      .odc-plugin{font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary);white-space:nowrap}
       .odc .odc-intro{font-size:14px;margin:12px 0 -10px}
       .odc a.odc-external{min-height:26px;padding:0;gap:4px;white-space:nowrap;font-weight:450;border-radius:3px}
       .odc a.odc-external span:first-child{text-decoration:underline;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent)}
@@ -1191,7 +1193,12 @@ window.__ModuleLoader__.load({
                 externalLink(website, t('site')),
                 externalLink(repository, t('github')),
               ),
-              h('button', { onClick: () => ctx.layout.selectPanel(null) }, t('chat')),
+              h(
+                'div',
+                { className: 'odc-header-actions' },
+                data.pluginVersion && h('span', { className: 'odc-plugin' }, 'dsh-opendirector v' + data.pluginVersion),
+                h('button', { onClick: () => ctx.layout.selectPanel(null) }, t('chat')),
+              ),
             ),
             data.nonce &&
               !connected &&

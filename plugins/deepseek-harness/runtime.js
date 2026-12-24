@@ -45,6 +45,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:net'
 
 const home = homedir()
+const pluginVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 const root = join(process.env.DSH_HOME || join(home, '.dsh'), 'opendirector-connector')
 const expand = (path) => resolve(path.replace(/^~(?=[\\/]|$)/, () => home))
 const workspace = process.env.OPENDIRECTOR_ROOT
@@ -292,6 +293,7 @@ export async function status(refresh = false) {
   const version = installed && !active ? installedVersion(runtimeRoot()) : undefined
   return {
     revision: before.revision,
+    pluginVersion,
     interrupted: before.interrupted,
     autoConnect: !before.interrupted && !before.installFailed && saved !== null,
     workspaceOwner: record ? 'local' : desktop ? 'desktop' : undefined,

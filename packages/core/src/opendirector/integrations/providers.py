@@ -36,6 +36,7 @@ from opendirector.integrations.model_adapters import (BailianImages, BailianSpee
                                                     VllmOmniMusic, VllmOmniScore, ZhipuSpeech, image_parts)
 from opendirector.domain.providers.capabilities import ImageRequest, MusicRequest, ScoreRequest, SpeechRequest
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 class GeneratedArtifact(NamedTuple):
@@ -359,6 +360,7 @@ class GenerationProviders(VolcengineGeneration):
                             raise provider_failure(value, stage='poll', http_status=200, secrets=secrets)
                         if value.get('status') not in {'queued', 'in_progress', 'running'}:
                             raise protocol_failure('poll')
+                        report_generation_activity(stage='queued' if value['status'] == 'queued' else 'running')
                         await asyncio.sleep(self.poll_interval)
                 if kind == 'audio' and task['parameters'].get('creation_type') == 'music':
                     params = task['parameters']

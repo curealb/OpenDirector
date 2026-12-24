@@ -31,6 +31,49 @@ opendirector --project PROJECT_UUID video create   --model MODEL_CONFIG_UUID   -
 
 `canvas add-material` 和 `video create` 通过必填的 `--x`、`--y` 明确创建位置。`canvas add-material` 新建的节点默认以素材文件名为标题，在画布和时间线素材库中显示；可用 `--title` 另行指定。Agent 先读取画布对象的位置、尺寸及分组，再安排新元素布局。`video create` 创建可编辑的生成节点与参考关系，返回 `specId` 和 `itemId`。所有画布修改命令以及批量事务通过共用返回层提供 `canvasItems`，包含元素身份、版本、位置、尺寸、父级、坐标系及可见性。位置未变化的操作也返回目标元素的几何信息，供后续布局判断。几何信息读取失败时，回执保留已提交状态并返回 `geometryReadError`。模型可通过配置 UUID 或唯一匹配的完整模型名指定。重名配置返回候选 UUID 和端点，由调用者明确选择。模型的输入模式必须支持所选参数。`--reference-item` 支持重复指定参考节点。`--keyframe ITEM_UUID@秒数` 把一张图片节点固定到成片的该时间点，可重复指定；它只用于参考模式，需要模型的 `inputRules.maxKeyframes` 不为空，并且至少同时有一个 `--reference-item`。提交生成时使用创建回执中的对象版本，后台任务由服务端继续执行。
 
+## MCP 标准输入输出服务 / MCP over stdio
+
+在已安装当前版本的环境里运行以下命令。先启动 OpenDirector 桌面版或 API，然后把第一条命令输出的 `opendirector` 条目合并到 WorkBuddy 的 `mcpServers`，保留已有服务。确保客户端的 PATH 能找到当前版本的 `opendirector`。客户端会启动 `opendirector mcp`，无需另开 MCP 端口。命令只打印配置，不修改客户端。
+
+Run these commands in an environment with the current package installed. Start the desktop app or API, then merge the first command’s `opendirector` entry into WorkBuddy’s `mcpServers`, keeping existing entries. Make sure the client can find the current `opendirector` on PATH. The client launches the server over standard input and output without an MCP port. The config command prints JSON and leaves client settings untouched.
+
+```bash
+opendirector mcp config
+opendirector --url http://127.0.0.1:18000 --project PROJECT_UUID mcp config --read-only
+opendirector mcp config --toolset core --toolset timeline --files-root /absolute/exchange
+```
+
+未指定服务地址和工程时，默认配置如下。 / Default configuration without a server URL or project ID.
+
+```json
+{
+  "mcpServers": {
+    "opendirector": {
+      "command": "opendirector",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+- **连接和范围**。沿用 CLI 服务发现和 `OPENDIRECTOR_API_URL`。客户端工作目录不同或发现失败时显式指定 `--url`。默认用 `project_list` 查找工程，在工具参数中传 `projectId`。用 `--project` 或 `OPENDIRECTOR_PROJECT_ID` 固定工程后，不提供工程列表和新建工具，也不能在调用里切换工程。用 `--read-only` 限制为查询。默认允许写入和提交可能计费的生成任务，仅连接可信客户端。
+- **工具**。默认 `core` 包含工程、素材、模型、画布文本、视频生成和任务查询等常用操作。`--toolset` 可重复指定，显式选择后替换默认集合。按需加入下表中的组，或用 `all` 加载所有已开放的工具。仅在指定 `--files-root` 后开放本地素材导入、下载和时间线包导入导出，文件路径须在此目录内。请使用专门的交换目录。时间线导出得到可编辑的 `.timeline.zip`。服务不开放通用命令执行、安装升级、凭证管理、编辑权接管或依赖内置会话的工具。
+- **试用**。请 WorkBuddy「查询工程摘要，创建一个标题为 MCP test、正文为 Hello 的文本节点，然后按返回的 itemId 读回正文」。`project_show` 用 `summary: true` 时省略 `view` 和 `item_id`。`canvas_text_create` 直接传 `markdown`、`x` 和 `y`。用 `asset_write_text` 时带上文件扩展名，如 `plan.txt`。
+- **任务和重试**。写入前生成并保存 `operationId`（部分手工命令使用 `operation_id`，见工具定义）。仅用原身份和相同输入重试支持重放的操作。结果未知时先用 `receipt_show` 查询。`video_create` 创建可编辑节点，回执的 `next.arguments` 包含提交所需的版本和操作身份。确认后调用 `generation_submit`，收到 `jobIds` 后用 `job_wait` 或 `job_show` 查询。断开 MCP 不取消已受理的后台任务。版本冲突时重新读取工程并核对修改。单次 CLI 输入上限为 16 MiB。结果超过 4 MiB 时改查摘要或单个对象。
+
+| 工具组 / Toolsets | 取值 / Values |
+| --- | --- |
+| 常用与查询 / Common and queries | `core`, `project`, `query`, `model`, `receipt`, `job` |
+| 创作与生成 / Creation and generation | `asset`, `canvas`, `video`, `audio`, `generation`, `generation-spec`, `reference`, `result` |
+| 编辑与编排 / Editing and orchestration | `editor`, `timeline`, `motion`, `history`, `group`, `pipeline`, `creation` |
+
+- **Connection and scope.** The server uses normal CLI discovery and `OPENDIRECTOR_API_URL`. Supply `--url` if the client starts in another directory or discovery fails. Use `project_list` and pass `projectId` to project tools. Pinning with `--project` or `OPENDIRECTOR_PROJECT_ID` removes project listing and creation and prevents switching projects per call. Use `--read-only` for queries only. Connect trusted clients only, since defaults allow writes and potentially billable submissions.
+- **Tools.** The default `core` set covers common project, asset, model, canvas text, video generation and job operations. Repeated `--toolset` options replace the default. Include `core` to keep it, or use `all` for all exposed tools. Use a dedicated `--files-root` directory to enable local asset import/download and timeline package import/export. Paths must stay inside it. Timeline export produces an editable `.timeline.zip`. Shell execution, upgrades, credentials, edit takeover and tools requiring an internal agent turn are excluded.
+- **Try it.** Ask WorkBuddy to read a project summary, create a text item titled MCP test containing Hello and read it back by itemId. With `project_show`, use `summary: true` alone. Pass `markdown`, `x` and `y` to `canvas_text_create`. Include an extension such as `plan.txt` for `asset_write_text`.
+- **Jobs and retries.** Generate and save an `operationId` before writing (some tools use `operation_id`, see the schema). For replayable writes, retry only with identical input and identity. Check `receipt_show` first if the outcome is unknown. After `video_create`, review the editable node and pass `next.arguments` to `generation_submit` when authorized. Track the returned `jobIds` with `job_wait` or `job_show`. Disconnecting leaves accepted jobs running. Reread and reconcile edits on conflict. CLI input is limited to 16 MiB per call. Request summaries or individual objects for results exceeding 4 MiB.
+
+## 业务命令 / Business commands
+
 ### 读取文档 / Read a document
 
 在 Agent Shell 中，从 `opendirector project show --summary` 返回的 `turnReferences` 中选择本轮素材 ID，运行 `opendirector asset read --id ASSET_UUID`。独立终端使用上面的 `--project` 形式。命令输出 JSON，不下载原件。普通文本返回字符串，DOCX 返回正文与可用的标题、表格和插图位置，XLSX 返回工作表和单元格，CSV 返回带原始行号的记录。沿用现有读取限额，超限时请先拆分文件。

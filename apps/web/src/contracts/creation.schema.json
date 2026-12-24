@@ -10506,6 +10506,37 @@
             "title": "Phase",
             "type": "string"
           },
+          "liveStage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Service-confirmed stage of a running execution; omitted unless a backend signal supplies it.",
+            "title": "Livestage"
+          },
+          "liveConfirmedAt": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Last confirmed backend response time for a running execution, in Unix milliseconds.",
+            "title": "Liveconfirmedat"
+          },
           "externalTaskId": {
             "anyOf": [
               {
@@ -34911,6 +34942,37 @@
             ],
             "title": "Phase",
             "type": "string"
+          },
+          "liveStage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Service-confirmed stage of a running execution; omitted unless a backend signal supplies it.",
+            "title": "Livestage"
+          },
+          "liveConfirmedAt": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Last confirmed backend response time for a running execution, in Unix milliseconds.",
+            "title": "Liveconfirmedat"
           },
           "externalTaskId": {
             "anyOf": [

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { HuggingFaceLink } from "../providers/HuggingFaceLink";
+import { DeploymentSpacePlan } from "../providers/DeploymentSpacePlan";
 import { errorMessage } from "../../backend/api.ts";
 import {
   installLocalH3,
@@ -13,6 +14,10 @@ import {
   type LocalH3Hardware,
   type LocalH3Status,
 } from "../../backend/localH3.ts";
+import {
+  capabilityIncrements,
+  formatGiB,
+} from "../../backend/localH3Space.ts";
 import { useT } from "../../i18n/I18nProvider";
 import type { MessageKey } from "../../i18n/types.ts";
 
@@ -28,6 +33,9 @@ const BLOCKER_KEYS = {
   busy: "models.localH3.blockerBusy",
   noCapability: "models.localH3.blockerNoCapability",
   license: "models.localH3.blockerLicense",
+  checking: "models.localH3.blockerChecking",
+  checkError: "models.localH3.blockerCheckError",
+  space: "models.localH3.blockerSpace",
 } as const;
 
 const CHECK_KEYS: Record<string, MessageKey> = {  os: "models.localH3.checkOs",
@@ -37,10 +45,6 @@ const CHECK_KEYS: Record<string, MessageKey> = {  os: "models.localH3.checkOs",
   disk: "models.localH3.checkDisk",
   driver: "models.localH3.checkDriver",
 };
-
-function gigabytes(bytes: number) {
-  return `${(bytes / 1000 ** 3).toFixed(1)} GB`;
-}
 
 export function H3DeploymentDialog({ remove, close, reload }: {
   remove: boolean;
@@ -105,7 +109,12 @@ function LocalModelDialog({
   );
   const [selected, setSelected] = useState<Set<string>>(initial);
   const [accepted, setAccepted] = useState(false);
-  const [localHardware, setLocalHardware] = useState<LocalH3Hardware | null>(null);
+  const [hardwareState, setHardwareState] = useState<{
+    key: string;
+    status: "pending" | "ready" | "error";
+    value: LocalH3Hardware | null;
+    error: string;
+  }>({ key: "", status: "pending", value: null, error: "" });
   const [rootPath, setRootPath] = useState(status?.root ?? "");
   const [picking, setPicking] = useState(false);
   const [probe, retry] = useState(0);
@@ -113,18 +122,45 @@ function LocalModelDialog({
   const progress = status?.install.progress;
   const percent = progress?.percent ?? 0;
   const currentArtifact = progress?.artifact ?? "";
+  const selectedKey = useMemo(() => [...selected].sort().join(","), [selected]);
+  const artifactSignature = useMemo(
+    () => (status?.artifacts ?? []).map((item) => `${item.path}:${item.installed ? "1" : "0"}`)
+      .sort().join("|"),
+    [status?.artifacts],
+  );
+  const capabilitySignature = useMemo(
+    () => Object.entries(status?.capabilities ?? {}).filter(([, ready]) => ready)
+      .map(([id]) => id).sort().join(","),
+    [status?.capabilities],
+  );
+  const planKey = `${selectedKey}|${status?.root ?? ""}|${artifactSignature}|${capabilitySignature}|${probe}`;
 
   useEffect(() => {
+    const key = planKey;
     const ids = [...selected];
     let active = true;
-    setLocalHardware(null);
+    setHardwareState({ key, status: "pending", value: null, error: "" });
     void localH3Hardware(ids).then(value => {
-      if (active) setLocalHardware(value);
+      if (active) setHardwareState({ key, status: "ready", value, error: "" });
     }).catch(failure => {
-      if (active) setError(errorMessage(failure));
+      if (active) setHardwareState({ key, status: "error", value: null, error: errorMessage(failure) });
     });
     return () => { active = false; };
-  }, [selected, setError, probe]);
+  }, [planKey, selected]);
+
+  const localHardware = hardwareState.key === planKey && hardwareState.status === "ready"
+    ? hardwareState.value : null;
+  const verifiedArtifacts = useMemo(
+    () => localHardware?.space.verifiedArtifacts ?? [],
+    [localHardware],
+  );
+  const increments = useMemo(
+    () => capabilityIncrements(model, selected, verifiedArtifacts),
+    [model, selected, verifiedArtifacts],
+  );
+  const hardwarePending = hardwareState.key !== planKey || hardwareState.status === "pending";
+  const hardwareError = hardwareState.key === planKey && hardwareState.status === "error";
+  const hardwareErrorMessage = hardwareError ? hardwareState.error : "";
 
   useEffect(() => {
     if (status?.root) setRootPath(status.root);
@@ -228,16 +264,20 @@ function LocalModelDialog({
   const detected: Record<string, string | null> = localHardware ? {
     gpu: localHardware.detected.gpu ?? (localHardware.gpuProbe === "empty" ? t("localModels.noGpu") : null),
     driver: localHardware.detected.driver,
-    vram: localHardware.detected.vramMb ? (localHardware.detected.vramMb / 1024).toFixed(0) + " GB" : null,
-    ram: localHardware.detected.ramBytes ? (localHardware.detected.ramBytes / 2 ** 30).toFixed(1) + " GB" : null,
-    disk: localHardware.detected.diskFreeBytes ? (localHardware.detected.diskFreeBytes / 2 ** 30).toFixed(0) + " GB" : null,
+    vram: localHardware.detected.vramMb ? (localHardware.detected.vramMb / 1024).toFixed(0) + " GiB" : null,
+    ram: localHardware.detected.ramBytes ? formatGiB(localHardware.detected.ramBytes) : null,
+    disk: localHardware.detected.diskFreeBytes ? formatGiB(localHardware.detected.diskFreeBytes) : null,
   } : {};
   const nextUninstalled = model.capabilities.filter((item) => !installed.has(item.id));
+  const space = localHardware?.space;
   const blocker = installing ? "installing"
     : busy ? "busy"
       : !selectedCaps.length ? "noCapability"
         : !accepted ? "license"
-          : null;
+          : hardwarePending ? "checking"
+            : hardwareError ? "checkError"
+              : localHardware?.space?.ok !== true ? "space"
+                : null;
 
   return (
     <div className="cw-local-dialog-backdrop" role="presentation" onClick={onClose}>
@@ -275,7 +315,9 @@ function LocalModelDialog({
                   </span>
                   <span className={`cw-local-ability-state${isInstalled ? " is-installed" : ""}`}>
                     {isInstalled ? t("models.localH3.installed")
-                      : capability ? gigabytes(capability.totalBytes) : ""}
+                      : capability ? ((increments[ability.id] ?? 0) > 0
+                        ? `+${formatGiB(increments[ability.id] ?? 0)}`
+                        : t("models.localH3.noExtraDownload")) : ""}
                   </span>
                   {isInstalled && <span className="cw-local-ability-bar is-done" />}
                   {!isInstalled && capabilityProgress(ability.id) > 0 && (
@@ -286,6 +328,7 @@ function LocalModelDialog({
                 </label>
               );
             })}
+            <p className="cw-local-hint">{t("models.localH3.commonWeights", { size: formatGiB(model.commonBytes) })}</p>
             <p className="cw-local-hint">{t("models.localH3.uninstallHint")}</p>
           </div>
           <aside className="cw-local-hardware">
@@ -333,6 +376,14 @@ function LocalModelDialog({
                 ))}
               </tbody>
             </table>
+            <DeploymentSpacePlan
+              plan={space}
+              pending={hardwarePending}
+              error={hardwareError}
+              errorMessage={hardwareErrorMessage}
+              onRecheck={() => retry(probe + 1)}
+              disabled={installing || busy}
+            />
             <label className="cw-local-license">
               <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)}
                      aria-describedby={blocker ? "cw-local-install-blocker" : undefined} />
@@ -436,7 +487,7 @@ function RemoveLocalModelDialog({
                    onChange={(event) => setModels(event.target.checked)} />
             <span>
               <strong>{t("models.localH3.removeModels")}</strong>
-              <em>{t("models.localH3.removeModelsHint", { size: gigabytes(status.modelsBytes) })}</em>
+              <em>{t("models.localH3.removeModelsHint", { size: formatGiB(status.modelsBytes) })}</em>
             </span>
           </label>
         </div>

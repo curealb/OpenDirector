@@ -1,6 +1,6 @@
 ---
 name: opendirector
-description: Install, update, launch, connect to, or repair OpenDirector, including the dsh-opendirector plugin for DeepSeek Harness (DSH). Use its CLI to plan and edit videos, generate media, replace characters, optimize prompts, manage assets, arrange timelines and export. 用于安装、更新、启动、连接、修复 OpenDirector 和 DSH 插件，以及视频创作、人物替换、提示词优化、素材管理、时间线编排和导出。
+description: Install, update, launch, connect to, or repair OpenDirector, configure and verify MCP for the current agent, or set up the dsh-opendirector plugin for DeepSeek Harness (DSH). Use its CLI to plan and edit videos, generate media, replace characters, optimize prompts, manage assets, arrange timelines and export. 用于安装、更新、启动、连接、修复 OpenDirector 和 DSH 插件、为当前智能体配置并验证 MCP，以及视频创作、人物替换、提示词优化、素材管理、时间线编排和导出。
 ---
 
 # OpenDirector
@@ -14,6 +14,12 @@ links at the same revision.
 - **DeepSeek Harness (DSH).** If the user targets DSH or is working in DSH,
   use only [dsh-opendirector](references/dsh.md) for setup, updates and repair.
   Use the plugin's tools for project work. Skip the standalone steps below.
+- **External agent setup.** When setting up OpenDirector for the current
+  agent or connecting a named MCP client, follow [MCP setup](references/mcp.md).
+  Guide installation if needed, then register and verify the connection.
+  For a general install in a known external MCP host, include this step unless
+  the user wants only the app, CLI, download or instructions. Inside OpenDirector
+  keep the assigned transport and project.
 - **Standalone OpenDirector.** For desktop, CLI or an existing service,
   follow [setup](references/setup.md). Reuse a working instance.
 - **Browse creative skills.** With the local CLI, run `opendirector skill list`.

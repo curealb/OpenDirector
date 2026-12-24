@@ -32,6 +32,7 @@ import { PriorityLimiter } from "./priorityLimiter.ts";
 import { abortable, resilientRead, type ReadOptions } from "./resilientRead.ts";
 
 export type CreationOperation = BatchPayloadInput["operations"][number];
+type LiveJobActivity = { stage?: "queued" | "running"; confirmedAt?: number };
 export interface VideoConversionTask {
   id: string;
   projectId: string;
@@ -152,7 +153,61 @@ export class CreationClient {
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
   private livePhases = new Map<string, string>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
+  private liveActivities = new Map<string, LiveJobActivity>();
+  private jobActivityListeners = new Set<(jobId: string, activity: LiveJobActivity | null) => void>();
+  private liveRevision = 0;
   readonly id: string;
+  generationRevision() {
+    return this.liveRevision;
+  }
+  private resetLiveOverlay() {
+    const phases = [...this.livePhases.keys()];
+    const activities = [...this.liveActivities.keys()];
+    if (!phases.length && !activities.length) return;
+    this.livePhases.clear();
+    this.liveActivities.clear();
+    this.liveRevision += 1;
+    for (const id of phases) {
+      for (const listener of this.jobPhaseListeners) listener(id, null);
+    }
+    for (const id of activities) {
+      for (const listener of this.jobActivityListeners) listener(id, null);
+    }
+  }
+  private replaceLiveOverlay(
+    phases: Record<string, string | null>,
+    activities: Record<string, LiveJobActivity | null>,
+  ) {
+    const nextPhases = new Map(
+      Object.entries(phases).filter(([, phase]) => phase !== null),
+    ) as Map<string, string>;
+    const nextActivities = new Map(
+      Object.entries(activities).filter(
+        ([, activity]) => activity !== null && activity !== undefined,
+      ),
+    ) as Map<string, LiveJobActivity>;
+    const oldPhases = [...this.livePhases.keys()];
+    const oldActivities = [...this.liveActivities.keys()];
+    this.livePhases = nextPhases;
+    this.liveActivities = nextActivities;
+    this.liveRevision += 1;
+    for (const id of oldPhases) {
+      if (!nextPhases.has(id)) {
+        for (const listener of this.jobPhaseListeners) listener(id, null);
+      }
+    }
+    for (const [id, phase] of nextPhases) {
+      for (const listener of this.jobPhaseListeners) listener(id, phase);
+    }
+    for (const id of oldActivities) {
+      if (!nextActivities.has(id)) {
+        for (const listener of this.jobActivityListeners) listener(id, null);
+      }
+    }
+    for (const [id, activity] of nextActivities) {
+      for (const listener of this.jobActivityListeners) listener(id, activity);
+    }
+  }
   listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
     this.editSessionListeners.add(listener);
     if (this.lastEditingState) listener(this.lastEditingState);
@@ -168,11 +223,31 @@ export class CreationClient {
   }
   generationSnapshot() {
     const snapshot = this.snapshot;
-    if (!snapshot || !this.livePhases.size) return snapshot;
+    if (!snapshot) return snapshot;
+    const hasOverlay = this.livePhases.size > 0 || this.liveActivities.size > 0;
+    const hasSnapshotLive = snapshot.jobs.some(
+      (job) => job.liveStage !== undefined || job.liveConfirmedAt !== undefined,
+    );
+    if (!hasOverlay && !hasSnapshotLive) return snapshot;
     const jobs = snapshot.jobs.map((job) => {
+      const {
+        liveStage: _liveStage,
+        liveConfirmedAt: _liveConfirmedAt,
+        ...base
+      } = job;
+      let next: Job = base;
+      if (job.status !== "running") return next;
       const phase = this.livePhases.get(job.id);
-      if (job.status !== "running" || (phase !== "download" && phase !== "save")) return job;
-      return { ...job, phase } satisfies Job;
+      if (phase === "download" || phase === "save")
+        next = { ...next, phase } satisfies Job;
+      const activity = this.liveActivities.get(job.id);
+      if (activity) {
+        if (activity.stage)
+          next = { ...next, liveStage: activity.stage } satisfies Job;
+        if (typeof activity.confirmedAt === "number")
+          next = { ...next, liveConfirmedAt: activity.confirmedAt } satisfies Job;
+      }
+      return next;
     });
     return { ...snapshot, jobs };
   }
@@ -180,6 +255,14 @@ export class CreationClient {
     this.jobPhaseListeners.add(listener);
     return () => {
       this.jobPhaseListeners.delete(listener);
+    };
+  }
+  listenJobActivity(
+    listener: (jobId: string, activity: LiveJobActivity | null) => void,
+  ) {
+    this.jobActivityListeners.add(listener);
+    return () => {
+      this.jobActivityListeners.delete(listener);
     };
   }
   constructor(id: string) {
@@ -556,6 +639,7 @@ export class CreationClient {
   }
   stopSubscription() {
     this.subscription?.abort();
+    this.resetLiveOverlay();
   }
   restartSubscription() {
     if (this.snapshot && this.subscription) this.subscribe();
@@ -563,6 +647,7 @@ export class CreationClient {
   private subscribe() {
     this.lastEditingState = undefined;
     this.subscription?.abort();
+    this.resetLiveOverlay();
     const controller = new AbortController();
     this.subscription = controller;
     void (async () => {
@@ -602,11 +687,13 @@ export class CreationClient {
         } catch {
           attempt.abort();
           if (controller.signal.aborted) return;
+          this.resetLiveOverlay();
           // Cursor rejection/server replacement falls back to an authoritative
           // snapshot; an interrupted stream resumes from that snapshot's cursor.
           await this.refreshSubscription().catch(() => {});
         }
         if (controller.signal.aborted) return;
+        this.resetLiveOverlay();
         await new Promise<void>((resolve) => {
           const finish = () => {
             clearTimeout(timer);
@@ -644,6 +731,7 @@ export class CreationClient {
           editSession?: { mode: "edit" | "preview" } | null;
           assistantRuns?: unknown;
           jobPhases?: Record<string, string | null>;
+          jobActivity?: Record<string, LiveJobActivity | null>;
         };
         if (payload.editSession) {
           this.lastEditingState = parseEditingState(payload.editSession);
@@ -652,19 +740,10 @@ export class CreationClient {
         if (payload.assistantRuns !== undefined) {
           for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
         }
-        if (payload.jobPhases) {
-          const oldIds = [...this.livePhases.keys()];
-          this.livePhases.clear();
-          for (const id of oldIds) {
-            if (!Object.hasOwn(payload.jobPhases, id)) {
-              for (const listener of this.jobPhaseListeners) listener(id, null);
-            }
-          }
-          for (const [jobId, phase] of Object.entries(payload.jobPhases)) {
-            if (phase !== null) this.livePhases.set(jobId, phase);
-            for (const listener of this.jobPhaseListeners) listener(jobId, phase);
-          }
-        }
+        this.replaceLiveOverlay(
+          payload.jobPhases ?? {},
+          payload.jobActivity ?? {},
+        );
         if (typeof payload.eventCursor === "number" && payload.eventCursor > this.snapshot.eventCursor) {
           await this.refreshSubscription(payload.eventCursor);
         }
@@ -681,11 +760,24 @@ export class CreationClient {
         const payload = data as { jobId: string; phase: string | null };
         if (payload.phase === null) this.livePhases.delete(payload.jobId);
         else this.livePhases.set(payload.jobId, payload.phase);
+        this.liveRevision += 1;
         for (const listener of this.jobPhaseListeners) listener(payload.jobId, payload.phase);
         break;
       }
+      case "job_activity": {
+        const payload = data as {
+          jobId: string;
+          activity: LiveJobActivity | null;
+        };
+        if (payload.activity === null) this.liveActivities.delete(payload.jobId);
+        else this.liveActivities.set(payload.jobId, payload.activity);
+        this.liveRevision += 1;
+        for (const listener of this.jobActivityListeners)
+          listener(payload.jobId, payload.activity);
+        break;
+      }
       case "project_deleted":
-        this.subscription?.abort();
+        this.stopSubscription();
         break;
       default:
         break;
@@ -1294,7 +1386,7 @@ export class CreationClient {
   pauseDisplayReads() {
     this.referenceCheck?.abort();
     this.textRead?.abort();
-    this.subscription?.abort();
+    this.stopSubscription();
     for (const read of this.mediaReads.values()) {
       if (!read.retained) read.controller.abort();
     }
@@ -1309,7 +1401,6 @@ export class CreationClient {
   close() {
     this.stopSubscription();
     this.subscription = undefined;
-    this.livePhases.clear();
     this.textRead?.abort();
     this.deferredTexts = undefined;
     this.referenceCheck?.abort();

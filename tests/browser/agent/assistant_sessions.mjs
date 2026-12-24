@@ -73,10 +73,6 @@ async function checkReadOnlyPreview(browser, projectId, locale, check) {
 }
 
 test("assistant_sessions", async () => {
-  /** Real UI, session APIs and disk persistence; only model replies are fixtures.
-   * Start creation_server.py with --assistant-fixture before running this check.
-   */
-
   const { api, headers, until, createProject } = await assistantFixture();
   const browser = await launchBrowser();
   try {
@@ -1775,8 +1771,11 @@ test("assistant_sessions", async () => {
     assert.equal(await panel.locator(".cw-question-continue-button").count(), 0);
     assert.equal((await api(path)).tasks[0].acceptedReceipts.length, 1);
 
-    for (const delayAnswer of [false, true]) {
-      await newAsk("Stop with a saved or in-flight answer");
+    for (const action of ["reload", "late-receipt", "reload-stop", "stop-saved", "stop-pending"]) {
+      await newAsk(action);
+      const stop = action.includes("stop");
+      let continuationId;
+      page.on("request", observe);
       await withPausedAssistant(async () => {
         await sendPrompt("询问短片时长");
         await durationOption.waitFor();
@@ -1784,23 +1783,53 @@ test("assistant_sessions", async () => {
         const submit = panel.getByRole("button", { name: "提交回答", exact: true });
         const saved = panel.locator('[data-decision-status="answer_saved"]');
         const held = await holdRequest(answersPattern, submit);
-        page.on("request", observe);
-        if (!delayAnswer) {
+        if (action === "late-receipt") {
+          const response = await held.fetch();
+          const receipt = await response.json();
+          assert.equal(receipt.busy, true);
+          continuationId = receipt.continuationId;
+          await api("/creation-test-assistant-gate", { open: true });
+          await stopReply.waitFor({ state: "hidden" });
+          await held.fulfill({ response });
+          return;
+        }
+        if (action !== "stop-pending") {
           await held.continue();
           await saved.waitFor();
         }
-        const stopped = page.waitForResponse(/\/stop\?/);
-        await stopReply.click();
-        assert.ok((await stopped).ok());
-        await stopReply.waitFor({ state: "hidden" });
-        if (delayAnswer) await held.continue();
-        await saved.waitFor();
-        assert.equal((await api(path)).messages.at(-1).status, "stopped");
+        if (action.startsWith("reload")) {
+          const { activeTurnId } = await api(path);
+          const attached = page.waitForRequest(`**/turns/${activeTurnId}/events*`);
+          await reloadChat();
+          await attached;
+          await stopReply.waitFor();
+          await saved.waitFor();
+        }
+        if (stop) {
+          const stopped = page.waitForResponse(/\/stop\?/);
+          await stopReply.click();
+          assert.ok((await stopped).ok());
+          await stopReply.waitFor({ state: "hidden" });
+          if (action === "stop-pending") await held.continue();
+          await saved.waitFor();
+        }
+        const state = await api(path);
+        assert.equal(state.messages.at(-1).status, stop ? "stopped" : "streaming");
+        assert.equal(state.decisions[0].status, "answer_saved");
         assert.deepEqual(continuations, []);
-        page.off("request", observe);
+        continuationId = state.decisions[0].continuationId;
       });
-      await panel.locator(".cw-question-continue-button").click();
+      if (stop) {
+        await reloadChat();
+        const resume = panel.locator(".cw-question-continue-button");
+        await resume.waitFor();
+        assert.deepEqual(continuations, []);
+        await resume.click();
+      }
       await confirmPlan.waitFor();
+      page.off("request", observe);
+      assert.deepEqual(continuations.splice(0), [continuationId]);
+      assert.equal((await api(path)).tasks[0].acceptedReceipts.length, 0);
     }
 
     await askWithReference("分步验收", "plan-input.txt");
@@ -1827,20 +1856,28 @@ test("assistant_sessions", async () => {
     await cancelRevision.click();
     assert.ok(await reviseFailed.isDisabled());
 
-    const turnRequest = page.waitForRequest("**/assistant/turns");
-    await askWithReference("询问短片时长", "rename-input.txt");
-    await durationOption.waitFor();
-    const input = (await api(projectPath)).assets.find(asset => asset.name === "rename-input.txt");
-    const rename = await page.request.post(base + "/api" + projectPath + "/commands", {
-      headers: { ...headers, "X-OpenDirector-Session": (await turnRequest).headers()["x-opendirector-session"] },
-      data: {
-        type: "asset.updateMetadata", projectId, commandId: crypto.randomUUID(),
-        payload: { assetId: input.id, name: "new-name.txt" },
-        expectedVersions: [{ objectType: "asset", id: input.id, revision: input.revision }],
-      },
-    });
-    assert.equal((await rename.json()).status, "applied");
-    await panel.locator('[data-decision-status="invalidated"]').waitFor();
+    for (const [prompt, control] of [["询问短片时长", durationOption], ["分步验收", confirmPlan]]) {
+      const turnRequest = page.waitForRequest("**/assistant/turns");
+      const name = `rename-${prompt}.txt`;
+      await askWithReference(prompt, name);
+      await until(() => control.isEnabled(), Boolean, "Available before rename");
+      const input = (await api(projectPath)).assets.find(asset => asset.name === name);
+      const rename = await page.request.post(base + "/api" + projectPath + "/commands", {
+        headers: { ...headers, "X-OpenDirector-Session": (await turnRequest).headers()["x-opendirector-session"] },
+        data: {
+          type: "asset.updateMetadata", projectId, commandId: crypto.randomUUID(),
+          payload: { assetId: input.id, name: "new-" + name },
+          expectedVersions: [{ objectType: "asset", id: input.id, revision: input.revision }],
+        },
+      });
+      assert.equal((await rename.json()).status, "applied");
+      if (control === durationOption) await panel.locator('[data-decision-status="invalidated"]').waitFor();
+      else {
+        await until(() => confirmPlan.isDisabled(), Boolean, "The reviewed input changed");
+        await reloadChat();
+        assert.ok(await confirmPlan.isDisabled());
+      }
+    }
 
     await create.click();
     await waitForConversation(state => !state.messages.length, "Start ordinary Auto progress");

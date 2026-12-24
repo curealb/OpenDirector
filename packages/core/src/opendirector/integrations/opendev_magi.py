@@ -21,6 +21,7 @@ from opendirector.domain.input_rules import input_rules
 from opendirector.domain.references import project_content
 from opendirector.media.image_normalize import normalize_reference_image
 from opendirector.media.probe import probe, require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 ENDPOINT = opendev_magi.BASE + '/miga/v2/generations'
@@ -105,6 +106,7 @@ class MagiGeneration(VolcengineGeneration):
                                                http_status=200, secrets=secrets)
                     if status not in PENDING:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if status in {'submitted', 'created', 'pending', 'queued', 'queueing'} else 'running')
                     await asyncio.sleep(self.poll_interval)
         except httpx.TimeoutException:
             raise transport_failure(stage, timeout=True) from None

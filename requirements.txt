@@ -11,11 +11,19 @@ anyio==4.15.1
     # via
     #   opendirector (pyproject.toml)
     #   httpx
+    #   mcp
+    #   sse-starlette
     #   starlette
+attrs==26.1.0
+    # via
+    #   jsonschema
+    #   referencing
 certifi==2026.7.22
     # via
     #   httpcore
     #   httpx
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+    # via cryptography
 click==8.5.0
     # via
     #   import-linter
@@ -24,6 +32,8 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via
     #   pytest
     #   typer
+cryptography==51.0.1
+    # via pyjwt
 distlib==0.4.4
     # via opendirector (pyproject.toml)
 execnet==2.1.2
@@ -43,7 +53,11 @@ h11==0.16.0
 httpcore==1.0.9
     # via httpx
 httpx==0.28.1
-    # via opendirector (pyproject.toml)
+    # via
+    #   opendirector (pyproject.toml)
+    #   mcp
+httpx-sse==0.4.3
+    # via mcp
 idna==3.20
     # via
     #   anyio
@@ -52,10 +66,16 @@ import-linter==2.16
     # via opendirector (pyproject.toml)
 iniconfig==2.3.1
     # via pytest
+jsonschema==4.26.0
+    # via mcp
+jsonschema-specifications==2025.9.1
+    # via jsonschema
 markdown-it-py==4.2.0
     # via
     #   opendirector (pyproject.toml)
     #   rich
+mcp==1.30.0
+    # via opendirector (pyproject.toml)
 mdurl==0.1.2
     # via markdown-it-py
 numpy==2.5.5
@@ -76,56 +96,90 @@ pluggy==1.7.0
     # via
     #   pytest
     #   pytest-xdist
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+    # via cffi
 pydantic==2.14.1
     # via
     #   opendirector (pyproject.toml)
     #   fastapi
+    #   mcp
+    #   pydantic-settings
 pydantic-core==2.50.1
     # via pydantic
+pydantic-settings==2.16.4
+    # via mcp
 pygments==2.21.0
     # via
     #   pytest
     #   rich
+pyjwt==2.15.1
+    # via mcp
 pytest==9.1.1
     # via
     #   opendirector (pyproject.toml)
     #   pytest-xdist
 pytest-xdist==3.9.0
     # via opendirector (pyproject.toml)
+python-dotenv==1.2.4
+    # via pydantic-settings
 python-multipart==0.0.33
-    # via opendirector (pyproject.toml)
+    # via
+    #   opendirector (pyproject.toml)
+    #   mcp
+pywin32==312 ; sys_platform == 'win32'
+    # via mcp
 pyyaml==6.0.3
     # via opendirector (pyproject.toml)
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
 rich==15.0.0
     # via
     #   import-linter
     #   typer
+rpds-py==2026.9.1
+    # via
+    #   jsonschema
+    #   referencing
 shellingham==1.5.4
     # via typer
 socksio==1.0.0
     # via httpx
+sse-starlette==4.0.1
+    # via mcp
 starlette==1.8.0
     # via
     #   opendirector (pyproject.toml)
     #   fastapi
+    #   mcp
+    #   sse-starlette
 typer==0.27.3
     # via opendirector (pyproject.toml)
 typing-extensions==4.16.0
     # via
     #   anyio
     #   fastapi
+    #   mcp
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
+    #   pydantic-settings
+    #   referencing
     #   starlette
     #   typing-inspection
 typing-inspection==0.4.4
     # via
     #   fastapi
+    #   mcp
     #   pydantic
+    #   pydantic-settings
 uv==0.11.16
-uvicorn==0.54.0
     # via opendirector (pyproject.toml)
+uvicorn==0.54.0
+    # via
+    #   opendirector (pyproject.toml)
+    #   mcp
 webrtcvad-wheels==2.0.14.post1
     # via opendirector (pyproject.toml)
 yt-dlp==2026.11.23

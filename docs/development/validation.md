@@ -120,11 +120,15 @@ main push、手动运行和 nightly 保持完整检查；`merge_group` 已接入
 
 Main pushes, manual runs and nightly retain full checks. Merge groups use the same full gate; Python ready selection remains disabled. When heavy checks are required, Python (imports, contracts, full pytest and bundled OpenCode), frontend/build/wheel and browser jobs run in parallel with browser fail-fast disabled; one failure does not cancel other journeys.
 
+Windows CLI 通过真实 MCP 管道验证中文和表情符号的写入、重放和读取，并核对大型动效文档保存后的完整源码。
+
 `windows-cli` 在 Windows 和 Python 3.14 上安装锁定依赖，运行 `python -m pytest tests/python/desktop/test_launcher.py -q`（限时 15 分钟）。它启动安装后的 `opendirector.exe serve`，检查首页和健康接口，并单独验证父进程管道打开时 API 能启动、管道关闭后能退出。同一任务还用真实子进程模拟 `taskkill` 超时、非零退出和未能终止进程，验证停止后可继续使用会话。还会在服务启动后安装一个模拟 ACP 协议的 dsh 命令，验证进程内重新检测、登录状态和移除命令。DSH 工作目录检查覆盖目录准备和进程启动被拒、模拟 ACP 工具报告访问被拒、手动重试、实际 Windows ACL 回滚及目录外权限不变。该检查独立于桌面安装包的路径筛选。
 
 On macOS, run the opt-in native DeepSeek workspace test with a new, dedicated pytest `--basetemp` outside the system temporary directory. DSH can allow writes to temporary storage, so a sibling file there cannot establish ordinary directory isolation. Never reuse a nonempty directory for this option.
 
 在 macOS 上手动验证 DeepSeek 工作目录时，请将 pytest 的 `--basetemp` 设为系统临时目录以外全新的专用测试目录。DSH 可能允许写入临时存储，该处的同级文件无法证明普通目录的隔离效果。切勿复用非空目录。
+
+The Windows CLI job verifies Unicode writes, replay and reads over MCP pipes, then compares a large Motion document with its persisted source.
 
 The `windows-cli` job installs locked dependencies on Windows with Python 3.14 and runs `python -m pytest tests/python/desktop/test_launcher.py -q` with a 15-minute job timeout. It launches the installed `opendirector.exe serve`, checks the home page and health endpoint, and separately verifies API readiness with the parent pipe open and shutdown on EOF. It also starts a real child and simulates a taskkill timeout, a nonzero exit and an ineffective success to verify that the conversation can resume. It also installs a test dsh executable speaking ACP after startup and checks rediscovery, authentication state and removal without restarting the service. DSH workspace checks cover interrupted setup, process launch denial, simulated ACP access denial and explicit retry, plus actual Windows ACL rollback and unchanged access outside the workspace. Desktop installer path filters do not affect this job.
 

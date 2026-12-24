@@ -354,7 +354,10 @@ export const generation = {
   "generation.activity.preparing": "Preparing references",
   "generation.activity.submitting": "Submitting to the model service",
   "generation.activity.queued": "Queued",
-  "generation.activity.generating": "Generating with the model service",
+  "generation.activity.generating": "Waiting for the model service",
+  "generation.activity.running": "The model service is running the task",
+  "generation.activity.confirmed": "Last confirmed {seconds}s ago",
+  "generation.activity.stale": "No update from the model service for {seconds}s; still checking",
   "generation.activity.finishing": "Reading and saving the result",
 
   "generation.history.draft": "Request draft",

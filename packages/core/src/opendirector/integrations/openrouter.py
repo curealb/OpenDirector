@@ -35,6 +35,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_heade
 from opendirector.integrations.reference_inputs import data_uri, image_type, reference_text, references, request_size
 from opendirector.integrations.volcengine import VolcengineGeneration, bounded, endpoint
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 def _is_openrouter_host(hostname):
@@ -436,6 +437,7 @@ class OpenRouterGeneration(VolcengineGeneration):
                         )
                     if status not in {'pending', 'queued', 'in_progress', 'processing', 'running'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if status in {'pending', 'queued'} else 'running')
                     await asyncio.sleep(self.poll_interval)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             raise protocol_failure(stage) from None

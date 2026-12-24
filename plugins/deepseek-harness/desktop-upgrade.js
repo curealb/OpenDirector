@@ -626,35 +626,43 @@ async function installedDesktop() {
 
 export async function latestDesktopVersion(platform, request = exec, policy, measure) {
   const sources = releasePolicy(policy)
-  const base = await selectSource(sources, 'desktop', 'latest', measure)
-  try {
-    const { stdout: location } = await request(
-      curl,
-      [
-        '-q',
-        '--fail',
-        '--silent',
-        '--head',
-        '--max-time',
-        '12',
-        '--output',
-        process.platform === 'win32' ? 'NUL' : '/dev/null',
-        '--write-out',
-        '%{redirect_url}',
-        base + 'latest',
-      ],
-      { timeout: 15000 },
-    )
-    const prefix = [base, official]
-      .map((url) => url + 'tag/v')
-      .find((prefix) => location?.startsWith(prefix))
-    const version = prefix && location.slice(prefix.length)
-    if (!installerSources(version, platform).length) throw Error('desktopVerify')
-    return version
-  } catch (error) {
-    if (error.message !== 'desktopVerify' && base !== atomgit) failedSource(sources, 'desktop', base)
-    throw error
+  delete sources.selections
+  const desktop = sources.sources.desktop
+  for (;;) {
+    const base = await selectSource(sources, 'desktop', 'latest', measure)
+    try {
+      return await releaseVersion(base, platform, request)
+    } catch (error) {
+      if (base === official) throw error
+      desktop.mirrors = desktop.mirrors.filter((url) => url !== base)
+    }
   }
+}
+
+async function releaseVersion(base, platform, request) {
+  const { stdout } = await request(
+    curl,
+    ['-q', '--fail', '--silent', '--head', '--retry', '2', '--max-time', '12', base + 'latest'],
+    { timeout: 41000 },
+  )
+  const headers = stdout
+    .trimEnd()
+    .split(/\r?\n\r?\n/)
+    .at(-1)
+  const locations = [...headers.matchAll(/^location:[ \t]*([^\r\n]*)/gim)]
+  if (!/^HTTP\/[\d.]+ (301|302|303|307|308)\b/.test(headers) || locations.length !== 1)
+    throw Error('desktopVerify')
+  const target = locations[0][1].trim()
+  let location
+  try {
+    location = new URL(target, base + 'latest').href
+  } catch {
+    throw Error('desktopVerify')
+  }
+  const prefix = [base, official].map((url) => url + 'tag/v').find((prefix) => location.startsWith(prefix))
+  const version = prefix && location.slice(prefix.length)
+  if (!installerSources(version, platform).length) throw Error('desktopVerify')
+  return version
 }
 
 async function installDesktop(policy, progress) {

@@ -75,8 +75,9 @@ def local_model_routes(service: LocalModels, engines: LocalEngines, windows: Mos
         if engine is not windows:
             raise local_error('local_model_recipe')
         installer = windows.manager.installer
-        files = installer.model_files(['t2i', 'accelerated'] if accelerated else ['t2i'])
-        return await asyncio.to_thread(installer.space_plan, files)
+        capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
+        files = installer.model_files(capabilities)
+        return await asyncio.to_thread(installer.space_plan, files, capabilities=capabilities)
 
     @router.get('/recipes/{recipe_id}/logs')
     async def logs(recipe_id: str, response: Response, attempt: str = Query('', max_length=32),

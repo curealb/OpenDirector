@@ -1,7 +1,6 @@
 """Render a configured group from its adopted jobs and publish one project commit."""
 from dataclasses import dataclass
 from pathlib import Path
-from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4, uuid5
 
@@ -168,9 +167,7 @@ class CreationWorkflowAssembly:
         return result
 
     def _copy(self, snapshot, asset, path):
-        stream, _ = self.assets.open_media(snapshot.project.id, asset.id, snapshot=snapshot)
-        with stream, path.open('wb') as output:
-            copyfileobj(stream, output)
+        self.assets.copy_input(snapshot, asset, path, for_publication=True)
 
     def _stage(self, project_id, path, name, provenance):
         handle = uuid4()

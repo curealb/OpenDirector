@@ -58,6 +58,7 @@ CAPABILITIES = (
     Capability('r2v', (REFERENCE_MODEL, REFERENCE_LORA)),
 )
 CAPABILITY_IDS = tuple(capability.id for capability in CAPABILITIES)
+DEFAULT_CAPABILITIES = ('t2v', 'i2v', 'flf2v')
 
 LITE_ARTIFACTS = (*COMMON_ARTIFACTS, FRAME_MODEL, FRAME_LORA)
 REFERENCE_ARTIFACT = REFERENCE_MODEL
@@ -74,19 +75,39 @@ MODEL_NAMES = {
 
 MODEL_FOLDERS = ('diffusion_models', 'text_encoders', 'vae', 'loras')
 
+EXTRACTOR = Artifact('ip7z/7zip/releases/download/26.06/7zr.exe', 600064,
+                     'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc')
+PORTABLE = Artifact(
+    f'Comfy-Org/ComfyUI/releases/download/v{COMFYUI_VERSION}/ComfyUI_windows_portable_nvidia.7z',
+    2061674932, 'e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d')
+MSVC = Artifact(
+    'c2/6e/7ba5696e9d8c1bcb01352f06e441497c308e84f75aba598400646ab31ca7/'
+    'msvc_runtime-14.51.36231-cp313-cp313-win_amd64.whl',
+    2052033, 'f3c3ac4f733a774f6ae209567e533bfde6f72dc1c10977733bfe09ce01e5b624')
+MSVC_LIBRARIES = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_threads.dll')
+RUNTIME_ARTIFACTS = (PORTABLE, EXTRACTOR, MSVC)
+
 EXTRA_BYTES = 12 * 1024 ** 3
+
+
+def selected_capabilities(capabilities=None) -> tuple[str, ...]:
+    selected = DEFAULT_CAPABILITIES if capabilities is None else tuple(capabilities)
+    chosen = {capability.id: capability for capability in CAPABILITIES}
+    for capability_id in selected:
+        if capability_id not in chosen:
+            raise ValueError(f'unknown local H3 capability: {capability_id}')
+    return tuple(dict.fromkeys(selected))
 
 
 def artifacts_for(capabilities=None) -> tuple[Artifact, ...]:
     """Union of common artifacts and every selected capability, order preserved."""
-    selected = tuple(capabilities) if capabilities else ('t2v', 'i2v', 'flf2v')
+    selected = selected_capabilities(capabilities)
+    if not selected:
+        return ()
     chosen = {capability.id: capability for capability in CAPABILITIES}
     ordered = list(COMMON_ARTIFACTS)
     for capability_id in selected:
-        capability = chosen.get(capability_id)
-        if capability is None:
-            raise ValueError(f'unknown local H3 capability: {capability_id}')
-        ordered.extend(capability.artifacts)
+        ordered.extend(chosen[capability_id].artifacts)
     seen, unique = set(), []
     for artifact in ordered:
         if artifact.path not in seen:
@@ -124,6 +145,7 @@ def library_recipe(*, system: str, arch: str) -> Recipe:
 def catalog() -> dict:
     """Descriptor consumed by the settings UI."""
     common = artifact_bytes(COMMON_ARTIFACTS)
+    all_files = artifacts_for(CAPABILITY_IDS)
     return {
         'models': [{
             'id': MODEL_ID,
@@ -138,6 +160,8 @@ def catalog() -> dict:
                 'artifacts': [artifact.path for artifact in capability.artifacts],
             } for capability in CAPABILITIES],
             'commonArtifacts': [artifact.path for artifact in COMMON_ARTIFACTS],
+            'commonBytes': common,
+            'artifactBytes': {artifact.path: artifact.size for artifact in all_files},
             'totalBytes': install_bytes(CAPABILITY_IDS),
         }],
     }

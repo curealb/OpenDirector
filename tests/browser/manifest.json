@@ -34,6 +34,11 @@
       "note": "Run with local_models_server.py and Vite. Bilingual deployment wizard, cancellation/resume, automatic registration and media picker. Fake inference; no model downloads."
     },
     {
+      "file": "providers/local_h3_space.mjs",
+      "lanes": ["manual"],
+      "note": "Run with local_models_server.py and Vite. Forced pending/error/recheck transitions in one mounted H3 dialog; stale plans never control admission. Fake hardware fixture; no downloads."
+    },
+    {
       "file": "canvas_creation.mjs",
       "helper": true
     },
@@ -195,6 +200,15 @@
       "note": "Needs --assistant-fixture services. Builds a 100-turn session, so it is not preview-safe."
     },
     {
+      "file": "agent/trace_audit.mjs",
+      "fixture": true,
+      "previewSafe": true,
+      "lanes": [
+        "extendedFixture"
+      ],
+      "note": "Needs --assistant-fixture services. Checks bilingual memory and attachment audit rendering from a seeded timing audit and graceful corrupt-audit handling."
+    },
+    {
       "file": "agent/double_shift_chat.mjs",
       "scenario": "prompt_optimizer_workspace",
       "previewSafe": true,
@@ -309,6 +323,12 @@
         "gate"
       ],
       "note": "First launch: workspace mode, assistant prerequisite, task-specific model setup and direct access to examples."
+    },
+    {
+      "file": "canvas/first_run_image_reference.mjs",
+      "previewSafe": true,
+      "lanes": ["gate"],
+      "note": "Desktop 1280x800 first-run image canvas: no automatic pending reference or red no-asset error, node prompt keeps focus after chat loads, explicit empty-node reference explains the missing asset, and the produced node becomes referenceable."
     },
     {
       "file": "agent/assistant_harness_selection.mjs",

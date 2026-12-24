@@ -156,7 +156,7 @@ def node_versions(projects, project_id, item_id, *, assets):
     item = media_item(snapshot, item_id)
     family = version_family(item, snapshot, indexed_bindings(facts))
     primary_kinds = primary_result_kinds(snapshot)
-    read_media = assets.snapshot_media_reader(snapshot, resolved_path=path) if item.kind != 'video' else None
+    check = assets.snapshot_availability(snapshot, resolved_path=path) if item.kind != 'video' else None
     models = {}
     rows, artifacts = [], []
     for asset in reversed(snapshot.assets):
@@ -168,9 +168,8 @@ def node_versions(projects, project_id, item_id, *, assets):
         available = True
         try:
             # Empty text is a valid stored version, even if it cannot be a reference.
-            if read_media is not None:
-                stream, _ = read_media(asset_id)
-                stream.close()
+            if check is not None:
+                check(asset)
             else:
                 available = assets.media_file_present(path, asset)
         except (ProjectError, ContractError, OSError, ValueError):
@@ -218,8 +217,11 @@ def read_version_media(history, before, payload, bindings):
     if asset.kind != item.kind and not playable:
         raise ContractError('invalid_input', '历史素材类型与节点不匹配。', item.id)
     read_media = assets.snapshot_media_reader(before)
-    stream, _ = read_media(asset.id)
-    stream.close()
+    if asset.id in assets._prepared:
+        assets.reference_available(before.project.id, asset.id, snapshot=before)
+    else:
+        stream, _ = read_media(asset.id)
+        stream.close()
     return item, asset, evidence, read_media
 
 
@@ -283,7 +285,10 @@ def apply_node_version(history, before, command, records):
         asset_id = value.asset.assetId
         assets._reference(after, value.asset)
         if asset_id not in checked:
-            assets.check_reference_media(*read_media(asset_id))
+            if asset_id in assets._prepared:
+                assets.reference_available(before.project.id, asset_id, snapshot=before)
+            else:
+                assets.check_reference_media(*read_media(asset_id))
             checked.add(asset_id)
     if model:
         try:

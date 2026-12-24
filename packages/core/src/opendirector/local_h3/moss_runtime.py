@@ -50,13 +50,35 @@ class MossInstaller(Installer):
         files = self.profile.artifacts
         return list(files if capabilities and 'accelerated' in capabilities else files[:-1])
 
-    def space_plan(self, files: list[catalog.Artifact]) -> list[dict[str, str | int]]:
-        volumes = hardware.space_requirements(self.layout.root, self.layout.models, files,
-                                              self.runtime_ready(), verify=self.verify_space_cache)
-        return [dict(volume=path.resolve().anchor, runtimeBytes=runtime, weightsBytes=weights,
-                     freeBytes=free, requiredBytes=runtime + weights,
-                     deficitBytes=max(0, runtime + weights - free))
-                for path, free, runtime, weights in volumes]
+    def installed_space_capabilities(self) -> list[str]:
+        enabled = self._enabled_capabilities()
+        stored = _read_json(self.layout.state).get('enabledCapabilities')
+        installed = []
+        if ('t2i' in enabled
+                and all(self.layout.has_weight(item) for item in self.model_files(['t2i']))):
+            installed.append('t2i')
+        if (isinstance(stored, list) and 'accelerated' in stored
+                and all(self.layout.has_weight(item)
+                        for item in self.model_files(['t2i', 'accelerated']))):
+            installed.append('accelerated')
+        return installed
+
+    def space_plan(self, files: list[catalog.Artifact], *,
+                   capabilities: list[str] | tuple[str, ...] | None = None) -> dict[str, object]:
+        selected = tuple(files)
+        if capabilities is None:
+            capabilities = ('t2i', 'accelerated') if any(
+                item.path == moss.LORA.path for item in selected) else ('t2i',)
+        installed = self.installed_space_capabilities()
+        retained = list(selected)
+        if 't2i' in installed:
+            retained.extend(self.model_files(['t2i']))
+        if 'accelerated' in installed:
+            retained.append(moss.LORA)
+        return hardware.artifact_space_plan(
+            self.layout.root, self.layout.models, selected, retained=retained,
+            runtime_ready=self.runtime_ready(), verify=self.verify_space_cache,
+            capabilities=capabilities, installed_capabilities=installed)
 
     def check_device(self) -> local_hardware.NvidiaGpu:
         device = self._device() if self.platform_ok else None

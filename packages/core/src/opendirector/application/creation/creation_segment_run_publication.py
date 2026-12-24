@@ -1,7 +1,6 @@
 """Save and publish segment plans on existing canvas groups."""
 
 from pathlib import Path
-from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from uuid import uuid4, uuid5
 
@@ -117,9 +116,8 @@ def publish_segment_plan(projects, command: Command, *, session: str | None, sou
     try:
         with TemporaryDirectory(prefix='opendirector-segment-plan-') as folder:
             path = Path(folder, 'source')
-            stream, _ = assets.open_media(command.projectId, payload.plan.source.assetId, snapshot=snapshot)
-            with stream, path.open('wb') as target:
-                copyfileobj(stream, target)
+            source_asset = assets._reference(snapshot, payload.plan.source)
+            assets.copy_input(snapshot, source_asset, path, for_publication=True)
             if count_video_frames(path, fps=payload.plan.fps) != payload.plan.frameCount:
                 raise ProjectError('计划帧数与实际源片不一致。', 409, code='reference_invalid')
         writer.write(plan_markdown(group, snapshot, payload).encode('utf-8'))
@@ -144,6 +142,7 @@ def publish_segment_plan(projects, command: Command, *, session: str | None, sou
     def publish(before: ProjectSnapshot) -> ProjectSnapshot:
         if before != snapshot:
             raise ContractError('revision_conflict', '工程在发布前已更新，请重试。', group.id)
+        assets.check_prepared(before)
         items = tuple(published if item.id == group.id else item for item in before.canvasItems)
         return before.model_copy(update={'assets': (*before.assets, asset), 'canvasItems': (*items, card)})
 

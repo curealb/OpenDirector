@@ -10,6 +10,35 @@ import assert from 'node:assert/strict'
 import { address, boundTarget } from '../runtime.js'
 import { apply } from '../index.js'
 
+test('plugin metadata and status separate the DSH plugin from Desktop and the background service', async (t) => {
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+  const en = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  assert.equal(zh.meta.title, 'OpenDirector 插件')
+  assert.equal(en.meta.title, 'OpenDirector plugin')
+  assert.match(zh.meta.description, /DSH 插件/)
+  assert.match(zh.meta.description, /不会更新桌面应用或后台服务/)
+  assert.match(en.meta.description, /DSH plugin/)
+  assert.match(en.meta.description, /not the Desktop app or background service/)
+
+  const dir = await mkdtemp(join(tmpdir(), 'od-plugin-version-'))
+  const previous = {
+    DSH_HOME: process.env.DSH_HOME,
+    OPENDIRECTOR_ROOT: process.env.OPENDIRECTOR_ROOT,
+  }
+  process.env.DSH_HOME = dir
+  process.env.OPENDIRECTOR_ROOT = join(dir, 'workspace')
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(dir, { recursive: true, force: true })
+  })
+  const runtime = await import('../runtime.js?plugin-version-test')
+  assert.equal((await runtime.status()).pluginVersion, manifest.version)
+})
+
 test('accept HTTPS origins and loopback tunnels only', () => {
   for (const url of [
     'http://remote.test',
@@ -629,8 +658,14 @@ import { ensureDesktop, latestDesktopVersion } from '../desktop-upgrade.js'
 
 test('first install resolves only official stable tags and never guesses a version', async () => {
   const prefix = 'https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v'
-  const resolve = (location) => latestDesktopVersion('macOS arm64', async () => ({ stdout: location }))
+  const resolve = (location, status = 302) =>
+    latestDesktopVersion('macOS arm64', async () => ({
+      stdout: `HTTP/1.1 ${status} Response\r\nLocation: ${location}\r\n\r\n`,
+    }))
+  await assert.rejects(resolve(prefix + '1.2.3', 200), /desktopVerify/)
+  await assert.rejects(resolve(prefix + '1.2.3\r\nLocation: ' + prefix + '4.5.6'), /desktopVerify/)
   assert.equal(await resolve(prefix + '1.2.3'), '1.2.3')
+  assert.equal(await resolve('tag/v1.2.3', 307), '1.2.3')
   for (const url of ['https://example.org/tag/v1.2.3', prefix + '1.2.3-rc.1', prefix + '1.2.3/path'])
     await assert.rejects(resolve(url), /desktopVerify/)
   await assert.rejects(resolve(''), /desktopVerify/)

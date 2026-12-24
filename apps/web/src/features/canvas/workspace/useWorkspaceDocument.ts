@@ -56,6 +56,8 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     setActionSession,
     setArrivingNodes,
     setAssistantSelectionRequest,
+    setAssistantSelectionSuppressed,
+    setComposerPromptFocusRequest,
     setBusinessHistory,
     setComposerNodeId,
     setDismissedComposer,
@@ -329,6 +331,8 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       setSelectedEdges([]);
       setPanel(null);
       setAssistantSelectionRequest(0);
+      setAssistantSelectionSuppressed(null);
+      setComposerPromptFocusRequest(null);
       setMenu(null);
       setRename(null);
       setZoomMenu(false);

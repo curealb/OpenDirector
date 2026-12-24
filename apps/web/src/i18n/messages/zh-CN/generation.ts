@@ -326,7 +326,10 @@ export const generation = {
   "generation.activity.preparing": "正在准备参考",
   "generation.activity.submitting": "正在提交到模型服务",
   "generation.activity.queued": "排队中",
-  "generation.activity.generating": "模型服务生成中",
+  "generation.activity.generating": "等待模型服务响应",
+  "generation.activity.running": "模型服务正在执行任务",
+  "generation.activity.confirmed": "最近确认：{seconds} 秒前",
+  "generation.activity.stale": "模型服务已 {seconds} 秒无更新，仍在检查",
   "generation.activity.finishing": "正在读取并保存结果",
 
   "generation.history.draft": "请求草稿",

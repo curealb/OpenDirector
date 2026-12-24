@@ -4,10 +4,13 @@ from opendirector.domain.creation.assets import AssetRef
 from opendirector.domain.creation.editors import TimelineData
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
+from opendirector.domain.projects import ProjectError
 from opendirector.media.fonts import FONT_MIMES, inspect_font, require_font_characters
 
 from opendirector.domain.rule_facts import TIMELINE_DURATION_EPSILON, TIMELINE_FONT_TOTAL_BYTES
 from opendirector.domain.timeline_errors import timeline_error_message
+
+OFFLINE_LINKED_CODES = frozenset({'source_offline', 'source_unbound', 'source_unauthorized'})
 
 
 def timeline_source_refs(data: TimelineData) -> tuple[AssetRef, ...]:
@@ -22,12 +25,24 @@ def timeline_source_refs(data: TimelineData) -> tuple[AssetRef, ...]:
     return tuple(unique.values())
 
 
-def validate_timeline_resources(data: TimelineData, snapshot: ProjectSnapshot, assets: CreationAssets, *, staged=frozenset()) -> None:
+def validate_timeline_resources(
+    data: TimelineData,
+    snapshot: ProjectSnapshot,
+    assets: CreationAssets,
+    *,
+    staged=frozenset(),
+    retained=frozenset(),
+    retained_font_texts=None,
+) -> None:
     refs = timeline_source_refs(data)
     for ref in refs:
         asset = assets._reference(snapshot, ref)
         if asset.id not in staged:
-            assets.reference_available(snapshot.project.id, asset.id, snapshot=snapshot)
+            try:
+                assets.reference_available(snapshot.project.id, asset.id, snapshot=snapshot)
+            except ProjectError as error:
+                if ref not in retained or not assets.projects.linked_command_id(asset) or error.code not in OFFLINE_LINKED_CODES:
+                    raise
     for track in data.tracks:
         for clip in track.clips:
             asset = assets._reference(snapshot, clip.resource.asset)
@@ -47,7 +62,15 @@ def validate_timeline_resources(data: TimelineData, snapshot: ProjectSnapshot, a
         asset = assets._reference(snapshot, font.asset)
         if asset.kind != 'file' or asset.metadata.mimeType not in FONT_MIMES:
             raise ContractError('timeline_font_unverified', timeline_error_message('timeline_font_unverified', None), asset.id)
-        stream, _ = assets.open_media(snapshot.project.id, asset.id, snapshot=snapshot)
+        try:
+            stream, _ = assets.open_media(snapshot.project.id, asset.id, snapshot=snapshot)
+        except ProjectError as error:
+            if (font.asset in retained and assets.projects.linked_command_id(asset)
+                    and error.code in OFFLINE_LINKED_CODES
+                    and retained_font_texts is not None
+                    and text_by_font.get(font.id, []) == retained_font_texts.get(font.id, [])):
+                continue
+            raise
         with stream:
             inspection = inspect_font(stream)
             if inspection.mimeType != asset.metadata.mimeType:

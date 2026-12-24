@@ -87,7 +87,7 @@ export const localModels = {
   "localModels.includeOther": "显示其他平台",
   "localModels.unavailable": "此主机不支持该配置。",
   "localModels.gpuRequirement": "NVIDIA GeForce（驱动 ≥ {driver}）",
-  "localModels.memoryRequirement": "≥ {min} GB（推荐 {recommended} GB）",
+  "localModels.memoryRequirement": "≥ {min} GiB（推荐 {recommended} GiB）",
   "localModels.noGpu": "未检测到显卡",
   "localModels.title": "本地模型",
   "localModels.disk.plan": "{volume} · 权重还需 {weights}，推理环境预留 {runtime}，共需 {required}，可用 {free}。",
@@ -95,6 +95,8 @@ export const localModels = {
   "localModels.disk.checking": "正在核验缓存和磁盘空间…",
   "localModels.disk.failed": "无法检查磁盘空间，请确认目录可读后重试。",
   "localModels.disk.recheck": "重新检查空间",
+  "localModels.space.weightTrafficHint": "权重体积不等于首次总流量：实际新增下载仅包含所选权重中尚未通过校验的缓存部分，再加上运行包尚未下载的归档字节；环境预留只计入长期占用和安装峰值，不计入新增下载。",
+  "localModels.space.runtimeArchivesCached": "运行包归档已缓存，无需再下载（解压前仍计入环境预留）。",
   "localModels.loading": "正在读取本地模型…",
   "localModels.unsupported": "此主机暂无可用的本地配置，仍可使用接口服务。",
   "localModels.listHint":

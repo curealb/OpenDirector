@@ -21,6 +21,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, public_tar
 from opendirector.integrations.reference_inputs import image_type, references, reference_text
 from opendirector.integrations.volcengine import VolcengineGeneration
 from opendirector.media.probe import require_ffprobe
+from opendirector.ports.execution import report_generation_activity
 
 
 def _credentials(config):
@@ -305,6 +306,7 @@ class HiggsfieldOpenGeneration(VolcengineGeneration):
                         raise provider_failure(failure, stage=stage, http_status=200, secrets=_credentials(config))
                     if status not in {'queued', 'in_progress'}:
                         raise protocol_failure(stage)
+                    report_generation_activity(stage='queued' if status == 'queued' else 'running')
                     await asyncio.sleep(self.poll_interval)
         except httpx.TimeoutException:
             raise transport_failure(stage, timeout=True) from None

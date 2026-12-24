@@ -19,6 +19,277 @@ assert.ok(create.ok, await create.text());
 
 const browser = await launchBrowser();
 const configuredIds = [];
+const layoutViewports = [
+  { width: 1280, height: 800 },
+  { width: 1280, height: 720 },
+  { width: 1440, height: 900 },
+  { width: 1024, height: 640 },
+];
+async function settleLayout(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+async function visibleState(locator) {
+  return locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const x = Math.min(Math.max(rect.left + rect.width / 2, 1), innerWidth - 1);
+    const y = Math.min(Math.max(rect.top + rect.height / 2, 1), innerHeight - 1);
+    const hit = document.elementFromPoint(x, y);
+    const clip = element.closest(".cw-model-editor-scroll, .cw-welcome-task-body, .cw-omni-models");
+    const clipRect = clip?.getBoundingClientRect();
+    return {
+      top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right,
+      innerWidth, innerHeight, disabled: element.disabled === true,
+      fullyVisible: rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth
+        && (!clipRect || (rect.top >= clipRect.top - 0.5 && rect.bottom <= clipRect.bottom + 0.5)),
+      hit: hit === element || element.contains(hit),
+    };
+  });
+}
+async function assertReachable(locator, label, { focus = true, disabled = false } = {}) {
+  await locator.waitFor();
+  if (!disabled) assert.equal(await locator.isDisabled(), false, `${label} is enabled`);
+  const state = await visibleState(locator);
+  assert.ok(state.fullyVisible, `${label} must be fully visible: ${JSON.stringify(state)}`);
+  assert.ok(state.hit, `${label} must not be obscured: ${JSON.stringify(state)}`);
+  if (focus && !disabled) {
+    await locator.focus();
+    assert.ok(await locator.evaluate((element) => element === document.activeElement), `${label} must be keyboard reachable`);
+  }
+}
+async function assertErrorClear(page, alert, label) {
+  await alert.waitFor();
+  const geometry = await alert.evaluate(async (element) => {
+    const read = () => {
+      const rect = element.getBoundingClientRect();
+      const clip = element.closest(".cw-model-editor-scroll, .cw-welcome-task-body, .cw-omni-models");
+      const clipRect = clip?.getBoundingClientRect();
+      const blocker = document.querySelector(".cw-welcome .cw-model-editor-footer")
+        ?? document.querySelector(".cw-welcome-task-actions");
+      const bounds = blocker?.getBoundingClientRect();
+      return {
+        top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right,
+        innerWidth, innerHeight,
+        clipTop: clipRect?.top ?? null, clipBottom: clipRect?.bottom ?? null,
+        clear: !bounds || rect.bottom <= bounds.top + 0.5,
+        visible: rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth
+          && (!clipRect || (rect.top >= clipRect.top - 0.5 && rect.bottom <= clipRect.bottom + 0.5)),
+      };
+    };
+    let result = read();
+    for (let frame = 0; frame < 30 && !(result.visible && result.clear); frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      result = read();
+    }
+    return result;
+  });
+  assert.ok(geometry.visible && geometry.clear,
+    `${label} must remain visible above the primary action area: ${JSON.stringify(geometry)}`);
+}
+async function checkFirstRunLayout() {
+  for (const locale of ["en-US", "zh-CN"]) {
+    const zh = locale === "zh-CN";
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1.25, locale,
+    });
+    await context.addInitScript((value) => {
+      localStorage.setItem("opendirector.locale.v1", value);
+    }, locale);
+    const page = await context.newPage();
+    page.setDefaultTimeout(20000);
+    const pageErrors = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    try {
+      const codex = {
+        id: "codex", label: "Codex", group: "harness", modelSource: "cli",
+        modelOverride: true, available: true, status: "ready",
+      };
+      const defaultAgent = {
+        ...codex, id: "default", label: "Default", group: "default",
+        modelSource: "settings", modelOverride: false,
+      };
+      await page.route(/\/assistant\/runtimes\?probe=false$/, (route) => route.fulfill({ json: [codex] }));
+      await page.route("**/assistant/runtimes/default/status", (route) => route.fulfill({ json: defaultAgent }));
+      await page.route(/\/assistant\/runtimes\/(codex|deepseek)\/status$/, (route) => route.fulfill({
+        json: route.request().url().includes("deepseek")
+          ? { ...codex, id: "deepseek", label: "DeepSeek Harness", available: false, status: "not_installed" }
+          : codex,
+      }));
+      const projectId = crypto.randomUUID();
+      const projectPath = `/api/creation/projects/${projectId}`;
+      const localConfigId = `first-run-local-${locale}-${projectId.slice(0, 8)}`;
+      const localModelId = "OpenMOSS-Team/MOSS-Image-SFT";
+      let includeLocal = false;
+      await page.route(/\/api\/model-configs$/, async (route) => {
+        const response = await route.fetch();
+        const configs = await response.json();
+        const agent = configs.find((item) => item.modelId === "fixture-agent");
+        assert.ok(agent, "Requires the isolated fixture-agent model");
+        const models = [agent];
+        if (includeLocal) {
+          const image = configs.find((item) => item.modelId === "fixture-image");
+          assert.ok(image, "Requires the isolated fixture-image model");
+          models.push({
+            ...image, id: localConfigId, modelId: localModelId, url: "http://127.0.0.1:1/v1",
+            localDeployment: { id: "first-run-local-deployment", state: "ready", operation: "image" },
+            localRuntimeRunning: true, localCapabilities: ["t2i"],
+          });
+        }
+        await route.fulfill({ response, json: models });
+      });
+      await page.route("**/api/model-configs/discover", (route) =>
+        route.fulfill({ status: 401, json: { detail: "Fixture rejected the API key" } }));
+      let deployed = false;
+      let snapshotTemplate;
+      await page.route(/\/api\/local-models(\?library=true)?$/, async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (route.request().url().includes("library=true") && !snapshotTemplate) {
+          snapshotTemplate = structuredClone(json);
+          snapshotTemplate.device = {
+            ...json.device, supported: true, platform: "Windows", arch: "AMD64",
+            memoryBytes: 64 * 2 ** 30, vramBytes: 24 * 2 ** 30,
+            runtimeFreeBytes: 100 * 2 ** 30, weightsFreeBytes: 100 * 2 ** 30,
+          };
+          for (const model of snapshotTemplate.library ?? []) {
+            for (const recipe of model.recipes) {
+              recipe.platformSupported = recipe.engine === "vllm-omni" && recipe.backend === "cuda";
+            }
+          }
+          snapshotTemplate.deployments = [];
+        }
+        if (snapshotTemplate && route.request().url().includes("library=true")) {
+          const result = structuredClone(snapshotTemplate);
+          if (deployed) result.deployments = [{
+            id: "first-run-local-deployment", recipeId: "moss-image-sft-cuda-4step",
+            configId: localConfigId, state: "ready", errorCode: null, installed: true,
+            revision: null, totalBytes: 100, progress: null,
+          }];
+          await route.fulfill({ response, json: result });
+          return;
+        }
+        await route.fulfill({ response, json });
+      });
+      await page.route("**/api/local-models/recipes/*/space?accelerated=*", (route) => route.fulfill({ json: [] }));
+      await page.route("**/api/local-models/recipes/*/actions", (route) => {
+        if (route.request().postDataJSON()?.action === "deploy") {
+          deployed = true;
+          includeLocal = true;
+        }
+        return route.fulfill({ json: {} });
+      });
+      await page.route("**/api/local-models/memory", (route) => route.fulfill({
+        json: { gpuName: "Fixture GPU", totalBytes: 24 * 2 ** 30, usedBytes: 5 * 2 ** 30 },
+      }));
+      const create = await fetch(base + projectPath + "/commands", {
+        method: "POST", headers,
+        body: JSON.stringify({
+          projectId, commandId: crypto.randomUUID(), type: "project.create",
+          payload: { name: `First-run layout ${locale} ${projectId.slice(0, 8)}` },
+        }),
+      });
+      assert.ok(create.ok, await create.text());
+      await page.goto(`${base}/ai-tool/ai-canvas/${projectId}?setup=welcome&from=onboarding`);
+      const welcome = page.locator("dialog.cw-welcome");
+      await welcome.waitFor();
+      await welcome.getByRole("button", { name: zh ? "开始设置" : "Get started", exact: true }).click();
+      await welcome.getByRole("button", { name: zh ? "配置语言模型" : "Set up a language model", exact: true }).click();
+      await welcome.getByRole("button", { name: zh ? "添加语言模型" : "Add a language model", exact: true }).click();
+      const modelForm = welcome.locator("form.cw-model-editor");
+      await modelForm.waitFor();
+      const serviceUrl = modelForm.getByLabel(zh ? "服务地址（Base URL）" : "Service URL (Base URL)");
+      await serviceUrl.fill("http://127.0.0.1:12345/v1");
+      const fetchLabel = zh ? "获取模型" : "Fetch models";
+      const saveLabel = zh ? "保存并继续" : "Save and continue";
+      for (const viewport of layoutViewports) {
+        await page.setViewportSize(viewport);
+        await settleLayout(page);
+        const label = `${locale} ${viewport.width}x${viewport.height} language setup`;
+        await assertReachable(modelForm.getByRole("button", { name: fetchLabel, exact: true }), `${label} Fetch models`);
+        await assertReachable(modelForm.getByRole("button", { name: saveLabel, exact: true }), `${label} Save and continue`, { focus: false, disabled: true });
+        await assertReachable(serviceUrl, `${label} Service URL`);
+      }
+      await page.setViewportSize({ width: 1024, height: 640 });
+      await settleLayout(page);
+      await modelForm.getByRole("button", { name: fetchLabel, exact: true }).click();
+      const discoveryAlert = modelForm.getByRole("alert");
+      await discoveryAlert.waitFor();
+      await assertErrorClear(page, discoveryAlert, `${locale} 1024x640 scaled language discovery error`);
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await settleLayout(page);
+      await assertErrorClear(page, discoveryAlert, `${locale} 1280x720 language discovery error`);
+      await modelForm.getByRole("button", { name: zh ? "取消" : "Cancel", exact: true }).click();
+      await welcome.getByRole("button", { name: /^fixture-agent/ }).click();
+      await welcome.getByRole("heading", { name: zh ? "选择创作方式" : "Choose how to create", exact: true }).waitFor();
+      await welcome.getByRole("button", { name: zh ? "画布创作" : "Create on canvas", exact: true }).click();
+      await welcome.getByRole("heading", { name: zh ? "如何开始画布创作？" : "How would you like to start your canvas?", exact: true }).waitFor();
+      await welcome.getByRole("checkbox", { name: zh ? "生成一张图片" : "Generate an image" }).check();
+      await welcome.getByRole("heading", { name: zh ? "配置文生图模型" : "Set up a text-to-image model", exact: true }).waitFor();
+      const startLabel = zh ? "开始创作" : "Start creating";
+      const localLabel = zh ? "部署本地图片模型" : "Set up a local image model";
+      for (const viewport of layoutViewports) {
+        await page.setViewportSize(viewport);
+        await settleLayout(page);
+        const label = `${locale} ${viewport.width}x${viewport.height} task setup`;
+        await assertReachable(welcome.getByRole("button", { name: startLabel, exact: true }), `${label} Start creating`, { focus: false, disabled: true });
+        await assertReachable(welcome.getByRole("button", { name: localLabel, exact: true }), `${label} local image setup`);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await settleLayout(page);
+      await welcome.getByRole("button", { name: localLabel, exact: true }).click();
+      const local = page.getByRole("dialog", { name: zh ? "本地图片模型" : "Local image models", exact: true });
+      const card = local.locator(".cw-local-card").filter({ hasText: "MOSS-Image-SFT" });
+      await card.waitFor();
+      await card.getByRole("button", { name: zh ? "部署模型" : "Set up model", exact: true }).click();
+      const downloadLabel = zh ? "下载并启动" : "Download and start";
+      await local.getByRole("button", { name: downloadLabel, exact: true }).waitFor();
+      for (const viewport of layoutViewports) {
+        await page.setViewportSize(viewport);
+        await settleLayout(page);
+        await assertReachable(local.getByRole("button", { name: downloadLabel, exact: true }),
+          `${locale} ${viewport.width}x${viewport.height} local wizard Download and start`);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await settleLayout(page);
+      await local.getByRole("button", { name: downloadLabel, exact: true }).click();
+      const doneLabel = zh ? "完成" : "Done";
+      await local.getByRole("button", { name: doneLabel, exact: true }).waitFor();
+      await local.getByRole("button", { name: doneLabel, exact: true }).click();
+      await local.getByRole("button", {
+        name: zh ? `使用 ${localModelId}` : `Use ${localModelId}`, exact: true,
+      }).click();
+      await local.waitFor({ state: "hidden" });
+      assert.equal(await welcome.getByRole("button", { name: localLabel }).count(), 0,
+        `${locale}: a ready local image model hides the duplicate local setup entry`);
+      const imagePicker = welcome.getByRole("combobox", { name: zh ? "选择文生图模型" : "Choose a text-to-image model" });
+      assert.equal(await imagePicker.inputValue(), localConfigId);
+      await welcome.getByText(zh ? `已选择 ${localModelId}` : `Selected ${localModelId}`).waitFor();
+      for (const viewport of layoutViewports) {
+        await page.setViewportSize(viewport);
+        await settleLayout(page);
+        await assertReachable(welcome.getByRole("button", { name: startLabel, exact: true }),
+          `${locale} ${viewport.width}x${viewport.height} returned local model Start creating`);
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await settleLayout(page);
+      await page.route("**" + projectPath + "/commands", (route) => {
+        if (route.request().method() === "POST") {
+          return route.fulfill({ status: 422, json: { detail: "Fixture rejected the first node" } });
+        }
+        return route.continue();
+      });
+      await welcome.getByRole("button", { name: startLabel, exact: true }).click();
+      const taskAlert = welcome.locator(".cw-welcome-task-body [role=\"alert\"]")
+        .filter({ hasText: "Fixture rejected the first node" });
+      await taskAlert.waitFor();
+      await assertErrorClear(page, taskAlert, `${locale} 1280x720 task error`);
+      await assertReachable(welcome.getByRole("button", { name: startLabel, exact: true }),
+        `${locale} 1280x720 returned local model after task error`, { focus: false });
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+    }
+  }
+}
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript(() => {
@@ -522,9 +793,8 @@ try {
   await welcome.getByRole("combobox", { name: "Choose a text-to-image model" }).waitFor();
   assert.ok(await welcome.getByRole("button", { name: "Import media", exact: true }).isEnabled(), "One ready image model unlocks the canvas");
 
-  await imageSetup.getByRole("button", { name: "Set up a local image model" }).click();
-  await local.getByRole("button", { name: "Use fixture-image", exact: true }).click();
-  await local.waitFor({ state: "hidden" });
+  assert.equal(await welcome.getByRole("button", { name: "Set up a local image model" }).count(), 0,
+    "A ready local image model already selected for the task does not offer a duplicate local setup entry");
   assert.equal(await imagePicker.inputValue(), localImageId);
   await start.click();
   await welcome.waitFor({ state: "hidden" });
@@ -699,7 +969,8 @@ try {
   assert.equal(await savedMode(), "canvas");
   assert.deepEqual(commands, []);
   assert.deepEqual(errors, []);
-  console.log("Browser first-run workspace selection, model setup, cancellation and retry passed");
+  await checkFirstRunLayout();
+  console.log("Browser first-run workspace selection, model setup, cancellation, retry and layout passed");
 } finally {
   await browser.close();
   for (const id of configuredIds) await fetch(base + "/api/model-configs/" + id, { method: "DELETE", headers });

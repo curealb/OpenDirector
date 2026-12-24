@@ -21,6 +21,7 @@ from pydantic_core import to_jsonable_python
 from opendirector.agent.canvas_links import canvas_link_guide, canvas_link_rule
 from opendirector.agent.command_help import COMMANDS, EXCLUDED, PLAN_COMPLETE_STEP_HELP, PLAN_SAVE_HELP, command_help
 from opendirector.application.providers.local_engines import DeploymentControl
+from opendirector.application.library.linked_changes import LinkedRequest
 from opendirector.domain.creation.base import agent_command_id
 from opendirector.application.creation.creation_artifacts import publish_artifact
 from opendirector.application.library.creation_assets import CreationAssets
@@ -384,6 +385,10 @@ def tools() -> list[dict]:
         'asset.preview remains side-effect free and this tool writes no project asset.',
         ObservationRecordInput.model_json_schema(),
     ))
+    result.append(tool_schema('linked_media', 'Desktop linked media. Use status for links and import tasks. '
+        'Select opens the user picker. For relink, folder or consolidate pass current assetId, commandId, '
+        'bindingVersion and a stable operationId per target. Query operation by operationId. '
+        'Cancel or retry an import by importId. Never pass paths.', LinkedRequest.model_json_schema()))
     result.append(tool_schema('asset_download', 'Save original bytes of an exact asset revision to a new file in the active execution directory. The project stays read-only.', AssetDownloadFile.model_json_schema()))
     result.append(tool_schema('timeline_package_export', 'Export an exact saved timeline revision to a new .timeline.zip file in the active execution directory. No editing session or open editor UI is required.', TimelinePackageExportFile.model_json_schema()))
     result.append(tool_schema('timeline_package_import', 'Import a .timeline.zip file from this execution directory. Reuse operationId and archiveFingerprint on retry. Omit replacement fields to create a new editable timeline.', TimelinePackageImportFile.model_json_schema()))
@@ -928,6 +933,12 @@ class AgentTools:
             if completed is None:
                 raise ProjectError('找不到待标记的计划步骤。', 404, code='missing_object')
             return completed
+        if name == 'linked_media':
+            imports = getattr(self.generation, 'linked_imports', None)
+            if imports is None:
+                raise ProjectError('请在桌面应用中选择媒体。', 409, code='source_unauthorized')
+            value = _tool_input(LinkedRequest, arguments)
+            return to_jsonable_python(await imports.request(project_id, session, value))
         if name == 'asset_download':
             if execution_directory is None:
                 raise ProjectError('素材下载需要当前轮次的执行目录。', 403, code='asset_download_workdir_required')

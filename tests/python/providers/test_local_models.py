@@ -1403,6 +1403,7 @@ def test_cuda_catalog_keeps_metal_visible_without_authorizing_metal(tmp_path, mo
 @pytest.fixture(autouse=True)
 def isolated_h3_cache(tmp_path, monkeypatch):
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'appdata'))
 
 
 def test_memory_endpoint_samples_without_refreshing_catalog(tmp_path, monkeypatch):
